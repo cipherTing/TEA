@@ -19,23 +19,30 @@
 </p>
 
 <p align="center">
-  <a href="#tea_run_code">tea_run_code</a> ·
-  <a href="#auto-archiving--app-map">Auto-Archiving</a> ·
-  <a href="#quick-start">Quick Start</a> ·
-  <a href="#architecture">Architecture</a>
+  <a href="#how-tea-works">How It Works</a> ·
+  <a href="#framework-design">Framework Design</a> ·
+  <a href="#a-real-turn-in-action">Live Turn</a> ·
+  <a href="#quick-start">Quick Start</a>
 </p>
 
-```text
-  ● before run   tea.map.overview() / route()   → reuse App Map & known gotchas (offline)
-  ● during run   tea_run_code (1 TS cell)       → isolated REPL → clock-aligned timeline: + inspect(shot)
-  ● after run    runs/<id>/ + projects/<app>/   → immutable audit trail + incremental App Map
-```
-
-**Single-turn execution makes every run fast. Auto-archiving makes every next run faster.** Works with Claude Code, Cursor, Codex, Antigravity, VS Code, and OpenCode.
+**TEA (Test Engineer Anything)** turns any MCP-compatible AI agent (Claude Code, Cursor, Codex, Antigravity, VS Code, OpenCode) into a stateful mobile test engineer — recalling known app structure before touching a device, confirming scope, running full flows in one TypeScript turn, and feeding every verified finding back into an evolving App Map.
 
 ---
 
-## `tea_run_code`
+## How TEA Works
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/workflow-en-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/workflow-en-light.svg" />
+    <img src="docs/assets/workflow-en-light.svg" alt="The TEA Test Engineer Loop: Task, Recall, Align, Execute, Archive" width="100%" />
+  </picture>
+</p>
+
+Execution and archiving are two halves of one closed loop: **single-turn execution** keeps every run fast, while **evidence-backed archiving** makes every future run start from real app knowledge instead of blind exploration.
+
+<details>
+<summary>Deep dive: Single-turn execution (<code>tea_run_code</code>) &amp; runtime guarantees</summary>
 
 <p align="center">
   <picture>
@@ -45,21 +52,101 @@
   </picture>
 </p>
 
+- **Zero-secret persistent sandbox**: Type-erased via the TypeScript Compiler API and executed in a dedicated `node:vm` child process spawned with `env: {}` (no access to `JEV_API_KEY`, `fs`, `process`, `eval`, or `new Function`). Top-level bindings persist across turns; hard timeouts `SIGKILL` the worker.
+- **Zero-waste image pipeline**: `tea.screenshot()` writes to disk and returns a frozen `ScreenshotHandle` backed by a `WeakMap` + `issuedShots` whitelist. Pixels are read and inlined only when explicitly passed to `inspect(...)`.
+- **Clock-synced `timeline:`**: Calibrates host vs. device timestamps (`clockOffsetMs`) to interleave script calls, `inspect` output, and asynchronous device events (`page_changed`, `toast`, `notification`, `crash`, `anr`).
+- **Honest single-path primitives**: No silent fallbacks (`inputText` never touches the clipboard; `paste` is explicit), actions return `{ dispatched: true }`, coordinate/vision clicks guard against `screen_geometry_changed`, and `uiTree()` enforces a 1s throttle.
+
+</details>
+
+<details>
+<summary>Deep dive: Evidence trail (<code>runs/</code>), self-compounding App Map (<code>projects/</code>) &amp; offline Dreaming</summary>
+
+Every run keeps immutable execution evidence strictly separated from cross-run app knowledge, connected by bidirectional `source_run` provenance:
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+**`runs/<run_id>/`** — *Immutable per-run audit*
+- `trace.jsonl` — full tool call &amp; device event log
+- `shots/` &amp; `trees/` — raw captures &amp; compact trees
+- `logs/` — Crash / ANR diagnostics
+- `result.md` — fact-checked test report
+
+</td>
+<td width="50%" valign="top">
+
+**`projects/<app>-<platform>/`** — *Cross-run App Map*
+- `pages/**` — `Page → Page` hierarchy &amp; per-page gotchas
+- `features/*.md` — flat `Page → Feature` panels &amp; overlays
+- `notes/general.md` — strictly cross-page app-wide rules
+- `screenshots/` — curated reference copies
+
+</td>
+</tr>
+</table>
+
+1. **Offline recall (`tea.map.*`)**: Before `preflight`, `tea.map.overview({ workspaceRoot, includeAudit: true })` and `tea.map.route({ from, to })` load known routes, `unexplored` frontiers, and page gotchas with zero device calls.
+2. **Incremental archiving (`skills/tea-archive`)**: Every 2–3 newly discovered pages (and at wrap-up), stable UI structure is written into `pages/**` and `features/*.md` with `updated_at` / `source_run` YAML metadata — never mixing dynamic run data or credentials.
+3. **Scoped single-source notes**: Page-specific quirks stay inside that page's `## 测试注意` section; only cross-page rules go into `notes/general.md`.
+4. **Offline Dreaming &amp; zero-error audit**: Offline at any time, `tea-archive` consolidates scattered notes back to their proper scope, prunes orphan screenshots, moves pages atomically via `check_notes.py --move`, and enforces `0 Error` via [`check_notes.py`](skills/tea-archive/scripts/check_notes.py).
+
+</details>
+
+---
+
+## Framework Design
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-en-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/architecture-en-light.svg" />
+    <img src="docs/assets/architecture-en-light.svg" alt="TEA Unified Framework Design" width="100%" />
+  </picture>
+</p>
+
+| Platform | Status | Device Layer |
+|---|---|---|
+| **Android** | ![Ready](https://img.shields.io/badge/Ready-10B981?style=flat-square) | `apps/android-helper/` (API 26+, headless pure-Framework APK over ADB forward) |
+| **iOS** | ![In Development](https://img.shields.io/badge/In_Development-F59E0B?style=flat-square) | `apps/ios-helper/` — in development |
+
+<details>
+<summary>5 MCP tools &amp; 18 runtime <code>tea.*</code> APIs</summary>
+
+**Top-Level MCP Tools**: `preflight` (session &amp; helper init) · `tea_get_api_reference` (platform API sheet) · `tea_run_code` (isolated TS/JS REPL) · `tea_reset` (restart REPL worker) · `landing` (close session &amp; preserve `runs/`)
+
+| Category | Methods inside `tea_run_code` |
+|---|---|
+| **Introspection** | `tea.getCapabilities()` |
+| **App Lifecycle** | `tea.listApps()`, `tea.openApp()`, `tea.openUrl()`, `tea.closeApp()` |
+| **Observation &amp; Wait** | `tea.uiTree()`, `tea.findElements()`, `tea.screenshot()`, `tea.waitTransient()` |
+| **Actions** | `tea.click()`, `tea.inputText()`, `tea.paste()`, `tea.swipe()`, `tea.pressKey()` |
+| **Visual Locate** | `tea.fastFindByImage()` *(optional, `JEV_*`)* |
+| **App Map (Offline)** | `tea.map.overview()`, `tea.map.inspect()`, `tea.map.route()` |
+| **Global Helpers** | `parseTree(snap)`, `inspect(...values)`, `console.*`, `setTimeout` / `clearTimeout` |
+
+</details>
+
+---
+
+## A Real Turn in Action
+
 <table>
 <tr>
 <td width="52%" valign="top">
 
-**1. Agent sends one TypeScript cell**
+**1. Agent runs one TypeScript cell (`tea_run_code`)**
 
 ```ts
 await tea.openApp("com.example.shop");
-await tea.click({ matchText: "Save", timeoutMs: 5000 });
+await tea.click({ matchText: "Save", timeoutMs: 2500 });
 const toast = await tea.waitTransient({ matchText: "Saved" });
 
 const snap = await tea.uiTree();
 const badges = parseTree(snap)
-  .filter(n => n.id?.includes("badge"))
-  .map(n => n.text);
+  .filter((n) => n.id?.includes("badge"))
+  .map((n) => n.text);
 
 const shot = await tea.screenshot();
 inspect({ toast, badges }, shot);
@@ -68,7 +155,7 @@ inspect({ toast, badges }, shot);
 </td>
 <td width="48%" valign="top">
 
-**2. TEA returns one clock-aligned `timeline:`**
+**2. TEA returns a synced `timeline:` &amp; archives artifacts**
 
 ```text
 status: ok (2.4s)
@@ -89,58 +176,11 @@ timeline:
 </tr>
 </table>
 
-<details>
-<summary>Design guarantees: sandbox isolation, image pipeline, timeline &amp; honest primitives</summary>
-
-- **Zero-secret persistent sandbox**: Type-erased via TypeScript Compiler API and executed in a dedicated `node:vm` child process spawned with `env: {}` (no access to `JEV_API_KEY`, `fs`, `process`, `eval`, or `new Function`). Top-level variables persist across turns; hard timeouts `SIGKILL` the worker.
-- **Zero-waste image pipeline**: `tea.screenshot()` writes to disk and returns a frozen `ScreenshotHandle` backed by a `WeakMap` + `issuedShots` whitelist. Pixels are read and inlined only when passed (directly or nested) to `inspect(...)`.
-- **Clock-synced `timeline:`**: Calibrates host vs. device timestamps (`clockOffsetMs`) to interleave script calls, `inspect` logs, and device events (`page_changed`, `toast`, `notification`, `crash`, `anr`, `watchdog`).
-- **Honest single-path primitives**: No silent fallbacks (`inputText` never touches clipboard; `paste` is explicit), actions return `{ dispatched: true }`, coordinate/vision clicks guard against `screen_geometry_changed`, and `uiTree` enforces a 1s throttle.
-
-</details>
+Every call and capture automatically lands in `runs/<run_id>/`; newly observed pages and UI quirks flow straight into `projects/<app>-<platform>/` via `skills/tea-archive` so the next session skips cold-start probing.
 
 ---
 
-## Auto-archiving & App Map
-
-Every run keeps immutable evidence separate from cross-run app knowledge, linked by `source_run` provenance:
-
-<table>
-<tr>
-<td width="50%" valign="top">
-
-**`runs/<run_id>/`** — *Per-run immutable audit*
-- `trace.jsonl` — full call + device event trace
-- `shots/` & `trees/` — raw captures & compact trees
-- `logs/` — Crash / ANR / Watchdog logs
-- `result.md` — validated test report
-
-</td>
-<td width="50%" valign="top">
-
-**`projects/<app>-<platform>/`** — *Cross-run App Map*
-- `pages/**` — `Page → Page` tree + per-page `## 测试注意`
-- `features/*.md` — flat `Page → Feature` panels & overlays
-- `notes/general.md` — strictly cross-page app-wide rules
-- `screenshots/` — curated reference copies
-
-</td>
-</tr>
-</table>
-
-<details>
-<summary>How incremental archiving, offline routing &amp; Dreaming work</summary>
-
-1. **Offline pre-read (`tea.map.*`)**: Before `preflight`, the agent runs `tea.map.overview({ workspaceRoot, includeAudit: true })` and `tea.map.route({ from, to })` to reuse known routes, `unexplored` frontiers, and page gotchas with zero device calls.
-2. **Incremental archiving (`tea-archive`)**: Every 2–3 newly discovered pages (and at wrap-up), stable UI structures are written to the two-tier map (`pages/**` + flat `features/*.md`) with `updated_at` / `source_run` YAML provenance — never mixing dynamic run data or credentials.
-3. **Scoped single-source notes**: Page-only quirks stay in that page's `## 测试注意`; only cross-page rules enter `notes/general.md`.
-4. **Offline Dreaming & validation**: Anytime offline, `tea-archive` consolidates scattered notes back to their proper scope, prunes orphan screenshot copies, moves pages atomically via `check_notes.py --move`, and enforces `0 Error` with [`check_notes.py`](skills/tea-archive/scripts/check_notes.py).
-
-</details>
-
----
-
-## Quick start
+## Quick Start
 
 **Prerequisites**: Node.js `>= 22` · Android `adb` · JDK 17 + Android SDK *(optional: Python 3 for archive checks)*
 
@@ -153,7 +193,7 @@ cd apps/android-helper && ./gradlew assembleRelease && cd ../..
 > [!NOTE]
 > `adb` and the built APK are auto-detected; `preflight` installs and verifies the helper on your device automatically.
 
-**Standard MCP config** (Cursor / Antigravity / generic clients):
+**1. Register the MCP server** (Cursor / Antigravity / standard MCP clients):
 
 ```json
 {
@@ -167,7 +207,7 @@ cd apps/android-helper && ./gradlew assembleRelease && cd ../..
 ```
 
 <details>
-<summary>Other clients (Claude Code, VS Code, Codex CLI, OpenCode)</summary>
+<summary>Other MCP clients (Claude Code, VS Code, Codex CLI, OpenCode)</summary>
 
 - **Claude Code**: `claude mcp add tea -- node /path/to/TEA/mcp_server/dist/main.js`
 - **VS Code**: `code --add-mcp '{"name":"tea","command":"node","args":["/path/to/TEA/mcp_server/dist/main.js"]}'`
@@ -187,7 +227,7 @@ cd apps/android-helper && ./gradlew assembleRelease && cd ../..
 <details>
 <summary>Optional: enable sub-second visual locate (<code>tea.fastFindByImage</code>)</summary>
 
-Tree automation works with zero vision keys. For unlabeled icons or WebViews, add to `tea` server `env`:
+Tree automation works with zero vision keys. For unlabeled icons or custom canvases, add to `tea` server `env`:
 
 | Variable | Required | Value |
 |---|---|---|
@@ -199,52 +239,23 @@ Tree automation works with zero vision keys. For unlabeled icons or WebViews, ad
 
 </details>
 
-**Your first prompt** (with an Android device connected via `adb`):
+**2. Install the companion skills** (enables the plan confirmation gate, reporting &amp; auto-archiving loop):
 
-```text
-Use TEA to connect to my Android device, open Settings, navigate into About phone, verify it loads cleanly, and end the session with a short summary.
+```bash
+cp -R skills/tea skills/tea-archive ~/.claude/skills/
 ```
 
-**Companion skills** (`cp -R skills/tea skills/tea-archive ~/.claude/skills/`):
-[`skills/tea`](skills/tea/SKILL.md) (plan confirmation gate, `tea_run_code` discipline & reports) · [`skills/tea-archive`](skills/tea-archive/SKILL.md) (App Map archiving, offline Dreaming & `check_notes.py`).
+See [`skills/tea`](skills/tea/SKILL.md) (test orchestration &amp; reports) and [`skills/tea-archive`](skills/tea-archive/SKILL.md) (App Map archiving, offline Dreaming &amp; `check_notes.py`).
+
+**3. Send your first prompt** (with an Android device connected via `adb`):
+
+```text
+Use TEA to check if we have an existing App Map for Settings, propose a short plan to open About phone and verify it loads cleanly, run it after I confirm, and summarize the archived findings.
+```
 
 ---
 
-## Architecture
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-en-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/architecture-en-light.svg" />
-    <img src="docs/assets/architecture-en-light.svg" alt="TEA Three-Layer Architecture" width="100%" />
-  </picture>
-</p>
-
-| Platform | Status | Device Layer |
-|---|---|---|
-| **Android** | ![Ready](https://img.shields.io/badge/Ready-10B981?style=flat-square) | `apps/android-helper/` (API 26+, headless pure-Framework APK over ADB forward) |
-| **iOS** | ![In Development](https://img.shields.io/badge/In_Development-F59E0B?style=flat-square) | `apps/ios-helper/` — in development |
-
-<details>
-<summary>MCP tools (5) &amp; runtime <code>tea.*</code> API reference (18)</summary>
-
-**5 Top-Level MCP Tools**: `preflight` (session & helper init) · `tea_get_api_reference` (platform API sheet) · `tea_run_code` (isolated TS/JS REPL) · `tea_reset` (restart REPL worker) · `landing` (close session & preserve `runs/`)
-
-| Category | Methods inside `tea_run_code` |
-|---|---|
-| **Introspection** | `tea.getCapabilities()` |
-| **App Lifecycle** | `tea.listApps()`, `tea.openApp()`, `tea.openUrl()`, `tea.closeApp()` |
-| **Observation & Wait** | `tea.uiTree()`, `tea.findElements()`, `tea.screenshot()`, `tea.waitTransient()` |
-| **Actions** | `tea.click()`, `tea.inputText()`, `tea.paste()`, `tea.swipe()`, `tea.pressKey()` |
-| **Visual Locate** | `tea.fastFindByImage()` *(optional, `JEV_*`)* |
-| **App Map (Offline)** | `tea.map.overview()`, `tea.map.inspect()`, `tea.map.route()` |
-| **Global Helpers** | `parseTree(snap)`, `inspect(...values)`, `console.*`, `setTimeout` / `clearTimeout` |
-
-</details>
-
----
-
-**Verify**: `npm run verify` · **Docs**: [Overview](docs/development/README.md) · [Architecture](docs/development/architecture.md) · [MCP Contract](docs/development/mcp.md) · [Helper Protocol](docs/development/helper-protocol.md) · [Storage & Env](docs/development/storage.md) · [Decisions](docs/development/decisions.md)
+**Verify**: `npm run verify` · **Docs**: [Overview](docs/development/README.md) · [Architecture](docs/development/architecture.md) · [MCP Contract](docs/development/mcp.md) · [Helper Protocol](docs/development/helper-protocol.md) · [Storage &amp; Env](docs/development/storage.md) · [Decisions](docs/development/decisions.md)
 
 **Acknowledgments**: Special thanks to **DSH's CUA (Computer Use Agent)** for inspiring TEA's `run_code` REPL orchestration, selective `inspect(...)` pipeline, and honest single-primitive engineering philosophy.
 

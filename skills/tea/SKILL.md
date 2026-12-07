@@ -53,7 +53,7 @@ description: 使用 TEA 做应用自动化测试与探索并交付测试报告�
    - **严禁绕过 TEA 驱动设备**：所有点击、滑动、输入、按键必须走 `tea.*`，禁止用命令行直接发手势/按键替代被测操作；隐式自动等待、`uiTree` 节流、`waitTransient` 与 `setTimeout` 边界严格按 `tea_get_api_reference` 执行。
 2. **诚实观察、留好基线、精准归因**
    - **区分前置准备与被测动作**；涉及修改、取消或数值变化时，动手前先在脚本里留好**对比基线**；筛选/排序类用例选用能区分生效与否的混合样本。
-   - **三层观察阶梯**：① 看结构与文案：在脚本内读 `uiTree()`——需要看清页面层级或无文本按钮时**直接 `inspect(snap.tree)`** 原样输出紧凑树（一步到位，无需再另花一轮读 `trees/` 文件）；只需提取特定状态/字段时用 `parseTree(snap)` 筛完再 `inspect`。`uiTree()` 与 `screenshot()` 的落盘路径已自动打印在 `timeline:`，不要再把 `.savedPath` 传进 `inspect` 重复回显。② 仅留证不看图：调用 `await tea.screenshot()` 即可（自动落盘、零像素上下文成本），无需再调 `inspect`。③ 看图与视觉定位：定位无语义控件、无标签图标、瞬态操作窗或纯视觉等待用脚本内 1 秒内 `fastFindByImage`（仅视觉服务已配置时可用；英文描述，未命中立刻把同一个 `shot` 传给 `inspect(shot, loc)` 不盲试）；需要看清整页全貌、核验视觉缺陷或挑选归档图时，**直接把 `ScreenshotHandle` 句柄对象传给 `inspect(shot)`**（或 `inspect("说明", shot)`）让图片内联返回，**不要传 `shot.savedPath` 字符串，也无需再调外部读图工具重读同一张图**。
+   - **三层观察阶梯**：① 看结构与文案：在脚本内读 `uiTree()`——未发生改界面的动作前（含跨轮 REPL 已有快照与 `screenshot()` 后）直接复用已有 `snap`，仅在动作后或确需等待异步渲染时再刷新；需要看清页面层级或无文本按钮时**直接 `inspect(snap.tree)`** 原样输出紧凑树（一步到位，无需再另花一轮读 `trees/` 文件），只需提取特定状态/字段时用 `parseTree(snap)` 筛完再 `inspect`。`uiTree()` 与 `screenshot()` 的落盘路径已自动打印在 `timeline:`，不要再把 `.savedPath` 传进 `inspect` 重复回显。② 仅留证不看图：调用 `await tea.screenshot()` 即可（纯只读，自动落盘、零像素上下文成本，不使已有 `snap` 失效），无需再调 `inspect`。③ 看图与视觉定位：定位无语义控件、无标签图标、瞬态操作窗或纯视觉等待用脚本内 1 秒内 `fastFindByImage`（仅视觉服务已配置时可用；英文描述，未命中立刻把同一个 `shot` 传给 `inspect(shot, loc)` 不盲试）；需要看清整页全貌、核验视觉缺陷或挑选归档图时，**直接把 `ScreenshotHandle` 句柄对象传给 `inspect(shot)`**（或 `inspect("说明", shot)`）让图片内联返回，**不要传 `shot.savedPath` 字符串，也无需再调外部读图工具重读同一张图**。
    - **五类事实判定**：报错先分清「动作未下发」与「已下发但结果不符」，不靠盲重试掩盖不确定副作用，始终按实测事实判定：**通过 / 失败 / 阻塞 / 无法判定 / 未执行**。
 3. **主动探索与增量归档**
    - 结合裁切/屏外注解与画面布局常识主动滑动探索长页、横向条与折叠区（树不输出滚动属性，勿据此假定不可滚），按具体可见内容变化判滚到底；遇局部模态浮层先摸清浮层本身再关闭继续底层。
@@ -67,92 +67,56 @@ description: 使用 TEA 做应用自动化测试与探索并交付测试报告�
 
 ## 三、通用编排语义模式
 
-以下常见编排模式**仅供参考**，实际编写时按当前场景自由组合或裁剪；精确签名、参数范围与运行时不变量以 `tea_get_api_reference` 为准：
+以下模式与子模式**仅供编排参考，无法穷举所有业务场景**；实际编写时按现场需要自由组合、裁剪或另写，只需守住「二、核心思想」与 `tea_get_api_reference` 的通用约束（单路径诚实观察、未改界面复用 `snap`、循环有界、未知及时交回），不必硬套示例：
 
 ```ts
-// 模式 1：状态判定（基线采集 → 连续动作 → 前后对比断言）
-const readState = (snap: { tree: string }) =>
-  parseTree(snap).find((n) => n.id === "<状态节点ID>")?.text ?? null;
+// 模式 1A：状态游标与单线演进（只读不刷新 snap，动作后刷新，非预期即交回）
+let snap = prevSnap ?? (await tea.uiTree()); // 跨轮或上一步已有最新树时直接复用
+const before = parseTree(snap).find((n) => n.id === "<状态节点ID>")?.text ?? null;
+await tea.click({ matchText: "<目标动作>" });
+snap = await tea.uiTree();
+const after = parseTree(snap).find((n) => n.id === "<状态节点ID>")?.text ?? null;
+inspect({ passed: before !== after, before, after, page: snap.page });
+if (after !== "<预期状态>") inspect("handoff", snap.page, snap.tree);
 
-const before = readState(await tea.uiTree());
-await tea.click({ matchText: "<入口>" });
-await tea.click({ matchText: "<变更动作>" }); // 连续动作依赖选择器自动等待，无需额外 sleep
-
-const afterSnap = await tea.uiTree();
-const after = readState(afterSnap);
-const passed = before !== after && after === "<预期状态>";
-inspect({ passed, before, after, page: afterSnap.page });
-if (!passed) {
-  inspect("assert-mismatch", afterSnap.page, afterSnap.tree);
-}
+// 模式 1B：封装步骤函数时传递游标（游标进、游标出，避免函数首尾重复抓树）
+const stepAndRefresh = async (cur: typeof snap, target: string) => {
+  const hit = parseTree(cur).find((n) => n.visible && n.text === target);
+  if (!hit?.bounds) { inspect("missing-target", target, cur.tree); return cur; }
+  await tea.click(hit.bounds.center);
+  return tea.uiTree(); // 仅在改界面动作后返回新帧，供下一次迭代直接复用
+};
 ```
 
 ```ts
-// 模式 2：条件分支（前置条件守卫 + 多结果分流，未知分支才交回主模型）
-const cur = parseTree(await tea.uiTree());
-if (cur.find((n) => n.text?.includes("<可选前置弹窗/拦截项>") && n.visible)) {
-  await tea.click({ matchText: "<关闭或放行按钮>" });
-}
-await tea.click({ matchText: "<主路径动作>" });
-
-const fb = await tea.waitTransient({ matchText: "<预期瞬态反馈正则>", matchMode: "regex" });
-if (fb.matched) {
-  inspect({ branch: "transient", kind: fb.kind, text: fb.text });
-} else {
-  const nextSnap = await tea.uiTree();
-  const next = parseTree(nextSnap);
-  if (next.find((n) => n.text?.includes("<已知页内分支特征>"))) {
-    inspect({ branch: "in-page", page: nextSnap.page });
-  } else {
-    inspect("unknown-branch", nextSnap.page, nextSnap.tree);
-  }
-}
-```
-
-```ts
-// 模式 3A：有界空间遍历（命中即停 + 可见内容指纹判边界，防无限滑动）
-// 无需额外 sleep；连续 uiTree() 会自动保持 >= 1s 间隔
+// 模式 2A：动作驱动的有界遍历（复用 snap + 可见内容指纹判边界，防无限推进）
 let prevSig = "";
-let hit = null;
-for (let step = 0; step < 8; step += 1) {
-  const tree = parseTree(await tea.uiTree());
-  hit = tree.find((n) => n.text?.includes("<目标特征>") && n.visible);
-  if (hit) break;
+for (let i = 0; i < 8; i += 1) {
+  const tree = parseTree(snap);
+  if (tree.find((n) => n.visible && n.text?.includes("<目标特征>"))) break;
   const sig = tree.filter((n) => n.visible && n.text).map((n) => n.text).join("|");
   if (sig === prevSig) break; // 可见内容不再变化，视为到达边界
   prevSig = sig;
-  await tea.swipe({ direction: "up", distance: 55 }); // 局部容器滚动可加 within
+  await tea.swipe({ direction: "up", distance: 55 }); // 或翻页、切栏等推进动作
+  snap = await tea.uiTree();
 }
-inspect({ found: Boolean(hit), center: hit?.bounds?.center });
 
-// 模式 3B：异步等待（优先用选择器内置 timeoutMs 或 waitTransient，禁止短间隔轮询 uiTree）
-// 1. 后续还要操作目标控件时，直接用选择器内置等待：
-//    await tea.click({ matchText: "<加载完成后出现的按钮>", timeoutMs: 2500 });
-// 2. 等待系统通知或 Android Toast 时用事件驱动 waitTransient：
-//    const fb = await tea.waitTransient({ matchText: "<完成提示>", timeoutMs: 5000 });
-// 3. 仅当确需观察纯展示态就绪时，做极小次数有界复查（直接依赖 uiTree >= 1s 自动间隔，不加短步 setTimeout）：
-let readySnap = null;
+// 模式 2B：无动作纯展示态等待（无选择器可用、非系统 Toast/通知时，有界复查 <= 4 次）
+let ready = false;
 for (let i = 0; i < 4; i += 1) {
-  const snap = await tea.uiTree();
-  if (parseTree(snap).find((n) => n.text?.includes("<就绪特征>") && n.visible)) {
-    readySnap = snap;
-    break;
-  }
+  snap = await tea.uiTree();
+  if (parseTree(snap).find((n) => n.visible && n.text?.includes("<就绪特征>"))) { ready = true; break; }
 }
-inspect({ ready: Boolean(readySnap), page: readySnap?.page ?? null });
 ```
 
 ```ts
-// 模式 4：截图与视觉定位（留证不看图只调 screenshot；看图必须传 shot 句柄对象才会内联）
-await tea.screenshot(); // 仅留证：路径已自动记入 timeline，无需 inspect
-
+// 模式 3：视觉接力与同图交接（screenshot 纯只读，不破坏已有 snap）
 const shot = await tea.screenshot();
-// 需要主模型直接看图时：inspect("当前页面", shot); // 传 shot 对象才内联，勿传 shot.savedPath
-const loc = await tea.fastFindByImage(shot, "<concise English visual description>"); // 仅视觉定位已配置时调用；未配置时直接 inspect(shot) 看图
+const loc = await tea.fastFindByImage(shot, "<concise English visual description>");
 if (loc.ok && loc.present) {
   await tea.click(loc);
-  inspect({ clicked: true, page: (await tea.uiTree()).page });
+  snap = await tea.uiTree();
 } else {
-  inspect("visual-miss-handoff", shot, loc); // 直接交原图句柄与返回结果，不换词盲重试
+  inspect("visual-handoff", shot, loc); // 未命中直接交原图与结果，不换词盲试
 }
 ```

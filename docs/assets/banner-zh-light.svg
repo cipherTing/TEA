@@ -1,78 +1,77 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 236" width="1080" height="236" role="img" aria-label="TEA — Test Engineer Anything">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 228" width="1080" height="228" role="img" aria-label="TEA — Test Engineer Anything">
   <defs>
-    <linearGradient id="bg_zhl" x1="0%" y1="0%" x2="100%" y2="100%">
+    <linearGradient id="bg_bn_zhl" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#FFFFFF"/>
       <stop offset="62%" stop-color="#F8FAFC"/>
       <stop offset="100%" stop-color="#ECFDF5"/>
     </linearGradient>
-    <radialGradient id="glow_zhl" cx="86%" cy="50%" r="36%">
+    <radialGradient id="glow_bn_zhl" cx="86%" cy="50%" r="36%">
       <stop offset="0%" stop-color="#10B981" stop-opacity="0.14"/>
       <stop offset="100%" stop-color="#10B981" stop-opacity="0"/>
     </radialGradient>
-    <linearGradient id="tea_zhl" x1="0%" y1="0%" x2="100%" y2="100%">
+    <linearGradient id="tea_bn_zhl" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#10B981"/>
       <stop offset="100%" stop-color="#047857"/>
     </linearGradient>
-    <linearGradient id="steam_zhl" x1="0%" y1="100%" x2="0%" y2="0%">
+    <linearGradient id="steam_bn_zhl" x1="0%" y1="100%" x2="0%" y2="0%">
       <stop offset="0%" stop-color="#059669" stop-opacity="0.95"/>
       <stop offset="100%" stop-color="#10B981" stop-opacity="0.2"/>
     </linearGradient>
-    <pattern id="grid_zhl" width="28" height="28" patternUnits="userSpaceOnUse">
+    <pattern id="grid_bn_zhl" width="28" height="28" patternUnits="userSpaceOnUse">
       <path d="M 28 0 L 0 0 0 28" fill="none" stroke="#0F172A" stroke-opacity="0.035" stroke-width="1"/>
     </pattern>
   </defs>
 
-  <rect x="0.75" y="0.75" width="1078.5" height="234.5" rx="18" fill="url(#bg_zhl)"/>
-  <rect x="0.75" y="0.75" width="1078.5" height="234.5" rx="18" fill="url(#grid_zhl)"/>
-  <rect x="0.75" y="0.75" width="1078.5" height="234.5" rx="18" fill="url(#glow_zhl)"/>
-  <rect x="0.75" y="0.75" width="1078.5" height="234.5" rx="18" fill="none" stroke="#D0D7DE" stroke-width="1.5"/>
+  <rect x="0.75" y="0.75" width="1078.5" height="226.5" rx="18" fill="url(#bg_bn_zhl)"/>
+  <rect x="0.75" y="0.75" width="1078.5" height="226.5" rx="18" fill="url(#grid_bn_zhl)"/>
+  <rect x="0.75" y="0.75" width="1078.5" height="226.5" rx="18" fill="url(#glow_bn_zhl)"/>
+  <rect x="0.75" y="0.75" width="1078.5" height="226.5" rx="18" fill="none" stroke="#D0D7DE" stroke-width="1.5"/>
 
-  <!-- Teacup Logo Mark (118x118) -->
-  <g transform="translate(46, 59)">
-    <rect x="0" y="0" width="118" height="118" rx="26" fill="#FFFFFF" stroke="#10B981" stroke-opacity="0.55" stroke-width="2"/>
-    <path d="M40.5 40 C40.5 33, 46.5 32, 46.5 25 C46.5 21, 44.5 18.5, 43 17" fill="none" stroke="url(#steam_zhl)" stroke-width="3.3" stroke-linecap="round"/>
-    <path d="M55 37 C55 29, 62 28, 62 20 C62 16, 60 13.5, 58.5 12" fill="none" stroke="url(#steam_zhl)" stroke-width="3.6" stroke-linecap="round"/>
-    <path d="M69 40 C69 34, 75 33, 75 26.5 C75 23, 73 21, 71.5 19" fill="none" stroke="url(#steam_zhl)" stroke-width="3" stroke-linecap="round"/>
-    <path d="M25.5 49.5 H79.5 V68.5 C79.5 82.8 68 93 52.5 93 C37 93 25.5 82.8 25.5 68.5 Z" fill="#FFFFFF" stroke="#059669" stroke-width="3.8" stroke-linejoin="round"/>
-    <path d="M30 60.5 C39 57, 49 64, 59 60.5 C66.5 58, 72 59.5, 75 61.5 V68.5 C75 80 65.2 88.2 52.5 88.2 C39.8 88.2 30 80 30 68.5 Z" fill="url(#tea_zhl)" fill-opacity="0.92"/>
-    <ellipse cx="52.5" cy="49.5" rx="27" ry="4" fill="#ECFDF5" stroke="#059669" stroke-width="2.6"/>
-    <path d="M79.5 55 H87 C93.8 55 98 59.5 98 66 C98 72.5 93.8 77 87 77 H78.5" fill="none" stroke="#059669" stroke-width="3.8" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M22.5 100.5 H84.5" stroke="#059669" stroke-opacity="0.65" stroke-width="3.3" stroke-linecap="round"/>
+  <!-- Teacup Logo (114x114) -->
+  <g transform="translate(46, 57)">
+    <rect x="0" y="0" width="114" height="114" rx="25" fill="#FFFFFF" stroke="#10B981" stroke-opacity="0.55" stroke-width="2"/>
+    <path d="M39 38.5 C39 32, 45 31, 45 24 C45 20.5, 43 18, 41.5 16.5" fill="none" stroke="url(#steam_bn_zhl)" stroke-width="3.2" stroke-linecap="round"/>
+    <path d="M53 35.5 C53 28, 60 27, 60 19.5 C60 15.5, 58 13, 56.5 11.5" fill="none" stroke="url(#steam_bn_zhl)" stroke-width="3.5" stroke-linecap="round"/>
+    <path d="M67 38.5 C67 32.5, 72.5 31.5, 72.5 25.5 C72.5 22, 71 20, 69.5 18.5" fill="none" stroke="url(#steam_bn_zhl)" stroke-width="2.9" stroke-linecap="round"/>
+    <path d="M24.5 48 H77 V66.5 C77 80.2 66 90 50.75 90 C35.5 90 24.5 80.2 24.5 66.5 Z" fill="#FFFFFF" stroke="#059669" stroke-width="3.6" stroke-linejoin="round"/>
+    <path d="M29 58.5 C37.5 55, 47.5 62, 57 58.5 C64 56, 69.5 57.5, 72.5 59.5 V66.5 C72.5 77.5 63 85.2 50.75 85.2 C38.5 85.2 29 77.5 29 66.5 Z" fill="url(#tea_bn_zhl)" fill-opacity="0.92"/>
+    <ellipse cx="50.75" cy="48" rx="26.25" ry="3.8" fill="#ECFDF5" stroke="#059669" stroke-width="2.5"/>
+    <path d="M77 53.5 H84 C90.8 53.5 94.8 57.8 94.8 64 C94.8 70.2 90.8 74.5 84 74.5 H76" fill="none" stroke="#059669" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M21.5 97 H82" stroke="#059669" stroke-opacity="0.65" stroke-width="3.2" stroke-linecap="round"/>
   </g>
 
-  <!-- Primary Brand + Large Readable Value Proposition -->
-  <text x="192" y="96" fill="#0F172A" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="54" font-weight="800" letter-spacing="1.5">TEA</text>
-  <rect x="322" y="60" width="2" height="38" rx="1" fill="#CBD5E1"/>
-  <text x="342" y="90" fill="#475569" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="25" font-weight="600">Test Engineer Anything</text>
+  <!-- Title & Organic Value Prop -->
+  <text x="188" y="92" fill="#0F172A" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="52" font-weight="800" letter-spacing="1.5">TEA</text>
+  <rect x="316" y="57" width="2" height="36" rx="1" fill="#CBD5E1"/>
+  <text x="336" y="86" fill="#475569" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="24" font-weight="600">Test Engineer Anything</text>
 
-  <text x="194" y="144" fill="#0F172A" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="24" font-weight="700">面向 AI Agent 的极速移动端自动化测试引擎</text>
-  <text x="194" y="178" fill="#475569" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" font-weight="500">单轮 tea_run_code 编排多步真机操作，配合自动建档 App Map 越测越快</text>
+  <text x="190" y="138" fill="#0F172A" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="23" font-weight="700">像真实测试工程师一样工作的移动端 AI 测试框架</text>
+  <text x="190" y="172" fill="#059669" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" font-weight="600">测前查档 · 确认再动 · 单轮快测 · 留痕归档</text>
 
-  <!-- Right Graphic: Minimalist Code-to-Phone Automation Visual -->
-  <g transform="translate(792, 34)">
-    <!-- Code pill feeding into phone -->
-    <rect x="0" y="54" width="124" height="58" rx="11" fill="#F0FDF4" stroke="#6EE7B7" stroke-width="1.5"/>
-    <text x="62" y="79" text-anchor="middle" fill="#059669" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="13" font-weight="700">tea_run_code</text>
-    <text x="62" y="99" text-anchor="middle" fill="#475569" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="500">单轮多步 · 直接驱动</text>
+  <!-- Right Graphic: Organic 3-Node Closed Loop Around Smartphone -->
+  <g transform="translate(838, 22)">
+    <!-- Circular Orbit Loop -->
+    <circle cx="96" cy="92" r="66" fill="none" stroke="#10B981" stroke-opacity="0.35" stroke-width="2" stroke-dasharray="6,5"/>
+    <!-- Directional loop arcs (3 clean curved segments) -->
+    <path d="M 122 32 A 66 66 0 0 1 160 108" fill="none" stroke="#059669" stroke-width="2.4" stroke-linecap="round"/>
+    <path d="M 136 144 A 66 66 0 0 1 56 144" fill="none" stroke="#059669" stroke-width="2.4" stroke-linecap="round"/>
+    <path d="M 32 108 A 66 66 0 0 1 70 32" fill="none" stroke="#059669" stroke-width="2.4" stroke-linecap="round"/>
 
-    <!-- Connector arrow -->
-    <line x1="128" y1="83" x2="152" y2="83" stroke="#059669" stroke-width="2.4" stroke-linecap="round"/>
-    <polygon points="150,77 161,83 150,89" fill="#059669"/>
+    <!-- Minimalist Phone in Center -->
+    <rect x="75" y="54" width="42" height="76" rx="9" fill="#FFFFFF" stroke="#059669" stroke-width="2"/>
+    <rect x="89" y="60" width="14" height="3" rx="1.5" fill="#CBD5E1"/>
+    <rect x="81" y="70" width="30" height="22" rx="4" fill="#F0FDF4" stroke="#6EE7B7" stroke-width="1"/>
+    <rect x="81" y="98" width="30" height="10" rx="3" fill="#10B981"/>
+    <path d="M89 118 L94 122.5 L103 114" fill="none" stroke="#059669" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
 
-    <!-- Minimalist Smartphone Frame -->
-    <rect x="166" y="0" width="90" height="168" rx="18" fill="#FFFFFF" stroke="#94A3B8" stroke-width="2"/>
-    <rect x="173" y="10" width="76" height="148" rx="12" fill="#F8FAFC"/>
-    <!-- Dynamic island / speaker pill -->
-    <rect x="198" y="16" width="26" height="4" rx="2" fill="#94A3B8" opacity="0.6"/>
-    <!-- App UI wire blocks inside phone -->
-    <rect x="182" y="30" width="58" height="14" rx="4" fill="#E2E8F0"/>
-    <rect x="182" y="52" width="58" height="36" rx="6" fill="#E2E8F0"/>
-    <!-- Highlighted tapped CTA button -->
-    <rect x="182" y="96" width="58" height="22" rx="6" fill="#10B981"/>
-    <circle cx="222" cy="107" r="9" fill="none" stroke="#FFFFFF" stroke-width="1.8" opacity="0.9"/>
-    <circle cx="222" cy="107" r="3.2" fill="#FFFFFF"/>
-    <!-- Verified check toast pill at bottom of phone -->
-    <rect x="182" y="128" width="58" height="18" rx="5" fill="#ECFDF5" stroke="#059669" stroke-width="1"/>
-    <path d="M204 137 L209 141.5 L218 133" fill="none" stroke="#059669" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <!-- 3 Orbit Pills: Map / Run / Archive -->
+    <rect x="60" y="10" width="72" height="28" rx="14" fill="#FFFFFF" stroke="#059669" stroke-width="1.5"/>
+    <text x="96" y="28.5" text-anchor="middle" fill="#0F172A" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">查档</text>
+
+    <rect x="128" y="122" width="72" height="28" rx="14" fill="#ECFDF5" stroke="#059669" stroke-width="1.5"/>
+    <text x="164" y="140.5" text-anchor="middle" fill="#059669" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">快测</text>
+
+    <rect x="-8" y="122" width="72" height="28" rx="14" fill="#FFFFFF" stroke="#38BDF8" stroke-width="1.5"/>
+    <text x="28" y="140.5" text-anchor="middle" fill="#0369A1" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">归档</text>
   </g>
 </svg>
