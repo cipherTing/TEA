@@ -20,6 +20,7 @@
   `git checkout`、`git switch`、`git rebase`、`git merge`、`git stash`、
   新建/删除分支、修改 remote、打 tag。
 - 每次准备提交任何变更（代码、文档、测试或资源，向用户请求确认 `git add` / `git commit` 前），**必须先按项目 Skill `pre-commit-audit` 完成敏感信息/本地残留筛查、提交前深度审查与验证**，并将审查结论、遗留项及验证结果随提交清单一同回报。
+- 每次准备正式发版（升级版本号、打发布 tag 或发布 npm / GitHub Release）前，**必须先按项目 Skill `release-checklist` 完成发版前检查与验证**，发版后须按该清单完成线上实测验收。
 - 动之前必须先说明“要执行什么、影响哪些文件”，得到当轮同意后再做。
 - 禁止“顺手提交”“先提交再说”。上一次同意只对那一次有效。
 
