@@ -104,10 +104,10 @@ describe("release-utils.mjs release invariants", () => {
       fs.writeFileSync(
         path.join(repoDir, "README.md"),
         [
-          '<source srcset="docs/assets/banner-en-dark.svg" />',
-          '<img src="docs/assets/banner-en-light.svg" />',
-          '<a href="docs/zh-CN/README.md">简体中文</a>',
-          '<a href="#quick-start">Quick Start</a>',
+          '<source srcset="docs/assets/banner-zh-dark.svg" />',
+          '<img src="docs/assets/banner-zh-light.svg" />',
+          '<a href="README_EN.md">English</a>',
+          '<a href="#安装与上手">安装与上手</a>',
           '<a href="LICENSE">Apache</a>',
           "[`skills/tea`](skills/tea/SKILL.md)",
           "[GitHub](https://github.com/cipherTing/TEA/releases)",
@@ -138,15 +138,15 @@ describe("release-utils.mjs release invariants", () => {
       // Staged npm README rewrites repo-relative assets/links to raw/blob GitHub URLs without mutating root README
       const stagedReadme = fs.readFileSync(path.join(repoDir, "mcp_server", "README.md"), "utf8");
       expect(stagedReadme).toContain(
-        'srcset="https://raw.githubusercontent.com/cipherTing/TEA/v0.1.0/docs/assets/banner-en-dark.svg"',
+        'srcset="https://raw.githubusercontent.com/cipherTing/TEA/v0.1.0/docs/assets/banner-zh-dark.svg"',
       );
       expect(stagedReadme).toContain(
-        'src="https://raw.githubusercontent.com/cipherTing/TEA/v0.1.0/docs/assets/banner-en-light.svg"',
+        'src="https://raw.githubusercontent.com/cipherTing/TEA/v0.1.0/docs/assets/banner-zh-light.svg"',
       );
       expect(stagedReadme).toContain(
-        'href="https://github.com/cipherTing/TEA/blob/v0.1.0/docs/zh-CN/README.md"',
+        'href="https://github.com/cipherTing/TEA/blob/v0.1.0/README_EN.md"',
       );
-      expect(stagedReadme).toContain('href="#quick-start"');
+      expect(stagedReadme).toContain('href="#安装与上手"');
       expect(stagedReadme).toContain('href="https://github.com/cipherTing/TEA/blob/v0.1.0/LICENSE"');
       expect(stagedReadme).toContain(
         "[`skills/tea`](https://github.com/cipherTing/TEA/blob/v0.1.0/skills/tea/SKILL.md)",
@@ -156,7 +156,7 @@ describe("release-utils.mjs release invariants", () => {
         "[Apache License 2.0](https://github.com/cipherTing/TEA/blob/v0.1.0/LICENSE)",
       );
       expect(fs.readFileSync(path.join(repoDir, "README.md"), "utf8")).toContain(
-        'src="docs/assets/banner-en-light.svg"',
+        'src="docs/assets/banner-zh-light.svg"',
       );
 
       // Rejects APK metadata version mismatch against target release version/versionCode
