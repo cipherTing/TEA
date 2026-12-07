@@ -120,6 +120,14 @@ jobs:
             echo "Forbidden file detected in npm tarball!" >&2
             exit 1
           fi
+          tar -xzf "$TGZ" -O package/package.json | node -e '
+            const fs = require("node:fs");
+            const pkg = JSON.parse(fs.readFileSync(0, "utf8"));
+            if (!pkg.bin || pkg.bin["tea-mcp"] !== "dist/main.js") {
+              console.error("Invalid bin entry in tarball package.json:", pkg.bin);
+              process.exit(1);
+            }
+          '
           rm -f "$TGZ"
 
       - name: Publish tea-mcp to npm via OIDC Trusted Publishing

@@ -32,7 +32,7 @@
   ],
   "main": "./dist/main.js",
   "bin": {
-    "tea-mcp": "./dist/main.js"
+    "tea-mcp": "dist/main.js"
   },
   "engines": {
     "node": ">=22"
