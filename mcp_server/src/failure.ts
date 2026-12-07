@@ -1,0 +1,161 @@
+export type FailureCode =
+  | "session_missing"
+  | "device_unreachable"
+  | "authentication_failed"
+  | "timeout"
+  | "element_not_found"
+  | "ambiguous_element"
+  | "element_index_out_of_range"
+  | "target_occluded"
+  | "no_focus"
+  | "not_editable"
+  | "set_text_rejected"
+  | "clipboard_failed"
+  | "key_failed"
+  | "unsupported_key"
+  | "screenshot_failed"
+  | "screenshot_unsupported"
+  | "display_metrics_unavailable"
+  | "screen_geometry_changed"
+  | "set_text_failed"
+  | "invalid_argument"
+  | "invalid_selector"
+  | "vision_error"
+  | "vision_not_configured"
+  | "vision_target_not_found"
+  | "command_failed";
+
+const CATALOG: Partial<Record<FailureCode, { summary: string; next: string }>> = {
+  session_missing: {
+    summary: "No active device session exists.",
+    next: "Call top-level `preflight` first to bind a device and open a session.",
+  },
+  element_not_found: {
+    summary: "No matching UI element was found on the current screen.",
+    next: "Inspect `tea.uiTree()` (check `clipped=`/`off-screen` hints or multiple windows; pass `{ includeSystemUi: true }` only for unfocused system bars/overlays such as the status or navigation bar), refine the selector, swipe via `tea.swipe(...)` to reveal off-screen content, or locate visually via `tea.screenshot()` + `tea.fastFindByImage(shot, \"...\")`.",
+  },
+  ambiguous_element: {
+    summary: "Multiple UI elements matched the selector.",
+    next: "Narrow with `anchorText`, `matchId`, `matchLabel`, `matchType`, or `matchMode: \"exact\"`, choose `matchIndex` after inspecting `tea.uiTree()` / `tea.findElements()`, or disambiguate identical unlabeled icons via `tea.screenshot()` + `tea.fastFindByImage(shot, \"...\")`.",
+  },
+  element_index_out_of_range: {
+    summary: "The requested `matchIndex` exceeded the number of matching elements.",
+    next: "Re-run `tea.uiTree()` or `tea.findElements()` to check the current match count before choosing an index.",
+  },
+  target_occluded: {
+    summary: "The target element is obscured by a higher window or on-screen keyboard.",
+    next: "Verify what is blocking the control via `tea.uiTree()` or `inspect(await tea.screenshot())`, dismiss the blocker, swipe into view if needed, and retry.",
+  },
+  no_focus: {
+    summary: "No editable field currently has input focus.",
+    next: "Pass a target selector to `tea.inputText({ matchText/matchId: ..., value })` or explicitly focus the field first via `tea.click`.",
+  },
+  not_editable: {
+    summary: "The target or focused control does not accept direct text entry.",
+    next: "Locate an editable child/sibling node via `tea.uiTree()`, or focus the field and use `tea.paste(text)` for custom/WebView fields.",
+  },
+  set_text_rejected: {
+    summary: "The target field rejected direct text entry.",
+    next: "Focus the field and call `tea.paste(text)` to deliver text via the clipboard instead.",
+  },
+  clipboard_failed: {
+    summary: "Could not stage text on the device clipboard.",
+    next: "Verify the device session is active and retry `tea.paste(text)`, or use `tea.inputText` on standard editable fields.",
+  },
+  key_failed: {
+    summary: "The device rejected the key event.",
+    next: "Inspect current state via `tea.uiTree()` before retrying.",
+  },
+  unsupported_key: {
+    summary: "The requested key is not supported on the current platform.",
+    next: "Inspect `supportedKeys` from `tea.getCapabilities()` and choose a supported key, or interact with on-screen UI controls via `tea.click` / `tea.swipe`.",
+  },
+  screenshot_failed: {
+    summary: "The device could not capture a screenshot (often due to protected/secure window flags).",
+    next: "Observe and operate through `tea.uiTree()` and `tea.findElements()` without relying on screenshots.",
+  },
+  screenshot_unsupported: {
+    summary: "Direct helper screenshots are not supported on this OS version.",
+    next: "Re-run `preflight` so session capabilities are detected properly, or observe via `tea.uiTree()`.",
+  },
+  display_metrics_unavailable: {
+    summary: "Could not read physical display dimensions from the device.",
+    next: "Verify the screen is unlocked and active, then retry or re-run `preflight`.",
+  },
+  screen_geometry_changed: {
+    summary: "Screen dimensions changed since the coordinates or visual location were captured.",
+    next: "Re-read `tea.uiTree()` or capture a fresh `tea.screenshot()` before retrying coordinate or located clicks.",
+  },
+  authentication_failed: {
+    summary: "The device helper rejected the session token.",
+    next: "Call top-level `preflight` to re-establish the device session.",
+  },
+  device_unreachable: {
+    summary: "The device connection or helper channel became unreachable.",
+    next: "Verify device connectivity and call top-level `preflight` to reattach.",
+  },
+  timeout: {
+    summary: "The request timed out before completion; prior effects may still have occurred.",
+    next: "Inspect `tea.uiTree()`, `inspect(await tea.screenshot())`, or the run `timeline:` to verify actual state before repeating any action.",
+  },
+  set_text_failed: {
+    summary: "Text entry or paste could not be delivered to the target field.",
+    next: "Confirm the input field is focused in `tea.uiTree()`, then retry `tea.paste(text)` or use `tea.inputText({ value, ...selector })` on supported fields.",
+  },
+  invalid_argument: {
+    summary: "One or more arguments were invalid.",
+    next: "Call `tea_get_api_reference` for exact parameter names and bounds, then fix and retry.",
+  },
+  invalid_selector: {
+    summary: "The element selector or regex pattern is invalid or unsupported.",
+    next: "Provide at least one `match*` field and stick to literals, character classes, groups, alternation, quantifiers, anchors, and ASCII `\\d`/`\\w`/`\\s`.",
+  },
+  vision_error: {
+    summary: "The visual localization service failed or returned an unusable answer.",
+    next: "Inspect the returned diagnostic reason, retry if transient, or escalate via `inspect(shot)` / `tea.uiTree()`.",
+  },
+  vision_not_configured: {
+    summary: "Visual localization service is not configured in this server environment.",
+    next: "Use `tea.uiTree()`, `tea.findElements()`, `inspect(await tea.screenshot())`, and coordinate `tea.click([x, y])` / `tea.swipe(...)` instead.",
+  },
+  vision_target_not_found: {
+    summary: "The visual target was absent, refused, or below `minPresenceProbability`.",
+    next: "Escalate by passing the same `shot` to `inspect(shot)` for direct inspection, or switch to semantic-tree selectors.",
+  },
+};
+
+const UNCONFIGURED_VISION_NEXT: Partial<Record<FailureCode, string>> = {
+  element_not_found:
+    "Inspect `tea.uiTree()` (check `clipped=`/`off-screen` hints or multiple windows; pass `{ includeSystemUi: true }` only for unfocused system bars/overlays such as the status or navigation bar), refine the selector, swipe via `tea.swipe(...)` to reveal off-screen content, or inspect visually via `inspect(await tea.screenshot())` and tap coordinates with `tea.click([x, y])`.",
+  ambiguous_element:
+    'Narrow with `anchorText`, `matchId`, `matchLabel`, `matchType`, or `matchMode: "exact"`, choose `matchIndex` after inspecting `tea.uiTree()` / `tea.findElements()`, or inspect visually via `inspect(await tea.screenshot())` and tap coordinates with `tea.click([x, y])`.',
+};
+
+export interface ErrorLike {
+  code?: string;
+  message: string;
+}
+
+export function errorDetail(
+  error: ErrorLike,
+  opName: string,
+  targetHint?: string | null,
+  opts?: { visionConfigured?: boolean },
+): string {
+  const code = error.code || "command_failed";
+  const entry = CATALOG[code as FailureCode] ?? {
+    summary: "The operation failed.",
+    next: "Inspect current state via `tea.uiTree()` or `timeline:` before deciding the next step.",
+  };
+  const nextHint =
+    opts?.visionConfigured === false
+      ? (UNCONFIGURED_VISION_NEXT[code as FailureCode] ?? entry.next)
+      : entry.next;
+  const parts = [
+    `[${code}] op=${opName}`,
+    targetHint ? `target=${targetHint}` : null,
+    `detail: ${error.message || entry.summary}`,
+    `next: ${nextHint}`,
+  ].filter(Boolean);
+  return parts.join(" | ");
+}

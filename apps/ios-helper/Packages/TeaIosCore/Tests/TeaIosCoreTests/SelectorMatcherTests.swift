@@ -1,0 +1,479 @@
+import XCTest
+@testable import TeaIosCore
+
+final class SelectorMatcherTests: XCTestCase {
+    private func makeSettingsWindow() -> IosWindowSnapshot {
+        let wifiRow = IosUiNode(
+            elementType: "Cell",
+            frame: IosRectPt(x: 0, y: 120, width: 393, height: 50),
+            children: [
+                IosUiNode(
+                    elementType: "StaticText",
+                    label: "Wi-Fi",
+                    frame: IosRectPt(x: 16, y: 130, width: 100, height: 30)
+                ),
+                IosUiNode(
+                    elementType: "Switch",
+                    label: "Wi-Fi",
+                    value: "0",
+                    identifier: "switch_wifi",
+                    frame: IosRectPt(x: 320, y: 129, width: 51, height: 31),
+                    isHittable: true
+                ),
+            ]
+        )
+        let bluetoothRow = IosUiNode(
+            elementType: "Cell",
+            frame: IosRectPt(x: 0, y: 170, width: 393, height: 50),
+            children: [
+                IosUiNode(
+                    elementType: "StaticText",
+                    label: "Bluetooth",
+                    frame: IosRectPt(x: 16, y: 180, width: 120, height: 30)
+                ),
+                IosUiNode(
+                    elementType: "Switch",
+                    label: "Bluetooth",
+                    value: "1",
+                    identifier: "switch_bt",
+                    frame: IosRectPt(x: 320, y: 179, width: 51, height: 31),
+                    isHittable: true
+                ),
+            ]
+        )
+        let vpnRow = IosUiNode(
+            elementType: "Cell",
+            frame: IosRectPt(x: 0, y: 220, width: 393, height: 50),
+            children: [
+                IosUiNode(
+                    elementType: "StaticText",
+                    label: "VPN",
+                    frame: IosRectPt(x: 16, y: 230, width: 80, height: 30)
+                ),
+            ]
+        )
+        let table = IosUiNode(
+            elementType: "Table",
+            frame: IosRectPt(x: 0, y: 100, width: 393, height: 500),
+            children: [wifiRow, bluetoothRow, vpnRow]
+        )
+        let searchField = IosUiNode(
+            elementType: "TextField",
+            value: "Search settings",
+            placeholderValue: "Search settings",
+            identifier: "search_box",
+            frame: IosRectPt(x: 16, y: 60, width: 361, height: 34),
+            isHittable: true
+        )
+        let submitBtn = IosUiNode(
+            elementType: "Button",
+            label: "Apply\nNow",
+            identifier: "btn_apply",
+            frame: IosRectPt(x: 20, y: 620, width: 353, height: 48),
+            isHittable: true
+        )
+
+        let root = IosUiNode(
+            elementType: "Application",
+            appId: "com.apple.Preferences",
+            frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+            children: [searchField, table, submitBtn]
+        )
+        return IosWindowSnapshot(
+            appId: "com.apple.Preferences",
+            type: .app,
+            layer: 1,
+            boundsPt: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+            focused: true,
+            root: root
+        )
+    }
+
+    func testMatchesTextLabelElementTypeIdAndRegexFlags() {
+        let win = makeSettingsWindow()
+
+        // Match Button by label, element_type, id, and regex (case-insensitive + dot-matches-all across \n)
+        let regexOutcome = SelectorMatcher.match(
+            selector: ElementSelector(
+                text: "apply.*now",
+                label: "apply.*now",
+                element_type: "Button",
+                id: "btn_apply",
+                match_mode: .regex
+            ),
+            windows: [win],
+            scale: 3,
+            screenWidthPx: 1179,
+            screenHeightPx: 2556
+        )
+        guard case .matched(let matchedBtn) = regexOutcome else {
+            return XCTFail("Expected single regex match, got \(regexOutcome)")
+        }
+        XCTAssertEqual(matchedBtn.node.identifier, "btn_apply")
+        XCTAssertEqual(matchedBtn.boundsPx, PixelBounds(left: 60, top: 1860, right: 1119, bottom: 2004))
+
+        // Empty TextField placeholder echo must NOT match text="Search settings"
+        let placeholderEchoOutcome = SelectorMatcher.match(
+            selector: ElementSelector(text: "Search settings"),
+            windows: [win],
+            scale: 3,
+            screenWidthPx: 1179,
+            screenHeightPx: 2556
+        )
+        guard case .notFound = placeholderEchoOutcome else {
+            return XCTFail("Placeholder echo must not match selector.text, got \(placeholderEchoOutcome)")
+        }
+    }
+
+    func testAnchorTextScopesInsideCellWithoutLeakingAcrossSiblingCells() {
+        let win = makeSettingsWindow()
+
+        let bluetoothSwitch = SelectorMatcher.match(
+            selector: ElementSelector(
+                element_type: "Switch",
+                anchor_text: "Bluetooth"
+            ),
+            windows: [win],
+            scale: 3,
+            screenWidthPx: 1179,
+            screenHeightPx: 2556
+        )
+        guard case .matched(let matchedSwitch) = bluetoothSwitch else {
+            return XCTFail("Expected Switch inside Bluetooth Cell, got \(bluetoothSwitch)")
+        }
+        XCTAssertEqual(matchedSwitch.node.identifier, "switch_bt")
+
+        // VPN row has NO Switch; anchor resolution must stop at Cell and NEVER leak Wi-Fi/Bluetooth Switch from sibling Cells.
+        let vpnSwitch = SelectorMatcher.match(
+            selector: ElementSelector(
+                element_type: "Switch",
+                anchor_text: "VPN"
+            ),
+            windows: [win],
+            scale: 3,
+            screenWidthPx: 1179,
+            screenHeightPx: 2556
+        )
+        guard case .notFound(let anchorCount, _, let message) = vpnSwitch else {
+            return XCTFail("Expected notFound when Cell lacks Switch, got \(vpnSwitch)")
+        }
+        XCTAssertEqual(anchorCount, 1)
+        XCTAssertTrue(message.contains("Found 1 anchor(s)"))
+    }
+
+    func testClosestSuggestionsOnMissAndTop8SummaryOnAmbiguity() {
+        let buttons = (0..<12).map { i in
+            IosUiNode(
+                elementType: "Button",
+                label: "Action Item \(i)",
+                identifier: "btn_\(i)",
+                frame: IosRectPt(x: 10, y: Double(100 + i * 50), width: 200, height: 40),
+                isHittable: true
+            )
+        }
+        let win = IosWindowSnapshot(
+            appId: "com.demo.app",
+            type: .app,
+            layer: 1,
+            boundsPt: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+            focused: true,
+            root: IosUiNode(
+                elementType: "Application",
+                frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+                children: buttons
+            )
+        )
+
+        // Ambiguity returns top-8 summary
+        let ambiguous = SelectorMatcher.match(
+            selector: ElementSelector(element_type: "Button"),
+            windows: [win],
+            scale: 2,
+            screenWidthPx: 786,
+            screenHeightPx: 1704
+        )
+        guard case .ambiguous(let matches, let summary) = ambiguous else {
+            return XCTFail("Expected ambiguous outcome, got \(ambiguous)")
+        }
+        XCTAssertEqual(matches.count, 12)
+        XCTAssertTrue(summary.contains("12 elements match"))
+        XCTAssertTrue(summary.contains("[0]"))
+        XCTAssertTrue(summary.contains("[7]"))
+        XCTAssertFalse(summary.contains("[8]"))
+
+        // Miss returns closest suggestions (Dice + edit distance >= 0.45)
+        let miss = SelectorMatcher.match(
+            selector: ElementSelector(text: "Action Itm 1"),
+            windows: [win],
+            scale: 2,
+            screenWidthPx: 786,
+            screenHeightPx: 1704
+        )
+        guard case .notFound(_, let closest, let msg) = miss else {
+            return XCTFail("Expected notFound outcome, got \(miss)")
+        }
+        XCTAssertFalse(closest.isEmpty)
+        XCTAssertLessThanOrEqual(closest.count, 3)
+        XCTAssertTrue(msg.contains("Closest:"))
+
+        // Index selects specific match, and out-of-range index fails cleanly
+        let indexed = SelectorMatcher.match(
+            selector: ElementSelector(element_type: "Button", index: 3),
+            windows: [win],
+            scale: 2,
+            screenWidthPx: 786,
+            screenHeightPx: 1704
+        )
+        guard case .matched(let third) = indexed else {
+            return XCTFail("Expected index 3 match, got \(indexed)")
+        }
+        XCTAssertEqual(third.node.identifier, "btn_3")
+
+        let outOfRange = SelectorMatcher.match(
+            selector: ElementSelector(element_type: "Button", index: 99),
+            windows: [win],
+            scale: 2,
+            screenWidthPx: 786,
+            screenHeightPx: 1704
+        )
+        XCTAssertEqual(outOfRange.errorCode, .elementIndexOutOfRange)
+    }
+
+    func testValidationErrorsIncludeSystemUiAndScrollViewThreshold() {
+        let sysStatusBar = IosWindowSnapshot(
+            appId: "com.apple.springboard",
+            type: .system,
+            layer: 200,
+            boundsPt: IosRectPt(x: 0, y: 0, width: 393, height: 54),
+            focused: false,
+            root: IosUiNode(
+                elementType: "StatusBar",
+                frame: IosRectPt(x: 0, y: 0, width: 393, height: 54),
+                children: [
+                    IosUiNode(
+                        elementType: "StaticText",
+                        label: "9:41",
+                        frame: IosRectPt(x: 20, y: 14, width: 50, height: 20)
+                    ),
+                ]
+            )
+        )
+        let scrollRow1 = IosUiNode(
+            elementType: "Other",
+            frame: IosRectPt(x: 0, y: 100, width: 393, height: 60),
+            children: [
+                IosUiNode(elementType: "StaticText", label: "Row Alpha", frame: IosRectPt(x: 16, y: 110, width: 120, height: 30)),
+            ]
+        )
+        let scrollRow2 = IosUiNode(
+            elementType: "Other",
+            frame: IosRectPt(x: 0, y: 160, width: 393, height: 60),
+            children: [
+                IosUiNode(elementType: "StaticText", label: "Row Beta", frame: IosRectPt(x: 16, y: 170, width: 120, height: 30)),
+                IosUiNode(elementType: "Button", label: "Edit", frame: IosRectPt(x: 300, y: 170, width: 60, height: 30), isHittable: true),
+            ]
+        )
+        let scrollView = IosUiNode(
+            elementType: "ScrollView",
+            frame: IosRectPt(x: 0, y: 100, width: 393, height: 700),
+            children: [scrollRow1, scrollRow2]
+        )
+        let appWin = IosWindowSnapshot(
+            appId: "com.demo.app",
+            type: .app,
+            layer: 1,
+            boundsPt: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+            focused: true,
+            root: IosUiNode(
+                elementType: "Application",
+                frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+                children: [scrollView]
+            )
+        )
+
+        // Empty selector fails validation
+        XCTAssertEqual(
+            SelectorMatcher.match(
+                selector: ElementSelector(anchor_text: "Row Alpha"),
+                windows: [appWin],
+                scale: 2,
+                screenWidthPx: 786,
+                screenHeightPx: 1704
+            ).errorCode,
+            .invalidSelector
+        )
+
+        // Invalid regex fails validation
+        XCTAssertEqual(
+            SelectorMatcher.match(
+                selector: ElementSelector(text: "[unclosed", match_mode: .regex),
+                windows: [appWin],
+                scale: 2,
+                screenWidthPx: 786,
+                screenHeightPx: 1704
+            ).errorCode,
+            .invalidSelector
+        )
+
+        // Anchor stops before ScrollView so Row Beta's Button never leaks into Row Alpha
+        let scrollIsolation = SelectorMatcher.match(
+            selector: ElementSelector(element_type: "Button", anchor_text: "Row Alpha"),
+            windows: [appWin],
+            scale: 2,
+            screenWidthPx: 786,
+            screenHeightPx: 1704
+        )
+        XCTAssertEqual(scrollIsolation.errorCode, .elementNotFound)
+
+        // Unfocused system window excluded by default, included with include_system_ui=true
+        let hiddenStatus = SelectorMatcher.match(
+            selector: ElementSelector(text: "9:41", include_system_ui: false),
+            windows: [sysStatusBar, appWin],
+            scale: 2,
+            screenWidthPx: 786,
+            screenHeightPx: 1704
+        )
+        XCTAssertEqual(hiddenStatus.errorCode, .elementNotFound)
+
+        let shownStatus = SelectorMatcher.match(
+            selector: ElementSelector(text: "9:41", include_system_ui: true),
+            windows: [sysStatusBar, appWin],
+            scale: 2,
+            screenWidthPx: 786,
+            screenHeightPx: 1704
+        )
+        XCTAssertEqual(shownStatus.selectedMatch?.semanticText, "9:41")
+    }
+
+    func testInputTitleFallbackLabelMatchesTargetAnchorClosestAndSkipsInvisibleNodes() {
+        let emailRow = IosUiNode(
+            elementType: "Cell",
+            frame: IosRectPt(x: 0, y: 100, width: 393, height: 60),
+            children: [
+                IosUiNode(
+                    elementType: "TextField",
+                    label: nil,
+                    title: "Email",
+                    placeholderValue: "you@example.com",
+                    identifier: "tf_primary_email",
+                    frame: IosRectPt(x: 16, y: 112, width: 280, height: 36),
+                    isHittable: true
+                ),
+                IosUiNode(
+                    elementType: "Button",
+                    label: "Clear",
+                    identifier: "btn_clear_email",
+                    frame: IosRectPt(x: 310, y: 115, width: 60, height: 30),
+                    isHittable: true
+                ),
+            ]
+        )
+        let dupField = IosUiNode(
+            elementType: "TextField",
+            label: nil,
+            title: "Email",
+            identifier: "tf_secondary_email",
+            frame: IosRectPt(x: 16, y: 180, width: 280, height: 36),
+            isHittable: true
+        )
+        let hiddenField = IosUiNode(
+            elementType: "TextField",
+            label: nil,
+            title: "Secret Hidden",
+            identifier: "tf_hidden",
+            frame: IosRectPt(x: 16, y: 240, width: 280, height: 36),
+            isVisible: false
+        )
+        let nanField = IosUiNode(
+            elementType: "TextField",
+            label: nil,
+            title: "NaN Frame",
+            frame: IosRectPt(x: .nan, y: 300, width: 200, height: 36)
+        )
+        let win = IosWindowSnapshot(
+            appId: "com.demo.inputs",
+            type: .app,
+            layer: 1,
+            boundsPt: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+            focused: true,
+            root: IosUiNode(
+                elementType: "Application",
+                frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+                children: [emailRow, dupField, hiddenField, nanField]
+            )
+        )
+
+        // 1. Target matching on semanticLabel derived from TextField.title
+        let targetHit = SelectorMatcher.match(
+            selector: ElementSelector(label: "Email", id: "tf_primary_email"),
+            windows: [win],
+            scale: 2,
+            screenWidthPx: 786,
+            screenHeightPx: 1704
+        )
+        guard case .matched(let matchedEmail) = targetHit else {
+            return XCTFail("Expected match on TextField title->label fallback, got \(targetHit)")
+        }
+        XCTAssertEqual(matchedEmail.semanticLabel, "Email")
+        XCTAssertTrue(matchedEmail.description.contains("label=\"Email\""))
+
+        // 2. Ambiguity summary includes label="Email"
+        let ambiguous = SelectorMatcher.match(
+            selector: ElementSelector(label: "Email"),
+            windows: [win],
+            scale: 2,
+            screenWidthPx: 786,
+            screenHeightPx: 1704
+        )
+        guard case .ambiguous(let ambMatches, let summary) = ambiguous else {
+            return XCTFail("Expected ambiguous match across two Email fields, got \(ambiguous)")
+        }
+        XCTAssertEqual(ambMatches.count, 2)
+        XCTAssertTrue(summary.contains("label=\"Email\""))
+
+        // 3. anchor_text matches semanticLabel from TextField.title
+        let anchored = SelectorMatcher.match(
+            selector: ElementSelector(element_type: "Button", anchor_text: "Email"),
+            windows: [win],
+            scale: 2,
+            screenWidthPx: 786,
+            screenHeightPx: 1704
+        )
+        guard case .matched(let clearBtn) = anchored else {
+            return XCTFail("Expected anchored Button inside Email cell, got \(anchored)")
+        }
+        XCTAssertEqual(clearBtn.node.identifier, "btn_clear_email")
+
+        // 4. closestForRaw suggests label="Email" on typo miss
+        let miss = SelectorMatcher.match(
+            selector: ElementSelector(label: "Emal"),
+            windows: [win],
+            scale: 2,
+            screenWidthPx: 786,
+            screenHeightPx: 1704
+        )
+        guard case .notFound(_, let closest, _) = miss else {
+            return XCTFail("Expected miss, got \(miss)")
+        }
+        XCTAssertTrue(closest.contains(where: { $0.contains("label=\"Email\"") }))
+
+        // 5. Invisible node cannot be matched (and stays consistent with CompactTreeFormatter)
+        let hiddenMatch = SelectorMatcher.match(
+            selector: ElementSelector(label: "Secret Hidden"),
+            windows: [win],
+            scale: 2,
+            screenWidthPx: 786,
+            screenHeightPx: 1704
+        )
+        XCTAssertEqual(hiddenMatch.errorCode, .elementNotFound)
+        let formatted = CompactTreeFormatter.format(
+            windows: [win],
+            screenWidthPt: 393,
+            screenHeightPt: 852,
+            scale: 2,
+            rotation: 0,
+            collapseOffscreen: true
+        )
+        XCTAssertFalse(formatted.contains("Secret Hidden"))
+    }
+}

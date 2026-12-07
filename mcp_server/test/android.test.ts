@@ -1,0 +1,1215 @@
+import { describe, expect, it, vi } from "vitest";
+import { runWithAbortSignal } from "../src/abort.js";
+import {
+  AndroidConnection,
+  AndroidProvider,
+  hasAppListPermission,
+  hasXiaomiAppListPermission,
+  installedApps,
+  parseCrashLogcat,
+  parseEpochMs,
+  parseEventLogcat,
+  parseExitInfo,
+  parseFocusedActivity,
+  parsePngDimensions,
+  parseQueriedLaunchers,
+  parseTransientWaitResult,
+  parseUiSignals,
+  resolveExplicitEntryComponent,
+  responseError,
+  validAppId,
+  xiaomiAppListAllowed,
+  collectPreCrashLogLines,
+} from "../src/device/android.js";
+import {
+  DeviceError,
+  emptyEnvBaseline,
+  formatCrashDetail,
+  formatCrashLogFile,
+} from "../src/device/types.js";
+import { errorDetail } from "../src/failure.js";
+import { makeAppList } from "../src/reply.js";
+
+describe("Android adapter parsers and guards", () => {
+  it("app_list_permission_requires_the_xiaomi_provider", () => {
+    const permission = "+ permission:com.android.permission.GET_INSTALLED_APPS";
+    expect(
+      hasXiaomiAppListPermission(
+        `${permission}\n  package:com.lbe.security.miui\n  label:获取应用列表`,
+      ),
+    ).toBe(true);
+    expect(
+      hasXiaomiAppListPermission(
+        `${permission}\n  package:other.vendor\n+ permission:another.permission\n  package:com.lbe.security.miui`,
+      ),
+    ).toBe(false);
+    expect(
+      hasXiaomiAppListPermission("+ permission:android.permission.QUERY_ALL_PACKAGES"),
+    ).toBe(false);
+  });
+
+  it("app_list_mode_uses_current_policy_not_access_history", () => {
+    expect(xiaomiAppListAllowed("MIUIOP(10022): allow; rejectTime=+6m")).toBe(true);
+    expect(xiaomiAppListAllowed("MIUIOP(10022): ignore; time=+2m")).toBe(false);
+    expect(xiaomiAppListAllowed("MIUIOP(10022): ask")).toBe(false);
+    expect(xiaomiAppListAllowed("No operations.\nDefault mode: default")).toBe(false);
+    expect(() => xiaomiAppListAllowed("Error: Unknown operation string: 10022")).toThrow();
+    expect(() => xiaomiAppListAllowed("MIUIOP(10021): allow")).toThrow();
+  });
+
+  it("activity_identity_ignores_keyboard_focus_and_normalizes_component_names", () => {
+    const before = parseFocusedActivity(
+      "mCurrentFocus=Window{123 u0 app/.Editor}\n  mFocusedApp=ActivityRecord{456 u0 app/.Editor t7}",
+    );
+    const keyboard = parseFocusedActivity(
+      "mCurrentFocus=Window{789 u0 InputMethod}\n  mFocusedApp=ActivityRecord{456 u0 app/app.Editor t7}",
+    );
+    expect(before).toBe("app/app.Editor");
+    expect(before).toBe(keyboard);
+    expect(before).not.toBe(
+      parseFocusedActivity("mFocusedApp=ActivityRecord{456 u0 app/.Next t7}"),
+    );
+  });
+
+  it("resilient_activity_parsing_handles_android_8_to_16_multi_display_and_null", () => {
+    expect(parseFocusedActivity("mCurrentFocus=Window{123 u0 app/.Editor}")).toBe(
+      "app/app.Editor",
+    );
+    expect(parseFocusedActivity("mFocusedApp=null")).toBeNull();
+    expect(parseFocusedActivity("")).toBeNull();
+    expect(
+      parseFocusedActivity(
+        "mFocusedApp=ActivityRecord{1 u0 a/.Main t1}\nmFocusedApp=ActivityRecord{2 u0 b/.Main t2}",
+      ),
+    ).toBe("a/a.Main");
+    expect(
+      parseFocusedActivity(
+        "mFocusedApp=null\nmFocusedApp=ActivityRecord{2 u0 b/.Main t2}",
+      ),
+    ).toBe("b/b.Main");
+    expect(
+      parseFocusedActivity(
+        "  mFocusedApp=AppWindowToken{abc123 token=Token{def456 ActivityRecord{789 u0 com.demo/.HomeActivity t5}}}",
+      ),
+    ).toBe("com.demo/com.demo.HomeActivity");
+    expect(
+      parseFocusedActivity(
+        "  mCurrentFocus=Window{111 u0 com.other/.Other}\n  topResumedActivity=ActivityRecord{222 u0 com.demo/.TopAct t9}",
+      ),
+    ).toBe("com.demo/com.demo.TopAct");
+    expect(
+      parseFocusedActivity(
+        "  mResumedActivity: ActivityRecord{333 u0 com.demo/.ResumedAct t4}",
+      ),
+    ).toBe("com.demo/com.demo.ResumedAct");
+    expect(
+      parseFocusedActivity(
+        "  ResumedActivity: ActivityRecord{444 u0 com.demo/.PlainResumed t4}",
+      ),
+    ).toBe("com.demo/com.demo.PlainResumed");
+    expect(
+      parseFocusedActivity(
+        "  mCurrentFocus=Window{555 u0 StatusBar}\n  mCurrentFocus=Window{666 u0 PopupWindow:1a2b}\n  mCurrentFocus=Window{777 u0 InputMethod}",
+      ),
+    ).toBeNull();
+  });
+
+  it("inventory_keeps_all_apps_even_when_names_are_unavailable", () => {
+    let raw = "package:android\npackage:com.example.app000\n";
+    for (let i = 600; i >= 0; i -= 1) {
+      raw += `package:com.example.app${String(i).padStart(3, "0")}\n`;
+    }
+    const labels = new Map<string, string>([
+      ["com.example.app600", "嗨唱"],
+      ["com.other.user", "Other user"],
+    ]);
+    const apps = installedApps(raw, labels);
+    expect(apps).toHaveLength(602);
+    expect(apps[0]!.appId).toBe("android");
+    expect(apps[0]!.name).toBeNull();
+    expect(apps[601]!.appId).toBe("com.example.app600");
+    expect(apps[601]!.name).toBe("嗨唱");
+    for (let i = 1; i < apps.length; i += 1) {
+      expect(apps[i - 1]!.appId < apps[i]!.appId).toBe(true);
+    }
+    const list = makeAppList(apps);
+    expect(list.total).toBe(list.apps.length);
+    expect(list.apps[0]!.name).toBeNull();
+  });
+
+  it("parses same-package launcher entries, omits single-entry apps, and validates explicit entry", () => {
+    const queryOut = `4 activities found:
+  Activity #0:
+    priority=0 preferredOrder=0 match=0x0 specificIndex=-1 isDefault=false
+    com.android.intentresolver/.ResolverActivity
+  Activity #1:
+    priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=false
+    com.demo.music/com.demo.music.activity.StartActivity
+  Activity #2:
+    priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=false
+    com.demo.music/leakcanary.internal.activity.LeakLauncherActivity
+  Activity #3:
+    priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=false
+    com.single.app/.MainActivity
+`;
+    const allMap = parseQueriedLaunchers(queryOut);
+    expect(allMap.get("com.android.intentresolver")).toEqual([
+      "com.android.intentresolver/.ResolverActivity",
+    ]);
+    expect(allMap.get("com.demo.music")).toEqual([
+      "com.demo.music/com.demo.music.activity.StartActivity",
+      "com.demo.music/leakcanary.internal.activity.LeakLauncherActivity",
+    ]);
+
+    const filtered = parseQueriedLaunchers(queryOut, "com.demo.music");
+    expect([...filtered.keys()]).toEqual(["com.demo.music"]);
+
+    const apps = installedApps(
+      "package:com.demo.music\npackage:com.single.app\npackage:com.no.launcher",
+      new Map([["com.demo.music", "樂唱"]]),
+      allMap,
+    );
+    expect(apps).toEqual([
+      { appId: "com.demo.music", name: "樂唱", entries: [
+        "com.demo.music/com.demo.music.activity.StartActivity",
+        "com.demo.music/leakcanary.internal.activity.LeakLauncherActivity",
+      ] },
+      { appId: "com.no.launcher", name: null },
+      { appId: "com.single.app", name: null },
+    ]);
+
+    expect(
+      resolveExplicitEntryComponent(
+        "com.demo.music",
+        "com.demo.music/com.demo.music.activity.StartActivity",
+      ),
+    ).toBe("com.demo.music/com.demo.music.activity.StartActivity");
+    expect(resolveExplicitEntryComponent("com.demo.music", ".MainActivity")).toBe(
+      "com.demo.music/.MainActivity",
+    );
+    expect(() =>
+      resolveExplicitEntryComponent("com.demo.music", "com.other/.Main"),
+    ).toThrow(/does not belong/);
+    expect(() => resolveExplicitEntryComponent("com.demo.music", "   ")).toThrow(/empty/);
+  });
+
+  it("invalid_inventory_is_not_reported_as_an_empty_or_partial_list", () => {
+    const empty = new Map<string, string>();
+    for (const raw of [
+      "Error: cannot list packages",
+      "package:",
+      "package:com.example\ninvalid",
+    ]) {
+      expect(() => installedApps(raw, empty)).toThrow();
+    }
+    expect(installedApps("\n", empty)).toEqual([]);
+  });
+
+  it("helper_rejection_and_connection_loss_are_distinct", () => {
+    expect(responseError(401, "{}")?.kind).toBe("authentication");
+    expect(
+      responseError(200, '{"ok":false,"error":{"message":"No element"}}')?.kind,
+    ).toBe("failure");
+    expect(responseError(502, "{}")?.kind).toBe("unreachable");
+    expect(responseError(200, "<hierarchy/>")).toBeNull();
+  });
+
+  it("ui_signals_parses_clock_keyboard_and_typed_events", () => {
+    const parsed = parseUiSignals(
+      JSON.stringify({
+        ok: true,
+        now_epoch_ms: 1700000005000,
+        keyboard_visible: true,
+        events: [
+          { kind: "toast", epoch_ms: 1700000004100, pkg: "com.demo", text: " 保存成功 " },
+          { kind: "notification", epoch_ms: 1700000004200, pkg: "com.sms", text: "验证码 1234" },
+          { kind: "window_changed", epoch_ms: 1700000004300, pkg: "com.perm", text: 'com.perm.GrantDialog ("允许录音？")' },
+          { kind: "keyboard_shown", epoch_ms: 1700000004400, text: "" },
+          { kind: "toast", epoch_ms: 1700000004500, pkg: "dev.tea.androidhelper", text: "ignored" },
+          { kind: "announcement", epoch_ms: 1700000004600, pkg: "com.demo", text: "retired" },
+        ],
+      }),
+    );
+    expect(parsed.nowEpochMs).toBe(1_700_000_005_000);
+    expect(parsed.keyboardVisible).toBe(true);
+    expect(parsed.events).toHaveLength(4);
+    expect(parsed.events[0]!.kind).toBe("toast");
+    expect(parsed.events[0]!.detail).toBe('"保存成功"');
+    expect(parsed.events[1]!.kind).toBe("notification");
+    expect(parsed.events[1]!.detail).toBe('[com.sms] "验证码 1234"');
+    expect(parsed.events[2]!.kind).toBe("window_changed");
+    expect(parsed.events[2]!.component).toBe("com.perm/com.perm.GrantDialog");
+    expect(parsed.events[3]!.kind).toBe("keyboard_shown");
+    expect(parseUiSignals("invalid").events).toEqual([]);
+  });
+
+  it("helper_codes_survive_translation_without_matching_english_messages", () => {
+    for (const code of [
+      "element_not_found",
+      "ambiguous_element",
+      "element_index_out_of_range",
+      "target_occluded",
+      "no_focus",
+    ]) {
+      const body = JSON.stringify({ ok: false, error: { code, message: "设备报告的本地化消息" } });
+      const err = responseError(200, body)!;
+      expect(err).toBeInstanceOf(DeviceError);
+      expect(err.code).toBe(code);
+      expect(err.message).toBe("设备报告的本地化消息");
+      expect(errorDetail(err, "click", null)).toContain("next:");
+    }
+    const shotErr = responseError(500, '{"ok":false,"error":{"code":"screenshot_failed"}}')!;
+    expect(shotErr.code).toBe("screenshot_failed");
+    expect(errorDetail(shotErr, "screenshot", null)).toContain("uiTree");
+  });
+
+  it("parses_native_jni_crash_deduplicates_libc_and_strips_registers", () => {
+    const raw = `--------- beginning of crash
+         1795502547.205  7147 27923 F libc    : Fatal signal 6 (SIGABRT), code -1 (SI_QUEUE) in tid 27923 (Thread-44), pid 7147 (com.demo.media)
+         1795502547.809 27936 27936 F DEBUG   : *** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***
+         1795502547.809 27936 27936 F DEBUG   : Build fingerprint: 'Generic/demo/demo:16/DEMO.000000.001/1.0:user/release-keys'
+         1795502547.809 27936 27936 F DEBUG   : Revision: '0'
+         1795502547.809 27936 27936 F DEBUG   : ABI: 'arm64'
+         1795502547.809 27936 27936 F DEBUG   : Timestamp: 2026-11-24 14:42:27.413300681+0800
+         1795502547.809 27936 27936 F DEBUG   : Process uptime: 1954s
+         1795502547.809 27936 27936 F DEBUG   : Cmdline: com.demo.media
+         1795502547.809 27936 27936 F DEBUG   : pid: 7147, tid: 27923, name: Thread-44  >>> com.demo.media <<<
+         1795502547.809 27936 27936 F DEBUG   : uid: 10533
+         1795502547.809 27936 27936 F DEBUG   : tagged_addr_ctrl: 0000000000000001 (PR_TAGGED_ADDR_ENABLE)
+         1795502547.809 27936 27936 F DEBUG   : pac_enabled_keys: 000000000000000f (PR_PAC_APIAKEY, PR_PAC_APIBKEY, PR_PAC_APDAKEY, PR_PAC_APDBKEY)
+         1795502547.809 27936 27936 F DEBUG   : signal 6 (SIGABRT), code -1 (SI_QUEUE), fault addr --------
+         1795502547.809 27936 27936 F DEBUG   : Abort message: 'JNI DETECTED ERROR IN APPLICATION: fid == null
+         1795502547.809 27936 27936 F DEBUG   :     in call to SetLongField
+         1795502547.809 27936 27936 F DEBUG   :     from void com.demo.media.jni.DemoDecoder.decodeFrame(int, int)'
+         1795502547.809 27936 27936 F DEBUG   :     x0  0000000000000000  x1  0000000000006d13  x2  0000000000000006  x3  0000006ea8834990
+         1795502547.809 27936 27936 F DEBUG   :     lr  000000723af30f58  sp  0000006ea8834990  pc  000000723af30f7c  pst 0000000000001000
+         1795502547.809 27936 27936 F DEBUG   : 19 total frames
+         1795502547.809 27936 27936 F DEBUG   : backtrace:
+         1795502547.809 27936 27936 F DEBUG   :       #00 pc 0000000000072f7c  /apex/com.android.runtime/lib64/bionic/libc.so (abort+156)
+         1795502547.809 27936 27936 F DEBUG   :       #05 pc 0000000000047d90  /data/app/com.demo.media/lib/arm64/libdemodecoder.so (Java_com_demo_media_jni_DemoDecoder_decodeFrame+272)
+`;
+    const { reports, maxEpochMs, hasUnpairedNativeSignal } = parseCrashLogcat(
+      raw,
+      1795502540000,
+    );
+    expect(hasUnpairedNativeSignal).toBe(false);
+    expect(maxEpochMs).toBe(1795502547809);
+    expect(reports).toHaveLength(1);
+    const r = reports[0]!;
+    expect(r.app).toBe("com.demo.media");
+    expect(r.pid).toBe(7147);
+    expect(r.summary).toContain("JNI DETECTED ERROR IN APPLICATION: fid == null");
+    expect(r.summary).toContain("DemoDecoder.decodeFrame");
+    expect(r.summary).toContain("signal 6 (SIGABRT)");
+    const joined = r.stack.join("\n");
+    expect(joined).toContain("#05 pc");
+    expect(joined).not.toContain("x0  0000");
+    expect(joined).not.toContain("Build fingerprint");
+  });
+
+  it("parses_java_android_runtime_crash_and_enforces_strict_cursor", () => {
+    const raw = `         1795503000.000  1111  1111 E AndroidRuntime: FATAL EXCEPTION: main
+         1795503000.000  1111  1111 E AndroidRuntime: Process: com.demo.app, PID: 1111
+         1795503000.000  1111  1111 E AndroidRuntime: java.lang.NullPointerException: Attempt to invoke virtual method
+         1795503000.000  1111  1111 E AndroidRuntime: \tat com.demo.app.MainActivity.onClick(MainActivity.kt:42)
+`;
+    const exact = parseCrashLogcat(raw, 1795503000000);
+    expect(exact.reports).toEqual([]);
+    expect(exact.maxEpochMs).toBeNull();
+
+    const parsed = parseCrashLogcat(raw, 1795502999999);
+    expect(parsed.hasUnpairedNativeSignal).toBe(false);
+    expect(parsed.maxEpochMs).toBe(1795503000000);
+    expect(parsed.reports).toHaveLength(1);
+    expect(parsed.reports[0]!.app).toBe("com.demo.app");
+    expect(parsed.reports[0]!.pid).toBe(1111);
+    expect(parsed.reports[0]!.summary).toBe(
+      "java.lang.NullPointerException: Attempt to invoke virtual method",
+    );
+    expect(parsed.reports[0]!.stack).toHaveLength(4);
+  });
+
+  it("unpaired_native_signal_flags_grace_wait_and_formats_pre_crash_logs", () => {
+    const raw =
+      "         1795504000.123  8888  8899 F libc    : Fatal signal 11 (SIGSEGV), code 1, tid 8899 (Worker), pid 8888 (com.demo.player)\n";
+    const parsed = parseCrashLogcat(raw, 1795503999000);
+    expect(parsed.hasUnpairedNativeSignal).toBe(true);
+    expect(parsed.maxEpochMs).toBe(1795504000123);
+    expect(parsed.reports).toHaveLength(1);
+    const report = parsed.reports[0]!;
+    expect(report.pid).toBe(8888);
+    expect(report.app).toBe("com.demo.player");
+
+    report.preCrashLogs = collectPreCrashLogLines(
+      "--------- beginning of main\n11-24 14:42:26.900 8888 8899 W Player: underrun\n",
+    );
+    const body = formatCrashLogFile(report);
+    expect(body).toContain("app: com.demo.player\npid: 8888");
+    expect(body).toContain(
+      "=== pre_crash_logs ===\n11-24 14:42:26.900 8888 8899 W Player: underrun",
+    );
+    expect(formatCrashDetail(report, "/ws/runs/r1/tmp/crash.log")).toBe(
+      "com.demo.player (pid=8888) log_path: /ws/runs/r1/tmp/crash.log",
+    );
+  });
+
+  it("parse_epoch_ms_validates_digits_and_rejects_unexpanded_format", () => {
+    expect(parseEpochMs("1795507734.992\n")).toBe(1795507734992);
+    expect(parseEpochMs("1795507734.2")).toBe(1795507734200);
+    expect(parseEpochMs("1795507734")).toBe(1795507734000);
+    expect(parseEpochMs("1795507734.%3N")).toBeNull();
+    expect(parseEpochMs("1795507734.N")).toBeNull();
+  });
+
+  it("parse_event_logcat_captures_transitions_filters_noise_and_tracks_env", () => {
+    const raw = `--------- beginning of events
+         1795509143.340  2106  2143 I wm_create_activity: [0,181,109,tv.danmaku.bili/.DetailActivity,android.intent.action.VIEW,NULL,https://b23.tv/abc,268435456]
+         1795509143.350  2106  5784 I wm_set_resumed_activity: [0,tv.danmaku.bili/.DetailActivity,realStartActivityLocked]
+         1795509143.475  2106  2143 I wm_activity_launch_time: [0,181,tv.danmaku.bili/.DetailActivity,134]
+         1795509143.489  2106  2747 I input_focus: [Focus entering 54920a1 tv.danmaku.bili/.DetailActivity,reason=Window became focusable]
+         1795509143.495  2106  2140 I input_focus: [At display 0,ignore set focus to <null>,because NO_WINDOW]
+         1795509143.510  2106  2203 I am_proc_start: [0,18291,10157,com.miui.screenshot,content provider,{com.miui.screenshot/com.miui.screenshot.Prov}]
+         1795509143.520  2106  2221 I am_kill : [0,16531,com.xiaomi.aicr:agentProvider,700,normal_mem_pressure,114868]
+         1795509143.530  2106  4874 I am_proc_died: [0,16531,com.xiaomi.aicr:agentProvider,700,15]
+         1795509143.600  2106  2202 I am_kill : [0,7147,com.demo.media:push,700,normal_mem_pressure,110000]
+         1795509143.620  2106  4870 I am_proc_died: [0,7147,com.demo.media:push,700,15]
+         1795509143.700  2106  2106 I am_anr  : [0,8888,com.demo.media,9500,Input dispatching timed out]
+         1795509143.800  2106  2106 I screen_toggled: 0
+         1795509143.850  2106  2106 I screen_toggled: 0
+         1795509143.900  2106  2106 I connectivity_state_changed: [1,0,4]
+         1795509143.950  2106  2106 I sysui_heads_up_status: [0|com.sms|12|null|10100,1]
+`;
+    const tracked = new Set(["com.demo.media"]);
+    const parsed = parseEventLogcat(
+      raw,
+      1795509143000,
+      tracked,
+      "tv.danmaku.bili/tv.danmaku.bili.HomeActivity",
+      emptyEnvBaseline(),
+    );
+    expect(parsed.maxEpochMs).toBe(1795509143950);
+    expect(parsed.discoveredPackages).toContain("tv.danmaku.bili");
+    expect(parsed.procDied).toHaveLength(1);
+    expect(parsed.procDied[0]!.pid).toBe(7147);
+    expect(parsed.procDied[0]!.killReason).toBe("normal_mem_pressure");
+    expect(parsed.anrCandidates).toHaveLength(1);
+    expect(parsed.anrCandidates[0]!.pid).toBe(8888);
+    expect(parsed.anrCandidates[0]!.reason).toBe("Input dispatching timed out");
+
+    const pageEv = parsed.events.find((e) => e.kind === "page_changed")!;
+    expect(pageEv.detail).toBe(
+      ".HomeActivity -> .DetailActivity (uri=https://b23.tv/abc) (launch=134ms)",
+    );
+    const screenEvents = parsed.events.filter((e) => e.kind === "screen_state_changed");
+    expect(screenEvents).toHaveLength(1);
+    expect(screenEvents[0]!.detail).toBe("screen_off");
+    expect(
+      parsed.events.some((e) => e.kind === "network_changed" && e.detail === "wifi_disconnected"),
+    ).toBe(true);
+    expect(
+      parsed.events.some((e) => e.kind === "heads_up_shown" && e.pkg === "com.sms"),
+    ).toBe(true);
+  });
+
+  it("parse_exit_info_extracts_reason_and_filters_webview_isolated_cleanup", () => {
+    const raw = `ACTIVITY MANAGER PROCESS EXIT INFO (dumpsys activity exit-info)
+  package: com.demo.media
+    Historical Process Exit for uid=10533
+      ApplicationExitInfo #0:
+        timestamp=2026-11-24 14:42:28.054 pid=26534 realUid=99471 packageUid=10533 definingUid=10180 user=0
+        process=com.google.android.webview:sandboxed_process0 reason=13 (OTHER KILLS BY SYSTEM) subreason=17 (ISOLATED NOT NEEDED) status=0
+        importance=400 pss=50MB rss=182MB description=isolated not needed state=empty trace=null
+      ApplicationExitInfo #1:
+        timestamp=2026-11-24 14:42:27.891 pid=7147 realUid=10533 packageUid=10533 definingUid=10533 user=0
+        process=com.demo.media reason=3 (LOW MEMORY) subreason=0 (UNKNOWN) status=0
+        importance=100 pss=498MB rss=722MB description=lmk state=empty trace=null
+`;
+    const map = parseExitInfo(raw);
+    expect(map.get(26534)?.isIsolatedCleanup).toBe(true);
+    expect(map.get(7147)?.isIsolatedCleanup).toBe(false);
+    expect(map.get(7147)?.reasonLabel).toBe("low_memory");
+  });
+
+  it("parsePngDimensions_validates_signature_ihdr_and_positive_bounds", () => {
+    const valid = Buffer.alloc(24);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(valid, 0);
+    valid.writeUInt32BE(13, 8);
+    valid.write("IHDR", 12, "ascii");
+    valid.writeUInt32BE(1080, 16);
+    valid.writeUInt32BE(2400, 20);
+    expect(parsePngDimensions(valid)).toEqual({ width: 1080, height: 2400 });
+
+    expect(parsePngDimensions(valid.subarray(0, 23))).toBeNull();
+
+    const badSig = Buffer.from(valid);
+    badSig[0] = 0xff;
+    expect(parsePngDimensions(badSig)).toBeNull();
+
+    const badChunk = Buffer.from(valid);
+    badChunk.write("PLTE", 12, "ascii");
+    expect(parsePngDimensions(badChunk)).toBeNull();
+
+    const zeroDim = Buffer.from(valid);
+    zeroDim.writeUInt32BE(0, 16);
+    expect(parsePngDimensions(zeroDim)).toBeNull();
+  });
+
+  it("openUrl_validates_schemes_escapes_posix_single_quotes_and_checks_errors", async () => {
+    const provider = new AndroidProvider("adb");
+    const conn: AndroidConnection = { serial: "SER1", token: "TOK", sdkInt: 33 };
+    const calls: string[] = [];
+    vi.spyOn(provider as unknown as { adbShell: (s: string, c: string) => Promise<string> }, "adbShell")
+      .mockImplementation(async (_serial, cmd) => {
+        calls.push(cmd);
+        return "Status: ok\nLaunchState: COLD\n";
+      });
+
+    const opened = await provider.openUrl(conn, "  https://example.com/a?b=it's&c=1  ");
+    expect(opened).toBe("https://example.com/a?b=it's&c=1");
+    expect(calls[0]).toBe(
+      "am start -W -a android.intent.action.VIEW -d 'https://example.com/a?b=it'\\''s&c=1'",
+    );
+
+    for (const bad of ["", "   ", "example.com", "https://a b", "https://a\nb", "https://a\rb", "https://a\0b"]) {
+      await expect(provider.openUrl(conn, bad)).rejects.toThrow(DeviceError);
+    }
+
+    vi.spyOn(provider as unknown as { adbShell: (s: string, c: string) => Promise<string> }, "adbShell")
+      .mockResolvedValueOnce("Error: Activity not started, unable to resolve Intent");
+    await expect(provider.openUrl(conn, "myapp://missing")).rejects.toThrow(/refused to open/);
+  });
+
+  it("perform_propagates_set_text_rejected_without_adb_fallback", async () => {
+    const provider = new AndroidProvider("adb");
+    const conn33: AndroidConnection = { serial: "S33", token: "T", sdkInt: 33 };
+    vi.spyOn(
+      provider as unknown as { requestText: () => Promise<string> },
+      "requestText",
+    ).mockRejectedValueOnce(DeviceError.failure("set_text_rejected", "target rejected ACTION_SET_TEXT"));
+    const adbSpy = vi.spyOn(
+      provider as unknown as { adbShell: (s: string, c: string) => Promise<string> },
+      "adbShell",
+    );
+
+    await expect(
+      provider.perform(conn33, "input_text", { text: "hi there", append: false }),
+    ).rejects.toMatchObject({
+      code: "set_text_rejected",
+    });
+    expect(adbSpy).not.toHaveBeenCalled();
+  });
+
+  it("paste_stages_clipboard_via_helper_and_sends_adb_paste_keyevent", async () => {
+    const provider = new AndroidProvider("adb");
+    const conn33: AndroidConnection = { serial: "S33", token: "T", sdkInt: 33 };
+    const performSpy = vi.spyOn(provider, "perform").mockResolvedValue('{"ok":true}');
+    const shellSpy = vi
+      .spyOn(provider as unknown as { adbShell: (s: string, c: string) => Promise<string> }, "adbShell")
+      .mockResolvedValue("");
+
+    await expect(provider.paste(conn33, "")).rejects.toMatchObject({ code: "invalid_argument" });
+
+    expect(await provider.paste(conn33, "你好 TEA")).toBe("pasted (6 chars)");
+    expect(performSpy).toHaveBeenCalledWith(conn33, "set_clipboard", { text: "你好 TEA" });
+    expect(shellSpy).toHaveBeenCalledWith("S33", "input keyevent 279");
+
+    shellSpy.mockClear();
+    performSpy.mockRejectedValueOnce(DeviceError.failure("clipboard_failed", "denied"));
+    await expect(provider.paste(conn33, "abc")).rejects.toMatchObject({ code: "clipboard_failed" });
+    expect(shellSpy).not.toHaveBeenCalled();
+
+    shellSpy.mockRejectedValueOnce(new Error("adb offline"));
+    await expect(provider.paste(conn33, "abc")).rejects.toMatchObject({ code: "set_text_failed" });
+  });
+
+  it("pressKey_routes_explicitly_by_key_without_cross_channel_fallback", async () => {
+    const provider = new AndroidProvider("adb");
+    const conn33: AndroidConnection = { serial: "S33", token: "T", sdkInt: 33 };
+    const performSpy = vi.spyOn(provider, "perform").mockResolvedValue('{"ok":true}');
+    const shellCalls: string[] = [];
+    const shellSpy = vi
+      .spyOn(provider as unknown as { adbShell: (s: string, c: string) => Promise<string> }, "adbShell")
+      .mockImplementation(async (_s, cmd) => {
+        shellCalls.push(cmd);
+        return "";
+      });
+
+    expect(await provider.pressKey(conn33, "home")).toBe("key home");
+    expect(performSpy).toHaveBeenCalledWith(conn33, "press_key", { key: "home" });
+    expect(shellSpy).not.toHaveBeenCalled();
+
+    performSpy.mockRejectedValueOnce(DeviceError.failure("key_failed", "helper rejected key"));
+    await expect(provider.pressKey(conn33, "back")).rejects.toMatchObject({ code: "key_failed" });
+    expect(shellSpy).not.toHaveBeenCalled();
+
+    expect(await provider.pressKey(conn33, "enter")).toBe("key enter");
+    expect(await provider.pressKey(conn33, "backspace", 30)).toBe("key backspace x30");
+    expect(shellCalls).toEqual([
+      "input keyevent 66",
+      `input keyevent ${Array(25).fill("67").join(" ")}`,
+      `input keyevent ${Array(5).fill("67").join(" ")}`,
+    ]);
+    expect(performSpy).toHaveBeenCalledTimes(2);
+
+    shellSpy.mockRejectedValueOnce(new Error("adb offline"));
+    await expect(provider.pressKey(conn33, "enter")).rejects.toMatchObject({ code: "key_failed" });
+  });
+
+  it("shot_and_page_respect_sdkInt_without_runtime_fallback", async () => {
+    const provider = new AndroidProvider("adb");
+    const pngFrame = {
+      bytes: Buffer.from([1, 2, 3]),
+      meta: { width: 1080, height: 1920, format: "png" },
+    };
+    const screencapSpy = vi
+      .spyOn(provider, "adbScreencap")
+      .mockResolvedValue(pngFrame);
+    const respSpy = vi.spyOn(
+      provider as unknown as {
+        response: () => Promise<Response>;
+      },
+      "response",
+    );
+
+    // API < 30 uses adbScreencap directly without calling helper
+    const shot28 = await provider.shot({ serial: "S28", token: "T", sdkInt: 28 });
+    expect(shot28).toEqual(pngFrame);
+    expect(respSpy).not.toHaveBeenCalled();
+    expect(screencapSpy).toHaveBeenCalledTimes(1);
+
+    // API >= 30 calls helper and fails honestly on 501 screenshot_unsupported without fallback
+    respSpy.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({ ok: false, error: { code: "screenshot_unsupported", message: "unsupported" } }),
+        { status: 501 },
+      ),
+    );
+    await expect(provider.shot({ serial: "S33", token: "T", sdkInt: 33 })).rejects.toMatchObject({
+      code: "screenshot_unsupported",
+    });
+    expect(respSpy).toHaveBeenCalledTimes(1);
+    expect(screencapSpy).toHaveBeenCalledTimes(1);
+
+    // page runs ONE filtered dumpsys command with zero fallback and returns null when empty
+    const pageShellCalls: string[] = [];
+    const pageShellSpy = vi
+      .spyOn(provider as unknown as { adbShell: (s: string, c: string) => Promise<string> }, "adbShell")
+      .mockImplementation(async (_s, cmd) => {
+        pageShellCalls.push(cmd);
+        if (cmd.includes("dumpsys window windows")) {
+          return "mFocusedApp=AppWindowToken{1 ActivityRecord{2 u0 com.demo/.Main t3}}";
+        }
+        return "";
+      });
+    expect(await provider.page({ serial: "S28", token: "T", sdkInt: 28 })).toBe(
+      "com.demo/com.demo.Main",
+    );
+    expect(pageShellCalls).toEqual([
+      "dumpsys window windows | grep -E 'mFocusedApp|mCurrentFocus' || true",
+    ]);
+
+    pageShellCalls.length = 0;
+    expect(await provider.page({ serial: "S33", token: "T", sdkInt: 33 })).toBeNull();
+    expect(pageShellCalls).toEqual([
+      "dumpsys window displays | grep -E 'mFocusedApp|mCurrentFocus' || true",
+    ]);
+
+    pageShellSpy.mockRejectedValueOnce(new Error("device offline"));
+    await expect(provider.page({ serial: "S33", token: "T", sdkInt: 33 })).rejects.toThrow(
+      DeviceError,
+    );
+  });
+
+  it("prepare_reads_sdk_int_from_ping_or_falls_back_to_getprop", async () => {
+    const setupProvider = (pingJson: string, getpropOut: string) => {
+      const provider = new AndroidProvider("adb");
+      vi.spyOn(
+        provider as unknown as { listDevices: () => Promise<string[]> },
+        "listDevices",
+      ).mockResolvedValue(["SER1"]);
+      vi.spyOn(
+        provider as unknown as { adbCmd: (args: string[]) => Promise<{ success: boolean; stdout: string; stderr: string }> },
+        "adbCmd",
+      ).mockResolvedValue({ success: true, stdout: "", stderr: "" });
+      vi.spyOn(
+        provider as unknown as { installedVersion: () => Promise<string | null> },
+        "installedVersion",
+      ).mockResolvedValue(null);
+      vi.spyOn(
+        provider as unknown as { setToken: () => Promise<void> },
+        "setToken",
+      ).mockResolvedValue();
+      const shellSpy = vi
+        .spyOn(
+          provider as unknown as { adbShell: (s: string, c: string) => Promise<string> },
+          "adbShell",
+        )
+        .mockImplementation(async (_s, cmd) => {
+          if (cmd.startsWith("pm list packages")) return "package:dev.tea.androidhelper\n";
+          if (cmd.startsWith("settings get secure")) return "dev.tea.androidhelper/.Svc\n";
+          if (cmd === "getprop ro.build.version.sdk") return getpropOut;
+          return "";
+        });
+      vi.spyOn(provider, "getText").mockResolvedValue(pingJson);
+      return { provider, shellSpy };
+    };
+
+    const withPingSdk = setupProvider(
+      JSON.stringify({ ok: true, tokenSet: true, sdk_int: 34 }),
+      "29\n",
+    );
+    const prepPing = await withPingSdk.provider.prepare("SER1");
+    expect(prepPing.warnings).toEqual([]);
+    expect(prepPing.connection.sdkInt).toBe(34);
+    expect(withPingSdk.shellSpy).not.toHaveBeenCalledWith("SER1", "getprop ro.build.version.sdk");
+
+    const withFallbackSdk = setupProvider(
+      JSON.stringify({ ok: true, tokenSet: true }),
+      "28\n",
+    );
+    const prepFallback = await withFallbackSdk.provider.prepare("SER1");
+    expect(prepFallback.warnings).toEqual([]);
+    expect(prepFallback.connection.sdkInt).toBe(28);
+    expect(withFallbackSdk.shellSpy).toHaveBeenCalledWith("SER1", "getprop ro.build.version.sdk");
+    expect(hasAppListPermission("+ permission:com.android.permission.GET_INSTALLED_APPS\n  package:other")).toBe(true);
+    expect(hasAppListPermission("+ permission:android.permission.CAMERA\n  package:android")).toBe(false);
+  });
+
+  it("parseTransientWaitResult parses matched, timed_out, and rejects malformed wire bodies", () => {
+    expect(
+      parseTransientWaitResult(
+        JSON.stringify({
+          ok: true,
+          matched: true,
+          timed_out: false,
+          kind: "toast",
+          text: "保存成功",
+          elapsed_ms: 88,
+        }),
+      ),
+    ).toEqual({
+      matched: true,
+      timedOut: false,
+      kind: "toast",
+      text: "保存成功",
+      elapsedMs: 88,
+    });
+
+    expect(
+      parseTransientWaitResult(
+        JSON.stringify({
+          ok: true,
+          matched: true,
+          timed_out: false,
+          kind: "notification",
+          text: "已复制",
+          elapsed_ms: 44,
+        }),
+      ),
+    ).toEqual({
+      matched: true,
+      timedOut: false,
+      kind: "notification",
+      text: "已复制",
+      elapsedMs: 44,
+    });
+
+    const retiredKindRes = parseTransientWaitResult(
+      JSON.stringify({
+        ok: true,
+        matched: true,
+        timed_out: false,
+        kind: "announcement",
+        text: "legacy",
+        elapsed_ms: 15,
+      }),
+    );
+    expect(retiredKindRes.kind).toBeUndefined();
+
+    expect(
+      parseTransientWaitResult(
+        JSON.stringify({
+          ok: true,
+          matched: false,
+          timed_out: true,
+          elapsed_ms: 3000,
+        }),
+      ),
+    ).toEqual({
+      matched: false,
+      timedOut: true,
+      elapsedMs: 3000,
+    });
+
+    expect(() => parseTransientWaitResult("not-json")).toThrow(DeviceError);
+    expect(() => parseTransientWaitResult(JSON.stringify({ ok: true }))).toThrow(DeviceError);
+  });
+
+  it("exposes android platform capabilities", () => {
+    const provider = new AndroidProvider("adb");
+    expect(provider.platform).toBe("android");
+    expect(provider.capabilities()).toEqual({
+      platform: "android",
+      supportedKeys: ["home", "enter", "backspace", "back", "recents", "notifications"],
+      supportsAppEntry: true,
+      supportsInputAppend: true,
+    });
+  });
+
+  it("prepare handles AOSP no-op, MIUI 10022, and generic non-MIUI GET_INSTALLED_APPS branches", async () => {
+    const runPrepareWithPermissions = async (
+      permDump: string,
+      shellHandler?: (cmd: string) => Promise<string>,
+    ) => {
+      const provider = new AndroidProvider("adb");
+      const shellCalls: string[] = [];
+      vi.spyOn(
+        provider as unknown as { listDevices: () => Promise<string[]> },
+        "listDevices",
+      ).mockResolvedValue(["SER1"]);
+      vi.spyOn(
+        provider as unknown as {
+          adbCmd: (args: string[]) => Promise<{ success: boolean; stdout: string; stderr: string }>;
+        },
+        "adbCmd",
+      ).mockResolvedValue({ success: true, stdout: "", stderr: "" });
+      vi.spyOn(
+        provider as unknown as { installedVersion: () => Promise<string | null> },
+        "installedVersion",
+      ).mockResolvedValue(null);
+      vi.spyOn(
+        provider as unknown as { setToken: () => Promise<void> },
+        "setToken",
+      ).mockResolvedValue();
+      vi.spyOn(provider, "getText").mockResolvedValue(
+        JSON.stringify({ ok: true, tokenSet: true, sdk_int: 34 }),
+      );
+      vi.spyOn(
+        provider as unknown as { adbShell: (s: string, c: string) => Promise<string> },
+        "adbShell",
+      ).mockImplementation(async (_s, cmd) => {
+        shellCalls.push(cmd);
+        if (cmd.startsWith("pm list packages")) return "package:dev.tea.androidhelper\n";
+        if (cmd.startsWith("settings get secure")) return "dev.tea.androidhelper/.Svc\n";
+        if (cmd === "pm list permissions -f -d") return permDump;
+        if (shellHandler) return shellHandler(cmd);
+        return "";
+      });
+      const res = await provider.prepare("SER1");
+      return { res, shellCalls };
+    };
+
+    // 1. Standard AOSP: no GET_INSTALLED_APPS dangerous permission -> no-op
+    const aosp = await runPrepareWithPermissions("+ permission:android.permission.CAMERA\n  package:android\n");
+    expect(aosp.res.warnings).toEqual([]);
+    expect(aosp.shellCalls.some((c) => c.includes("GET_INSTALLED_APPS") || c.includes("10022"))).toBe(false);
+
+    // 2. MIUI: 10022 get/set check
+    let miuiMode = "ask";
+    const miuiOk = await runPrepareWithPermissions(
+      "+ permission:com.android.permission.GET_INSTALLED_APPS\n  package:com.lbe.security.miui\n",
+      async (cmd) => {
+        if (cmd === "cmd appops get --user current dev.tea.androidhelper 10022") {
+          return `MIUIOP(10022): ${miuiMode}`;
+        }
+        if (cmd === "cmd appops set --user current dev.tea.androidhelper 10022 allow") {
+          miuiMode = "allow";
+          return "";
+        }
+        return "";
+      },
+    );
+    expect(miuiOk.res.warnings).toEqual([]);
+    expect(miuiOk.shellCalls).toContain(
+      "cmd appops set --user current dev.tea.androidhelper 10022 allow",
+    );
+
+    const miuiDenied = await runPrepareWithPermissions(
+      "+ permission:com.android.permission.GET_INSTALLED_APPS\n  package:com.lbe.security.miui\n",
+      async (cmd) => {
+        if (cmd === "cmd appops get --user current dev.tea.androidhelper 10022") {
+          return "MIUIOP(10022): ignore";
+        }
+        return "";
+      },
+    );
+    expect(miuiDenied.res.warnings).toHaveLength(1);
+    expect(miuiDenied.res.warnings[0]).toContain("Application names may be unavailable in listApps");
+
+    // 3. Generic non-MIUI OEM (e.g. ColorOS / OriginOS / MagicOS / HarmonyOS)
+    const genericOk = await runPrepareWithPermissions(
+      "+ permission:com.android.permission.GET_INSTALLED_APPS\n  package:com.coloros.securitypermission\n",
+      async (cmd) => {
+        if (cmd.includes("cmd appops set")) {
+          throw new Error("Device command failed: Unknown operation");
+        }
+        return "";
+      },
+    );
+    expect(genericOk.res.warnings).toEqual([]);
+    expect(genericOk.shellCalls).toContain(
+      "pm grant --user current dev.tea.androidhelper com.android.permission.GET_INSTALLED_APPS",
+    );
+    expect(genericOk.shellCalls).toContain(
+      "cmd appops set --user current dev.tea.androidhelper GET_INSTALLED_APPS allow",
+    );
+    expect(genericOk.shellCalls).toContain(
+      "cmd appops set --user current dev.tea.androidhelper android:get_installed_apps allow",
+    );
+
+    // Generic non-MIUI where pm grant and both appops fail -> records warning without aborting prepare()
+    const genericFail = await runPrepareWithPermissions(
+      "+ permission:com.android.permission.GET_INSTALLED_APPS\n  package:com.vivo.permissionmanager\n",
+      async (cmd) => {
+        if (cmd.startsWith("pm grant --user current")) {
+          return "SecurityException: grantRuntimePermission denied";
+        }
+        if (cmd.includes("GET_INSTALLED_APPS allow") || cmd.includes("get_installed_apps allow")) {
+          throw new Error("Unknown operation string");
+        }
+        return "";
+      },
+    );
+    expect(genericFail.res.connection.serial).toBe("SER1");
+    expect(genericFail.res.warnings).toHaveLength(1);
+    expect(genericFail.res.warnings[0]).toContain("Application names may be unavailable in listApps");
+  });
+
+  it("prepare re-broadcasts token on tokenSet:false cadence, tolerates non-abort errors, and stops on tokenSet:true", async () => {
+    vi.useFakeTimers();
+    try {
+      const provider = new AndroidProvider("adb");
+      vi.spyOn(
+        provider as unknown as { listDevices: () => Promise<string[]> },
+        "listDevices",
+      ).mockResolvedValue(["SER1"]);
+      vi.spyOn(
+        provider as unknown as {
+          adbCmd: (args: string[]) => Promise<{ success: boolean; stdout: string; stderr: string }>;
+        },
+        "adbCmd",
+      ).mockResolvedValue({ success: true, stdout: "", stderr: "" });
+      vi.spyOn(
+        provider as unknown as { installedVersion: () => Promise<string | null> },
+        "installedVersion",
+      ).mockResolvedValue(null);
+      vi.spyOn(
+        provider as unknown as { adbShell: (s: string, c: string) => Promise<string> },
+        "adbShell",
+      ).mockImplementation(async (_s, cmd) => {
+        if (cmd.startsWith("pm list packages")) return "package:dev.tea.androidhelper\n";
+        if (cmd.startsWith("settings get secure")) return "dev.tea.androidhelper/.Svc\n";
+        return "";
+      });
+
+      const tokenCalls: string[] = [];
+      let setTokenAttempt = 0;
+      vi.spyOn(
+        provider as unknown as { setToken: (s: string, t: string) => Promise<void> },
+        "setToken",
+      ).mockImplementation(async (_serial, tok) => {
+        setTokenAttempt += 1;
+        tokenCalls.push(tok);
+        // Transient error on the 1st re-broadcast (call #2) must be swallowed inside /ping loop
+        if (setTokenAttempt === 2) {
+          throw new Error("transient broadcast hiccup");
+        }
+      });
+
+      // 5x tokenSet:false -> re-broadcast on count 1 (call #2, swallowed) and count 5 (call #3), then tokenSet:true
+      let pingCalls = 0;
+      vi.spyOn(provider, "getText").mockImplementation(async () => {
+        pingCalls += 1;
+        if (pingCalls <= 5) {
+          return JSON.stringify({ ok: true, tokenSet: false, sdk_int: 34 });
+        }
+        return JSON.stringify({ ok: true, tokenSet: true, sdk_int: 34 });
+      });
+
+      const prepPromise = provider.prepare("SER1");
+      await vi.runAllTimersAsync();
+      const prep = await prepPromise;
+
+      expect(prep.connection.sdkInt).toBe(34);
+      expect(pingCalls).toBe(6);
+      // 1 initial + 2 re-broadcasts (at tokenSetFalseCount = 1 and 5), all using the same token
+      expect(tokenCalls).toHaveLength(3);
+      expect(new Set(tokenCalls)).toEqual(new Set([prep.connection.token]));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("setToken accepts result=0 / empty output and throws on commandLineError", async () => {
+    const provider = new AndroidProvider("adb");
+    const setToken = (
+      provider as unknown as { setToken: (serial: string, token: string) => Promise<void> }
+    ).setToken.bind(provider);
+    const shellSpy = vi.spyOn(
+      provider as unknown as { adbShell: (s: string, c: string) => Promise<string> },
+      "adbShell",
+    );
+
+    shellSpy.mockResolvedValueOnce(
+      "Broadcasting: Intent { act=dev.tea.androidhelper.SET_TOKEN }\nBroadcast completed: result=0\n",
+    );
+    await expect(setToken("SER1", "deadbeef")).resolves.toBeUndefined();
+
+    shellSpy.mockResolvedValueOnce("");
+    await expect(setToken("SER1", "deadbeef")).resolves.toBeUndefined();
+
+    shellSpy.mockResolvedValueOnce(
+      "java.lang.SecurityException: Permission Denial: broadcasting Intent",
+    );
+    await expect(setToken("SER1", "deadbeef")).rejects.toThrow(
+      /Failed to push helper token:.*SecurityException/,
+    );
+
+    shellSpy.mockResolvedValueOnce("Error: Can't find service: activity");
+    await expect(setToken("SER1", "deadbeef")).rejects.toThrow(
+      /Failed to push helper token:.*Error:/,
+    );
+  });
+
+  it("adbCmdWithTimeout rejects with DeviceError.timeout while optional permission & launcher queries degrade non-fatally", async () => {
+    // Real subprocess timeout via node -e verifies DeviceError(kind="timeout")
+    const nodeProvider = new AndroidProvider(process.execPath);
+    const adbCmdWithTimeout = (
+      nodeProvider as unknown as {
+        adbCmdWithTimeout: (args: string[], seconds: number) => Promise<unknown>;
+      }
+    ).adbCmdWithTimeout.bind(nodeProvider);
+    await expect(
+      adbCmdWithTimeout(["-e", "setTimeout(() => {}, 10_000)"], 0.15),
+    ).rejects.toMatchObject({
+      name: "DeviceError",
+      kind: "timeout",
+      code: "timeout",
+    });
+
+    // ensureAppListPermission degrades internal timeout to warning instead of aborting prepare()
+    const runPrepWithTimeout = async (mode: "outer" | "inner") => {
+      const provider = new AndroidProvider("adb");
+      vi.spyOn(
+        provider as unknown as { listDevices: () => Promise<string[]> },
+        "listDevices",
+      ).mockResolvedValue(["SER1"]);
+      vi.spyOn(
+        provider as unknown as {
+          adbCmd: (args: string[]) => Promise<{ success: boolean; stdout: string; stderr: string }>;
+        },
+        "adbCmd",
+      ).mockResolvedValue({ success: true, stdout: "", stderr: "" });
+      vi.spyOn(
+        provider as unknown as { installedVersion: () => Promise<string | null> },
+        "installedVersion",
+      ).mockResolvedValue(null);
+      vi.spyOn(
+        provider as unknown as { setToken: () => Promise<void> },
+        "setToken",
+      ).mockResolvedValue();
+      vi.spyOn(provider, "getText").mockResolvedValue(
+        JSON.stringify({ ok: true, tokenSet: true, sdk_int: 34 }),
+      );
+      vi.spyOn(
+        provider as unknown as { adbShell: (s: string, c: string) => Promise<string> },
+        "adbShell",
+      ).mockImplementation(async (_s, cmd) => {
+        if (cmd.startsWith("pm list packages")) return "package:dev.tea.androidhelper\n";
+        if (cmd.startsWith("settings get secure")) return "dev.tea.androidhelper/.Svc\n";
+        if (cmd === "pm list permissions -f -d") {
+          if (mode === "outer") {
+            throw DeviceError.timeout("Device command timed out after 10 seconds.");
+          }
+          return "+ permission:com.android.permission.GET_INSTALLED_APPS\n  package:com.vendor.perm\n";
+        }
+        if (
+          mode === "inner" &&
+          (cmd.startsWith("pm grant ") || cmd.startsWith("cmd appops set "))
+        ) {
+          throw DeviceError.timeout("Device command timed out after 10 seconds.");
+        }
+        return "";
+      });
+      return provider.prepare("SER1");
+    };
+
+    const outerRes = await runPrepWithTimeout("outer");
+    expect(outerRes.connection.serial).toBe("SER1");
+    expect(outerRes.warnings).toHaveLength(1);
+    expect(outerRes.warnings[0]).toContain("Application names may be unavailable in listApps");
+
+    const innerRes = await runPrepWithTimeout("inner");
+    expect(innerRes.connection.serial).toBe("SER1");
+    expect(innerRes.warnings).toHaveLength(1);
+    expect(innerRes.warnings[0]).toContain("Application names may be unavailable in listApps");
+
+    // apps() degrades launcherCmd internal timeout to "" instead of failing listApps
+    const appsProvider = new AndroidProvider("adb");
+    const conn: AndroidConnection = { serial: "SER1", token: "TOK", sdkInt: 34 };
+    vi.spyOn(appsProvider, "getText").mockResolvedValue(
+      JSON.stringify({ ok: true, apps: [{ package: "com.demo.app", label: "Demo" }] }),
+    );
+    vi.spyOn(
+      appsProvider as unknown as { adbShell: (s: string, c: string) => Promise<string> },
+      "adbShell",
+    ).mockImplementation(async (_s, cmd) => {
+      if (cmd.startsWith("pm list packages")) return "package:com.demo.app\n";
+      if (cmd.startsWith("cmd package query-activities")) {
+        throw DeviceError.timeout("Device command timed out after 10 seconds.");
+      }
+      return "";
+    });
+    const list = await appsProvider.apps(conn, false);
+    expect(list).toEqual([{ appId: "com.demo.app", name: "Demo" }]);
+
+    // External abort still cancels apps() cleanly
+    const ac = new AbortController();
+    ac.abort();
+    await expect(
+      runWithAbortSignal(ac.signal, () => appsProvider.apps(conn, false)),
+    ).rejects.toMatchObject({ kind: "timeout" });
+
+    // pollCrashes aborts early during NATIVE_TOMBSTONE_GRACE_MS without running a second logcat
+    const crashProvider = new AndroidProvider("adb");
+    const nativeSig =
+      "         1795504000.123  8888  8899 F libc    : Fatal signal 11 (SIGSEGV), code 1, tid 8899 (Worker), pid 8888 (com.demo.player)\n";
+    const acCrash = new AbortController();
+    let crashReadCount = 0;
+    vi.spyOn(
+      crashProvider as unknown as { readCrashLogcat: (s: string, t: number) => Promise<string | null> },
+      "readCrashLogcat",
+    ).mockImplementation(async () => {
+      crashReadCount += 1;
+      acCrash.abort();
+      return nativeSig;
+    });
+    const crashRes = await runWithAbortSignal(acCrash.signal, () =>
+      crashProvider.pollCrashes(conn, 1795503999000),
+    );
+    expect(crashReadCount).toBe(1);
+    expect(crashRes.reports).toHaveLength(1);
+    expect(crashRes.maxEpochMs).toBe(1795504000123);
+  });
+
+  it("validAppId tightens package validation and launchPackage single-quotes $ inner-class activities", async () => {
+    expect(validAppId("android")).toBe(true);
+    expect(validAppId("com.demo.app_1")).toBe(true);
+    expect(validAppId("com.demo.app-2")).toBe(true);
+    expect(validAppId("-a.b")).toBe(false);
+    expect(validAppId("com.a; rm -rf /")).toBe(false);
+    expect(validAppId("")).toBe(false);
+    expect(validAppId("nodot")).toBe(false);
+    expect(validAppId(".com.demo")).toBe(false);
+
+    const provider = new AndroidProvider("adb");
+    const conn: AndroidConnection = { serial: "SER1", token: "TOK", sdkInt: 34 };
+    const shellCalls: string[] = [];
+    const shellSpy = vi
+      .spyOn(provider as unknown as { adbShell: (s: string, c: string) => Promise<string> }, "adbShell")
+      .mockImplementation(async (_s, cmd) => {
+        shellCalls.push(cmd);
+        if (cmd.includes("query-activities") && cmd.includes("LAUNCHER")) {
+          return "com.demo/com.demo.Main$Inner\n";
+        }
+        return "Status: ok\n";
+      });
+
+    for (const badPkg of ["-a.b", "com.a; rm -rf /", ""]) {
+      await expect(provider.launch(conn, badPkg)).rejects.toMatchObject({
+        kind: "failure",
+        code: "invalid_argument",
+      });
+      await expect(provider.stop(conn, badPkg)).rejects.toMatchObject({
+        kind: "failure",
+        code: "invalid_argument",
+      });
+    }
+    expect(shellSpy).not.toHaveBeenCalled();
+
+    // Explicit inner-class entry is single-quoted so /system/bin/sh does not expand $Inner
+    const explicit = await provider.launch(conn, "com.demo", ".Main$Inner");
+    expect(explicit).toBe("com.demo/.Main$Inner");
+    expect(shellCalls).toContain("am start -W -n 'com.demo/.Main$Inner'");
+
+    // Resolved inner-class launcher activity is also single-quoted
+    shellCalls.length = 0;
+    const resolved = await provider.launch(conn, "com.demo");
+    expect(resolved).toBe("com.demo/com.demo.Main$Inner");
+    expect(shellCalls).toContain("am start -W -n 'com.demo/com.demo.Main$Inner'");
+  });
+
+  it("AndroidProvider.response refreshes token once on 401, coalesces concurrent refreshes, and bounds exhaustion", async () => {
+    const provider = new AndroidProvider("adb");
+    const setTokenSpy = vi
+      .spyOn(
+        provider as unknown as { setToken: (s: string, t: string) => Promise<void> },
+        "setToken",
+      )
+      .mockResolvedValue();
+
+    // 1. Single 401 -> refreshes token once -> retries with new token -> succeeds
+    const conn1: AndroidConnection = { serial: "SER1", token: "oldtoken1111" };
+    const seenTokens1: string[] = [];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      seenTokens1.push(headers["X-Tea-Token"] ?? "");
+      if (seenTokens1.length === 1) {
+        return new Response(
+          JSON.stringify({ ok: false, error: { code: "unauthorized", message: "bad token" } }),
+          { status: 401 },
+        );
+      }
+      return new Response("ok-body", { status: 200 });
+    });
+
+    try {
+      expect(await provider.getText(conn1, "/tree")).toBe("ok-body");
+      expect(seenTokens1).toHaveLength(2);
+      expect(seenTokens1[0]).toBe("oldtoken1111");
+      expect(seenTokens1[1]).toBe(conn1.token);
+      expect(conn1.token).not.toBe("oldtoken1111");
+      expect(setTokenSpy).toHaveBeenCalledTimes(1);
+
+      // 2. Concurrent 401s coalesce onto a single setToken() refresh
+      setTokenSpy.mockClear();
+      const conn2: AndroidConnection = { serial: "SER1", token: "stale2222" };
+      fetchSpy.mockImplementation(async (_url, init) => {
+        const headers = (init?.headers ?? {}) as Record<string, string>;
+        if (headers["X-Tea-Token"] === "stale2222") {
+          return new Response(
+            JSON.stringify({ ok: false, error: { code: "unauthorized", message: "expired" } }),
+            { status: 401 },
+          );
+        }
+        return new Response("coalesced-ok", { status: 200 });
+      });
+      const [r1, r2] = await Promise.all([
+        provider.getText(conn2, "/tree"),
+        provider.getText(conn2, "/state"),
+      ]);
+      expect([r1, r2]).toEqual(["coalesced-ok", "coalesced-ok"]);
+      expect(setTokenSpy).toHaveBeenCalledTimes(1);
+
+      // 3. Persistent 401 -> bounded to 1 refresh + 2 fetches total, surfaces authentication error
+      setTokenSpy.mockClear();
+      const conn3: AndroidConnection = { serial: "SER1", token: "stale3333" };
+      let persistentFetches = 0;
+      fetchSpy.mockImplementation(async () => {
+        persistentFetches += 1;
+        return new Response(
+          JSON.stringify({ ok: false, error: { code: "unauthorized", message: "still denied" } }),
+          { status: 401 },
+        );
+      });
+      await expect(provider.getText(conn3, "/tree")).rejects.toMatchObject({
+        kind: "authentication",
+        code: "authentication_failed",
+      });
+      expect(setTokenSpy).toHaveBeenCalledTimes(1);
+      expect(persistentFetches).toBe(2);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+});

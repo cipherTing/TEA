@@ -1,0 +1,575 @@
+import Foundation
+
+/// Closed error-code set shared between the iOS helper HTTP server and host provider.
+public enum HelperErrorCode: String, Codable, Equatable, Sendable, CaseIterable {
+    case badRequest = "bad_request"
+    case noFocus = "no_focus"
+    case notEditable = "not_editable"
+    case keyFailed = "key_failed"
+    case unsupportedKey = "unsupported_key"
+    case interrupted = "interrupted"
+    case displayMetricsUnavailable = "display_metrics_unavailable"
+    case screenGeometryChanged = "screen_geometry_changed"
+    case noTokenSet = "no_token_set"
+    case unauthorized = "unauthorized"
+    case internalError = "internal"
+    case invalidSelector = "invalid_selector"
+    case elementNotFound = "element_not_found"
+    case ambiguousElement = "ambiguous_element"
+    case elementIndexOutOfRange = "element_index_out_of_range"
+    case targetOccluded = "target_occluded"
+}
+
+/// Wire error payload inside `HelperErrorResponse`.
+public struct HelperErrorInfo: Codable, Equatable, Sendable {
+    public var code: HelperErrorCode
+    public var message: String?
+
+    public init(code: HelperErrorCode, message: String? = nil) {
+        self.code = code
+        self.message = message
+    }
+}
+
+/// Wire error body: `{"ok":false,"error":{"code":"...","message":"..."}}`.
+public struct HelperErrorResponse: Codable, Equatable, Sendable {
+    public var ok: Bool
+    public var error: HelperErrorInfo
+
+    public init(ok: Bool = false, error: HelperErrorInfo) {
+        self.ok = ok
+        self.error = error
+    }
+}
+
+/// Typed helper command error thrown inside the iOS helper and serialized to `HelperErrorResponse`.
+public struct HelperCommandError: Error, Equatable, Sendable {
+    public var code: HelperErrorCode
+    public var message: String
+
+    public init(code: HelperErrorCode, message: String) {
+        self.code = code
+        self.message = message
+    }
+}
+
+/// How selector values are compared against UI element attributes.
+public enum MatchMode: String, Codable, Equatable, Sendable {
+    case exact
+    case contains
+    case regex
+}
+
+/// Platform-neutral selector sent to helper routes (`/click_element`, `/find_elements`, etc.).
+public struct ElementSelector: Codable, Equatable, Sendable {
+    public var text: String?
+    public var label: String?
+    public var element_type: String?
+    public var id: String?
+    public var anchor_text: String?
+    public var index: Int?
+    public var match_mode: MatchMode?
+    public var include_system_ui: Bool
+
+    public init(
+        text: String? = nil,
+        label: String? = nil,
+        element_type: String? = nil,
+        id: String? = nil,
+        anchor_text: String? = nil,
+        index: Int? = nil,
+        match_mode: MatchMode? = nil,
+        include_system_ui: Bool = false
+    ) {
+        self.text = text
+        self.label = label
+        self.element_type = element_type
+        self.id = id
+        self.anchor_text = anchor_text
+        self.index = index
+        self.match_mode = match_mode
+        self.include_system_ui = include_system_ui
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case text
+        case label
+        case element_type
+        case id
+        case anchor_text
+        case index
+        case match_mode
+        case include_system_ui
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        text = try container.decodeIfPresent(String.self, forKey: .text)
+        label = try container.decodeIfPresent(String.self, forKey: .label)
+        element_type = try container.decodeIfPresent(String.self, forKey: .element_type)
+        id = try container.decodeIfPresent(String.self, forKey: .id)
+        anchor_text = try container.decodeIfPresent(String.self, forKey: .anchor_text)
+        index = try container.decodeIfPresent(Int.self, forKey: .index)
+        match_mode = try container.decodeIfPresent(MatchMode.self, forKey: .match_mode)
+        include_system_ui = try container.decodeIfPresent(Bool.self, forKey: .include_system_ui) ?? false
+    }
+}
+
+// MARK: - Route Request DTOs
+
+public struct ClickElementRequest: Codable, Equatable, Sendable {
+    public var selector: ElementSelector
+    public var timeout_ms: Int?
+
+    public init(selector: ElementSelector, timeout_ms: Int? = nil) {
+        self.selector = selector
+        self.timeout_ms = timeout_ms
+    }
+}
+
+public struct LongPressElementRequest: Codable, Equatable, Sendable {
+    public var selector: ElementSelector
+    public var duration_ms: Int?
+    public var timeout_ms: Int?
+
+    public init(selector: ElementSelector, duration_ms: Int? = nil, timeout_ms: Int? = nil) {
+        self.selector = selector
+        self.duration_ms = duration_ms
+        self.timeout_ms = timeout_ms
+    }
+}
+
+public struct FindElementsRequest: Codable, Equatable, Sendable {
+    public var selector: ElementSelector
+    public var include_system_ui: Bool
+    public var limit: Int?
+
+    public init(selector: ElementSelector, include_system_ui: Bool = false, limit: Int? = nil) {
+        self.selector = selector
+        self.include_system_ui = include_system_ui
+        self.limit = limit
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case selector
+        case include_system_ui
+        case limit
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        selector = try container.decode(ElementSelector.self, forKey: .selector)
+        include_system_ui = try container.decodeIfPresent(Bool.self, forKey: .include_system_ui) ?? false
+        limit = try container.decodeIfPresent(Int.self, forKey: .limit)
+    }
+}
+
+public struct ClickScreenRequest: Codable, Equatable, Sendable {
+    public var x: Double
+    public var y: Double
+    public var unit: String?
+    public var description: String
+    public var duration_ms: Int?
+    public var expected_width: Int?
+    public var expected_height: Int?
+
+    public init(
+        x: Double,
+        y: Double,
+        unit: String? = nil,
+        description: String,
+        duration_ms: Int? = nil,
+        expected_width: Int? = nil,
+        expected_height: Int? = nil
+    ) {
+        self.x = x
+        self.y = y
+        self.unit = unit
+        self.description = description
+        self.duration_ms = duration_ms
+        self.expected_width = expected_width
+        self.expected_height = expected_height
+    }
+}
+
+public struct SwipeRequest: Codable, Equatable, Sendable {
+    public var x1: Double
+    public var y1: Double
+    public var x2: Double
+    public var y2: Double
+    public var duration: Int?
+
+    public init(x1: Double, y1: Double, x2: Double, y2: Double, duration: Int? = nil) {
+        self.x1 = x1
+        self.y1 = y1
+        self.x2 = x2
+        self.y2 = y2
+        self.duration = duration
+    }
+}
+
+public struct SetTextRequest: Codable, Equatable, Sendable {
+    public var text: String
+    public var append: Bool?
+    public var target: ElementSelector?
+    public var timeout_ms: Int?
+
+    public init(text: String, append: Bool? = nil, target: ElementSelector? = nil, timeout_ms: Int? = nil) {
+        self.text = text
+        self.append = append
+        self.target = target
+        self.timeout_ms = timeout_ms
+    }
+}
+
+public struct KeyPressRequest: Codable, Equatable, Sendable {
+    public var key: String
+    public var count: Int?
+
+    public init(key: String, count: Int? = nil) {
+        self.key = key
+        self.count = count
+    }
+}
+
+public struct WaitTransientRequest: Codable, Equatable, Sendable {
+    public var text: String
+    public var match_mode: MatchMode?
+    public var timeout_ms: Int?
+
+    public init(text: String, match_mode: MatchMode? = nil, timeout_ms: Int? = nil) {
+        self.text = text
+        self.match_mode = match_mode
+        self.timeout_ms = timeout_ms
+    }
+}
+
+// MARK: - Route Response DTOs
+
+/// Generic action response: `{"ok":true,"detail":"...","warning":"..."}`.
+public struct SimpleResponse: Codable, Equatable, Sendable {
+    public var ok: Bool
+    public var detail: String?
+    public var warning: String?
+
+    public init(ok: Bool = true, detail: String? = nil, warning: String? = nil) {
+        self.ok = ok
+        self.detail = detail
+        self.warning = warning
+    }
+}
+
+/// Unauthenticated `GET /ping` response carrying simulator display geometry and safe area insets.
+public struct PingResponse: Codable, Equatable, Sendable {
+    public var ok: Bool
+    public var service: String
+    public var tokenSet: Bool
+    public var width_pt: Double
+    public var height_pt: Double
+    public var scale: Double
+    public var rotation: Int
+    public var safe_area: SafeAreaInsetsPx
+
+    public init(
+        ok: Bool = true,
+        service: String = "tea-ios-helper",
+        tokenSet: Bool,
+        width_pt: Double,
+        height_pt: Double,
+        scale: Double,
+        rotation: Int,
+        safe_area: SafeAreaInsetsPx
+    ) {
+        self.ok = ok
+        self.service = service
+        self.tokenSet = tokenSet
+        self.width_pt = width_pt
+        self.height_pt = height_pt
+        self.scale = scale
+        self.rotation = rotation
+        self.safe_area = safe_area
+    }
+}
+
+/// Buffered feedback/state event reported by `/state`.
+public struct HelperEventDto: Codable, Equatable, Sendable {
+    public var kind: String
+    public var epoch_ms: Int64
+    public var pkg: String?
+    public var text: String
+
+    public init(kind: String, epoch_ms: Int64, pkg: String? = nil, text: String = "") {
+        self.kind = kind
+        self.epoch_ms = epoch_ms
+        self.pkg = pkg
+        self.text = text
+    }
+}
+
+/// `GET /state` response.
+public struct StateResponse: Codable, Equatable, Sendable {
+    public var ok: Bool
+    public var now_epoch_ms: Int64
+    public var keyboard_visible: Bool
+    public var active_app: String?
+    public var events: [HelperEventDto]
+
+    public init(
+        ok: Bool = true,
+        now_epoch_ms: Int64 = 0,
+        keyboard_visible: Bool,
+        active_app: String? = nil,
+        events: [HelperEventDto] = []
+    ) {
+        self.ok = ok
+        self.now_epoch_ms = now_epoch_ms
+        self.keyboard_visible = keyboard_visible
+        self.active_app = active_app
+        self.events = events
+    }
+}
+
+/// `POST /wait_transient` response; iOS uses transient kind `"notification"`.
+public struct TransientWaitResponse: Codable, Equatable, Sendable {
+    public static let transientKindNotification = "notification"
+
+    public var ok: Bool
+    public var matched: Bool
+    public var timed_out: Bool
+    public var kind: String?
+    public var text: String?
+    public var elapsed_ms: Int64
+
+    public init(
+        ok: Bool = true,
+        matched: Bool,
+        timed_out: Bool,
+        kind: String? = nil,
+        text: String? = nil,
+        elapsed_ms: Int64
+    ) {
+        self.ok = ok
+        self.matched = matched
+        self.timed_out = timed_out
+        self.kind = kind
+        self.text = text
+        self.elapsed_ms = elapsed_ms
+    }
+}
+
+// MARK: - Hierarchy Snapshot & Geometry Models
+
+/// 2D point offset in iOS logical points (`pt`).
+public struct IosPointPt: Codable, Equatable, Sendable {
+    public var x: Double
+    public var y: Double
+
+    public static let zero = IosPointPt(x: 0, y: 0)
+
+    public init(x: Double, y: Double) {
+        self.x = x
+        self.y = y
+    }
+
+    public var isFinite: Bool {
+        x.isFinite && y.isFinite
+    }
+
+    public func adding(_ other: IosPointPt) -> IosPointPt {
+        IosPointPt(x: x + other.x, y: y + other.y)
+    }
+}
+
+/// Rectangle in iOS logical points (`pt`).
+public struct IosRectPt: Codable, Equatable, Sendable {
+    public var x: Double
+    public var y: Double
+    public var width: Double
+    public var height: Double
+
+    public static let zero = IosRectPt(x: 0, y: 0, width: 0, height: 0)
+
+    public init(x: Double, y: Double, width: Double, height: Double) {
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+    }
+
+    public var isFinite: Bool {
+        x.isFinite && y.isFinite && width.isFinite && height.isFinite
+    }
+
+    public var isEmpty: Bool {
+        !isFinite || width <= 0 || height <= 0
+    }
+}
+
+/// Axis-aligned rectangle in physical screen pixels (`px`).
+public struct PixelBounds: Codable, Equatable, Sendable {
+    public var left: Int
+    public var top: Int
+    public var right: Int
+    public var bottom: Int
+
+    public static let empty = PixelBounds(left: 0, top: 0, right: 0, bottom: 0)
+
+    public init(left: Int, top: Int, right: Int, bottom: Int) {
+        self.left = left
+        self.top = top
+        self.right = right
+        self.bottom = bottom
+    }
+
+    public var width: Int { right - left }
+    public var height: Int { bottom - top }
+    public var isEmpty: Bool { left >= right || top >= bottom }
+    public var formatted: String { "[\(left),\(top)][\(right),\(bottom)]" }
+
+    /// Intersects with `other`, returning `.empty` when disjoint.
+    public func intersected(with other: PixelBounds) -> PixelBounds {
+        if isEmpty || other.isEmpty { return .empty }
+        let l = max(left, other.left)
+        let t = max(top, other.top)
+        let r = min(right, other.right)
+        let b = min(bottom, other.bottom)
+        return (l < r && t < b) ? PixelBounds(left: l, top: t, right: r, bottom: b) : .empty
+    }
+
+    /// Safely rounds a finite `Double` to `Int`, avoiding overflow traps on `NaN`, `.infinity`, or extreme values.
+    internal static func safeRoundedInt(_ value: Double) -> Int? {
+        guard value.isFinite else { return nil }
+        let rounded = value.rounded()
+        let bound = Double(Int.max / 4)
+        guard rounded >= -bound, rounded <= bound else { return nil }
+        return Int(exactly: rounded)
+    }
+
+    /// Converts an iOS logical-point rectangle to physical pixels after applying `offsetPt`.
+    public static func fromPt(
+        _ rect: IosRectPt,
+        offsetPt: IosPointPt = .zero,
+        scale: Double
+    ) -> PixelBounds {
+        guard !rect.isEmpty, offsetPt.isFinite, scale.isFinite, scale > 0 else { return .empty }
+        guard
+            let l = safeRoundedInt((rect.x + offsetPt.x) * scale),
+            let t = safeRoundedInt((rect.y + offsetPt.y) * scale),
+            let r = safeRoundedInt((rect.x + offsetPt.x + rect.width) * scale),
+            let b = safeRoundedInt((rect.y + offsetPt.y + rect.height) * scale)
+        else {
+            return .empty
+        }
+        return (l < r && t < b) ? PixelBounds(left: l, top: t, right: r, bottom: b) : .empty
+    }
+}
+
+/// Window category matching TEA's compact tree `[window type=...]` header grammar.
+public enum IosWindowType: String, Codable, Equatable, Sendable {
+    case app
+    case ime
+    case system
+    case other
+}
+
+/// Pure-Swift representation of an `XCUIElementSnapshot` node.
+public struct IosUiNode: Codable, Equatable, Sendable {
+    public var elementType: String
+    public var appId: String?
+    public var label: String?
+    public var title: String?
+    public var value: String?
+    public var placeholderValue: String?
+    public var identifier: String?
+    public var frame: IosRectPt
+    public var isEnabled: Bool
+    public var isSelected: Bool
+    public var hasFocus: Bool
+    public var isHittable: Bool
+    public var isVisible: Bool
+    public var crossProcessWindowOffset: IosPointPt?
+    public var children: [IosUiNode]
+
+    public init(
+        elementType: String,
+        appId: String? = nil,
+        label: String? = nil,
+        title: String? = nil,
+        value: String? = nil,
+        placeholderValue: String? = nil,
+        identifier: String? = nil,
+        frame: IosRectPt,
+        isEnabled: Bool = true,
+        isSelected: Bool = false,
+        hasFocus: Bool = false,
+        isHittable: Bool = false,
+        isVisible: Bool = true,
+        crossProcessWindowOffset: IosPointPt? = nil,
+        children: [IosUiNode] = []
+    ) {
+        self.elementType = elementType
+        self.appId = appId
+        self.label = label
+        self.title = title
+        self.value = value
+        self.placeholderValue = placeholderValue
+        self.identifier = identifier
+        self.frame = frame
+        self.isEnabled = isEnabled
+        self.isSelected = isSelected
+        self.hasFocus = hasFocus
+        self.isHittable = isHittable
+        self.isVisible = isVisible
+        self.crossProcessWindowOffset = crossProcessWindowOffset
+        self.children = children
+    }
+}
+
+/// Top-level window snapshot merged from the active app, SpringBoard overlays, and keyboard.
+public struct IosWindowSnapshot: Codable, Equatable, Sendable {
+    public var appId: String?
+    public var type: IosWindowType
+    public var layer: Int
+    public var boundsPt: IosRectPt?
+    public var focused: Bool
+    public var crossProcessWindowOffset: IosPointPt
+    public var roots: [IosUiNode]
+
+    public init(
+        appId: String? = nil,
+        type: IosWindowType,
+        layer: Int,
+        boundsPt: IosRectPt? = nil,
+        focused: Bool = false,
+        crossProcessWindowOffset: IosPointPt = .zero,
+        roots: [IosUiNode]
+    ) {
+        self.appId = appId
+        self.type = type
+        self.layer = layer
+        self.boundsPt = boundsPt
+        self.focused = focused
+        self.crossProcessWindowOffset = crossProcessWindowOffset
+        self.roots = roots
+    }
+
+    public init(
+        appId: String? = nil,
+        type: IosWindowType,
+        layer: Int,
+        boundsPt: IosRectPt? = nil,
+        focused: Bool = false,
+        crossProcessWindowOffset: IosPointPt = .zero,
+        root: IosUiNode
+    ) {
+        self.init(
+            appId: appId,
+            type: type,
+            layer: layer,
+            boundsPt: boundsPt,
+            focused: focused,
+            crossProcessWindowOffset: crossProcessWindowOffset,
+            roots: [root]
+        )
+    }
+}

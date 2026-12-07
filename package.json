@@ -1,0 +1,23 @@
+{
+  "name": "tea-workspace",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "workspaces": [
+    "jev_adapter",
+    "mcp_server"
+  ],
+  "scripts": {
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "build": "npm run build --workspace=@tea/jev-adapter && npm run build --workspace=tea-mcp",
+    "test": "npm run test --workspace=@tea/jev-adapter && npm run test --workspace=tea-mcp",
+    "verify": "npm run typecheck && npm run build && npm test && python3 -B skills/tea-archive/scripts/check_notes.py skills/tea && python3 -B skills/tea-archive/scripts/check_notes.py skills/tea-archive && python3 -B -m unittest discover -s tests -v"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.4"
+  }
+}

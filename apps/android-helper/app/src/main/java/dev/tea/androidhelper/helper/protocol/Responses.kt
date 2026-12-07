@@ -1,0 +1,75 @@
+package dev.tea.androidhelper.helper.protocol
+
+import android.os.Build
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+
+/** What executing a [HelperCommand] produced. */
+sealed interface CommandResult
+
+/** Generic success body: `{"ok":true,"detail":"..."}`. */
+@Serializable
+data class SimpleResponse(val ok: Boolean = true, val detail: String) : CommandResult
+
+/** Plain-text payload (accessibility tree dump). */
+data class TreeText(val text: String) : CommandResult
+
+/** Binary payload (JPEG screenshot) plus pixel geometry. */
+class ImageBytes(
+    val bytes: ByteArray,
+    val width: Int,
+    val height: Int,
+    val format: String = "jpeg",
+) : CommandResult
+
+/** `/ping` (no auth): `{"ok":true,"service":"tea-helper","tokenSet":false,"sdk_int":34}`. */
+@Serializable
+data class PingResponse(
+    val ok: Boolean = true,
+    val service: String = "tea-helper",
+    val tokenSet: Boolean,
+    @SerialName("sdk_int") val sdkInt: Int = Build.VERSION.SDK_INT,
+)
+
+/** One installed application as the platform reports it. */
+@Serializable
+data class AppEntry(
+    @SerialName("package") val packageName: String,
+    val label: String,
+)
+
+/** `/apps` result: all visible installed applications, sorted by identifier. */
+@Serializable
+data class AppsResponse(
+    val ok: Boolean = true,
+    val apps: List<AppEntry>,
+) : CommandResult
+
+/** One buffered accessibility/feedback event reported by the helper with device wall-clock time. */
+@Serializable
+data class HelperEventDto(
+    val kind: String,
+    @SerialName("epoch_ms") val epochMs: Long,
+    val pkg: String? = null,
+    val text: String = "",
+)
+
+/** `/state` result: helper clock, live soft-keyboard state and drained typed events. */
+@Serializable
+data class StateResponse(
+    val ok: Boolean = true,
+    @SerialName("now_epoch_ms") val nowEpochMs: Long = 0L,
+    @SerialName("keyboard_visible") val keyboardVisible: Boolean,
+    val events: List<HelperEventDto> = emptyList(),
+) : CommandResult
+
+/** `/wait_transient` result: event-driven transient wait outcome with explicit timeout flag. */
+@Serializable
+data class TransientWaitResponse(
+    val ok: Boolean = true,
+    val matched: Boolean,
+    @SerialName("timed_out") val timedOut: Boolean,
+    val kind: String? = null,
+    val text: String? = null,
+    @SerialName("elapsed_ms") val elapsedMs: Long,
+) : CommandResult

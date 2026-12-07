@@ -1,0 +1,1691 @@
+import { describe, expect, it, vi } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {
+  IosSimDeps,
+  IosSimulatorConnection,
+  IosSimulatorProvider,
+  IosSpawnedProcess,
+  parseBootedSimulators,
+  parseIpsDiagnosticReport,
+  parseJpegDimensions,
+  parseSimctlAppsPlistJson,
+} from "../src/device/ios-simulator.js";
+import { DeviceError, emptyEnvBaseline } from "../src/device/types.js";
+import { TeaServer } from "../src/server.js";
+import { SessionManager } from "../src/session.js";
+import { createDirectToolHandlers } from "./helpers/tea-tools.js";
+
+function buildJpegWithMarkers(opts: {
+  sofMarker?: number;
+  width: number;
+  height: number;
+  includeApp0?: boolean;
+  includeExifThumbSof?: boolean;
+  extraFfPadding?: boolean;
+}): Buffer {
+  const chunks: Buffer[] = [Buffer.from([0xff, 0xd8])]; // SOI
+  if (opts.includeApp0) {
+    // APP0 JFIF (length 16)
+    chunks.push(
+      Buffer.from([
+        0xff, 0xe0, 0x00, 0x10,
+        0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00,
+      ]),
+    );
+  }
+  if (opts.includeExifThumbSof) {
+    // Embedded APP1 segment whose payload happens to contain a tiny 120x80 SOF0 thumbnail
+    const exifPayload = Buffer.from([
+      0x45, 0x78, 0x69, 0x66, 0x00, 0x00, // "Exif\0\0"
+      0xff, 0xd8, // thumbnail SOI
+      0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x50, 0x00, 0x78, 0x01, 0x01, 0x11, 0x00,
+      0xff, 0xd9, // thumbnail EOI
+    ]);
+    const app1Len = Buffer.alloc(2);
+    app1Len.writeUInt16BE(exifPayload.length + 2, 0);
+    chunks.push(Buffer.from([0xff, 0xe1]), app1Len, exifPayload);
+  }
+  if (opts.extraFfPadding) {
+    chunks.push(Buffer.from([0xff, 0xff]));
+  }
+  const sofMarker = opts.sofMarker ?? 0xc0;
+  const sof = Buffer.alloc(13);
+  sof[0] = 0xff;
+  sof[1] = sofMarker;
+  sof.writeUInt16BE(11, 2); // segment length (1 component)
+  sof[4] = 8; // precision
+  sof.writeUInt16BE(opts.height, 5);
+  sof.writeUInt16BE(opts.width, 7);
+  sof[9] = 1;
+  sof[10] = 1;
+  sof[11] = 0x11;
+  sof[12] = 0;
+  chunks.push(sof);
+  chunks.push(Buffer.from([0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00])); // SOS
+  chunks.push(Buffer.from([0xff, 0xd9])); // EOI
+  return Buffer.concat(chunks);
+}
+
+function makeIpsCrashFixture(opts: {
+  bundleId: string;
+  pid: number;
+  captureTime: string;
+  udid?: string;
+  platform?: number;
+  osVersion?: string;
+  watchdog?: boolean;
+  numericWatchdogCode?: boolean;
+}): string {
+  const header = {
+    app_name: "DemoApp",
+    timestamp: opts.captureTime,
+    app_version: "1.0",
+    build_version: "1",
+    platform: opts.platform ?? 7,
+    bundleID: opts.bundleId,
+    bug_type: "309",
+    os_version: opts.osVersion ?? "iPhone OS 18.2 (22C150)",
+    name: "DemoApp",
+    incident_id: "11111111-2222-3333-4444-555555555555",
+  };
+
+  const payload: Record<string, unknown> = {
+    version: 2,
+    pid: opts.pid,
+    procName: "DemoApp",
+    procPath: opts.udid
+      ? `/Users/dev/Library/Developer/CoreSimulator/Devices/${opts.udid}/data/Containers/Bundle/Application/APP/DemoApp.app/DemoApp`
+      : "/Applications/DemoApp.app/DemoApp",
+    bundleInfo: {
+      CFBundleIdentifier: opts.bundleId,
+      CFBundleShortVersionString: "1.0",
+    },
+    captureTime: opts.captureTime,
+    bug_type: "309",
+    faultingThread: 0,
+    usedImages: [
+      { name: "libsystem_kernel.dylib", base: 4300000000 },
+      { name: "DemoApp", base: 4301000000 },
+    ],
+    threads: [
+      {
+        triggered: true,
+        queue: "com.apple.main-thread",
+        frames: [
+          { imageIndex: 0, symbol: "mach_msg2_trap", symbolLocation: 8, imageOffset: 16 },
+          { imageIndex: 1, symbol: "-[AppDelegate triggerFault]", symbolLocation: 44, imageOffset: 256 },
+        ],
+      },
+    ],
+  };
+
+  if (opts.watchdog) {
+    payload.exception = {
+      type: "EXC_CRASH",
+      signal: "SIGKILL",
+      codes: "0x0000000000000000, 0x0000000000000000",
+    };
+    payload.termination = {
+      namespace: "FRONTBOARD",
+      code: opts.numericWatchdogCode ? 2343432205 : "0x8badf00d",
+      indicator: "scene-update failed to complete in time",
+      reasons: ["<RBSTerminateContext| domain:10 code:0x8BADF00D explanation:scene-update timed out>"],
+    };
+  } else {
+    payload.exception = {
+      type: "EXC_CRASH",
+      signal: "SIGABRT",
+      codes: "0x0000000000000000, 0x0000000000000000",
+    };
+    payload.termination = {
+      namespace: "SIGNAL",
+      code: 6,
+      indicator: "Abort trap: 6",
+    };
+    payload.asi = {
+      "libsystem_c.dylib": ["abort() called"],
+    };
+    payload.lastExceptionBacktrace = [
+      { imageIndex: 1, symbol: "+[NSException raise:format:]", symbolLocation: 120, imageOffset: 64 },
+    ];
+  }
+
+  return `${JSON.stringify(header)}\n${JSON.stringify(payload, null, 2)}\n`;
+}
+
+function createFakeRunnerProcess(): IosSpawnedProcess & {
+  killSignals: string[];
+  emitExit: (code: number | null) => void;
+} {
+  const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
+  const proc: IosSpawnedProcess & {
+    killSignals: string[];
+    emitExit: (code: number | null) => void;
+  } = {
+    pid: 4242,
+    killed: false,
+    exitCode: null,
+    killSignals: [],
+    kill(signal = "SIGTERM") {
+      this.killSignals.push(String(signal));
+      this.killed = true;
+      this.exitCode = 0;
+      return true;
+    },
+    on(event, listener) {
+      const arr = listeners.get(event) ?? [];
+      arr.push(listener);
+      listeners.set(event, arr);
+      return this;
+    },
+    once(event, listener) {
+      return this.on!(event, listener);
+    },
+    removeListener(event, listener) {
+      const arr = listeners.get(event) ?? [];
+      listeners.set(
+        event,
+        arr.filter((fn) => fn !== listener),
+      );
+      return this;
+    },
+    emitExit(code) {
+      this.exitCode = code;
+      for (const fn of listeners.get("exit") ?? []) {
+        fn(code, null);
+      }
+    },
+  };
+  return proc;
+}
+
+function createMockSimHarness(opts?: {
+  bootedJson?: string;
+  cachedXctestrun?: boolean;
+  pingSequence?: Array<Record<string, unknown> | Error>;
+  appsPlistJson?: string;
+  jpegBytes?: Buffer;
+  ipsFiles?: Record<string, { content: string; mtimeMs: number }>;
+  helperSwipeWarning?: string;
+}) {
+  const execCalls: Array<{
+    file: string;
+    args: string[];
+    input?: string | Buffer;
+  }> = [];
+  const spawnCalls: Array<{
+    command: string;
+    args: string[];
+    env?: NodeJS.ProcessEnv;
+  }> = [];
+  const fetchCalls: Array<{
+    url: string;
+    method: string;
+    headers: Record<string, string>;
+    body?: unknown;
+  }> = [];
+
+  const runnerProcess = createFakeRunnerProcess();
+  let pingIdx = 0;
+  const pingSequence = opts?.pingSequence ?? [
+    {
+      ok: true,
+      service: "tea-ios-helper",
+      tokenSet: true,
+      width_pt: 393,
+      height_pt: 852,
+      scale: 3,
+      rotation: 0,
+      safe_area: { top: 177, bottom: 102, left: 0, right: 0 },
+    },
+  ];
+  let cachedXctestrun = opts?.cachedXctestrun ?? true;
+  const ipsFiles = opts?.ipsFiles ?? {};
+  const home = "/Users/testuser";
+  const cacheProductsDir = path.join(
+    home,
+    ".TEA",
+    "ios-helper",
+    "0.1.0-arm64-26.0-17A324",
+    "Build",
+    "Products",
+  );
+  const diagDir = path.join(home, "Library", "Logs", "DiagnosticReports");
+
+  const defaultBooted = JSON.stringify({
+    devices: {
+      "com.apple.CoreSimulator.SimRuntime.iOS-18-2": [
+        {
+          udid: "SIM-UDID-1",
+          name: "iPhone 16 Pro",
+          state: "Booted",
+          isAvailable: true,
+        },
+      ],
+    },
+  });
+
+  const defaultAppsJson = JSON.stringify({
+    "com.apple.Preferences": {
+      ApplicationType: "System",
+      CFBundleDisplayName: "Settings",
+      CFBundleIdentifier: "com.apple.Preferences",
+      CFBundleName: "Preferences",
+    },
+    "com.example.Demo": {
+      ApplicationType: "User",
+      CFBundleDisplayName: "Demo App",
+      CFBundleIdentifier: "com.example.Demo",
+      CFBundleName: "Demo",
+    },
+  });
+
+  const defaultJpeg = buildJpegWithMarkers({ width: 1179, height: 2556, includeApp0: true });
+
+  const statePayload = {
+    ok: true,
+    now_epoch_ms: 1_765_000_000_000,
+    keyboard_visible: false,
+    active_app: "com.example.Demo",
+    events: [] as Array<Record<string, unknown>>,
+  };
+
+  const deps: IosSimDeps = {
+    homeDir: () => home,
+    arch: () => "arm64",
+    env: () => ({}),
+    helperRootDir: () => "/repo/apps/ios-helper",
+    sleep: async () => {},
+    nowMs: () => 1_765_000_000_123,
+    allocatePort: async () => 19123,
+    stat: async (p) => {
+      if (p.endsWith("build-simulator.sh")) {
+        return { isFile: () => true, isDirectory: () => false, mtimeMs: 1000 };
+      }
+      const base = path.basename(p);
+      if (p.startsWith(diagDir) && ipsFiles[base]) {
+        return { isFile: () => true, isDirectory: () => false, mtimeMs: ipsFiles[base]!.mtimeMs };
+      }
+      const err = new Error(`ENOENT: ${p}`) as NodeJS.ErrnoException;
+      err.code = "ENOENT";
+      throw err;
+    },
+    readDir: async (dirPath) => {
+      if (dirPath === cacheProductsDir) {
+        return cachedXctestrun ? ["TeaIosHelperUITests_iphonesimulator26.0-arm64.xctestrun"] : [];
+      }
+      if (dirPath === diagDir) {
+        return Object.keys(ipsFiles);
+      }
+      const err = new Error(`ENOENT: ${dirPath}`) as NodeJS.ErrnoException;
+      err.code = "ENOENT";
+      throw err;
+    },
+    readFile: async (filePath) => {
+      if (filePath.endsWith("Host/Info.plist")) {
+        return `<?xml version="1.0"?><plist><dict><key>CFBundleShortVersionString</key><string>0.1.0</string></dict></plist>`;
+      }
+      const base = path.basename(filePath);
+      if (filePath.startsWith(diagDir) && ipsFiles[base]) {
+        return ipsFiles[base]!.content;
+      }
+      const err = new Error(`ENOENT: ${filePath}`) as NodeJS.ErrnoException;
+      err.code = "ENOENT";
+      throw err;
+    },
+    execFile: async (file, args, execOpts) => {
+      execCalls.push({ file, args: [...args], input: execOpts?.input });
+      if (file === "xcodebuild" && args[0] === "-version") {
+        return { success: true, stdout: "Xcode 26.0\nBuild version 17A324\n", stderr: "" };
+      }
+      if (file === "bash" && args[0]?.endsWith("build-simulator.sh")) {
+        cachedXctestrun = true;
+        return { success: true, stdout: "Built iOS helper bundle\n", stderr: "" };
+      }
+      if (file === "xcrun" && args[0] === "simctl" && args[1] === "list") {
+        return { success: true, stdout: opts?.bootedJson ?? defaultBooted, stderr: "" };
+      }
+      if (file === "xcrun" && args[0] === "simctl" && args[1] === "listapps") {
+        return { success: true, stdout: "{\n  \"com.example.Demo\" = { ApplicationType = User; };\n}\n", stderr: "" };
+      }
+      if (file === "plutil" && args[0] === "-convert" && args[1] === "json") {
+        return { success: true, stdout: opts?.appsPlistJson ?? defaultAppsJson, stderr: "" };
+      }
+      if (file === "xcrun" && args[0] === "simctl" && args[1] === "io" && args[3] === "screenshot") {
+        return { success: true, stdout: opts?.jpegBytes ?? defaultJpeg, stderr: "" };
+      }
+      if (file === "xcrun" && args[0] === "simctl") {
+        return { success: true, stdout: "", stderr: "" };
+      }
+      return { success: false, stdout: "", stderr: `unexpected command: ${file} ${args.join(" ")}` };
+    },
+    spawn: (command, args, spawnOpts) => {
+      spawnCalls.push({ command, args: [...args], env: spawnOpts?.env });
+      return runnerProcess;
+    },
+    fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const method = init?.method ?? "GET";
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      const parsedBody = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+      fetchCalls.push({ url, method, headers, body: parsedBody });
+
+      const pathname = new URL(url).pathname;
+      if (pathname === "/ping") {
+        const next = pingSequence[Math.min(pingIdx, pingSequence.length - 1)]!;
+        pingIdx += 1;
+        if (next instanceof Error) {
+          throw next;
+        }
+        return new Response(JSON.stringify(next), { status: 200 });
+      }
+      if (pathname === "/tree") {
+        return new Response(
+          '[1179x2556 rotation=0]\n[window type=app layer=1 bounds=[0,0][1179,2556] focused]\n- Application app-id="com.example.Demo" [0,0][1179,2556]\n  - TextField id="email_field" text="alice@example.com" hint="Email" focused [60,300][1119,420]\n  - Switch id="opt_in" value="1" checked hittable [60,460][200,540]\n  - Button label="Continue" hittable [60,600][1119,720]',
+          { status: 200 },
+        );
+      }
+      if (pathname === "/find_elements") {
+        return new Response(
+          '[1179x2556 rotation=0]\n- Button label="Continue" hittable [60,600][1119,720]',
+          { status: 200 },
+        );
+      }
+      if (pathname === "/state") {
+        return new Response(JSON.stringify(statePayload), { status: 200 });
+      }
+      if (pathname === "/wait_transient") {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            matched: true,
+            timed_out: false,
+            kind: "notification",
+            text: "Hello from push",
+            elapsed_ms: 85,
+          }),
+          { status: 200 },
+        );
+      }
+      if (pathname === "/swipe") {
+        const body = (parsedBody ?? {}) as { x1: number; y1: number; x2: number; y2: number };
+        const resp: Record<string, unknown> = {
+          ok: true,
+          detail: `swipe ${body.x1},${body.y1} -> ${body.x2},${body.y2}`,
+        };
+        if (opts?.helperSwipeWarning) {
+          resp.warning = opts.helperSwipeWarning;
+        }
+        return new Response(JSON.stringify(resp), { status: 200 });
+      }
+      if (pathname === "/landing") {
+        return new Response(JSON.stringify({ ok: true, detail: "landed" }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true, detail: `handled ${pathname}` }), { status: 200 });
+    }) as typeof globalThis.fetch,
+  };
+
+  return {
+    deps,
+    execCalls,
+    spawnCalls,
+    fetchCalls,
+    runnerProcess,
+    statePayload,
+    ipsFiles,
+    cacheProductsDir,
+  };
+}
+
+describe("IosSimulatorProvider helpers and provider", () => {
+  it("parseBootedSimulators handles 0, 1, and multiple booted simulators across runtimes", () => {
+    expect(parseBootedSimulators(JSON.stringify({ devices: {} }))).toEqual([]);
+    expect(
+      parseBootedSimulators(
+        JSON.stringify({
+          devices: {
+            "com.apple.CoreSimulator.SimRuntime.iOS-18-2": [
+              { udid: "U1", name: "iPhone 16", state: "Shutdown", isAvailable: true },
+              { udid: "U2", name: "iPhone 15", state: "Booted", isAvailable: false },
+            ],
+          },
+        }),
+      ),
+    ).toEqual([]);
+
+    expect(
+      parseBootedSimulators(
+        JSON.stringify({
+          devices: {
+            "com.apple.CoreSimulator.SimRuntime.iOS-18-2": [
+              { udid: "U1", name: "iPhone 16", state: "Booted", isAvailable: true },
+              { udid: "U2", name: "iPhone 16 Pro", state: "Shutdown", isAvailable: true },
+            ],
+            "com.apple.CoreSimulator.SimRuntime.iOS-17-5": [
+              { udid: "U3", name: "iPad Air", state: "Booted", isAvailable: true },
+            ],
+          },
+        }),
+      ),
+    ).toEqual([
+      {
+        udid: "U1",
+        name: "iPhone 16",
+        runtime: "com.apple.CoreSimulator.SimRuntime.iOS-18-2",
+        state: "Booted",
+        isAvailable: true,
+      },
+      {
+        udid: "U3",
+        name: "iPad Air",
+        runtime: "com.apple.CoreSimulator.SimRuntime.iOS-17-5",
+        state: "Booted",
+        isAvailable: true,
+      },
+    ]);
+
+    expect(() => parseBootedSimulators("not-json")).toThrow(DeviceError);
+  });
+
+  it("prepare enforces 0/1/2+/explicit UDID rules, never auto-boots, builds cache on miss, and polls /ping", async () => {
+    // 0 booted -> unreachable, never executes simctl boot
+    const emptyHarness = createMockSimHarness({
+      bootedJson: JSON.stringify({ devices: {} }),
+    });
+    const emptyProvider = new IosSimulatorProvider(emptyHarness.deps);
+    await expect(emptyProvider.prepare()).rejects.toMatchObject({
+      kind: "unreachable",
+    });
+    expect(
+      emptyHarness.execCalls.some((c) => c.args.includes("boot")),
+    ).toBe(false);
+
+    // 2+ booted without device -> invalid_argument listing candidate UDIDs & names
+    const twoBootedJson = JSON.stringify({
+      devices: {
+        "com.apple.CoreSimulator.SimRuntime.iOS-18-2": [
+          { udid: "UDID-AAA", name: "iPhone 16", state: "Booted", isAvailable: true },
+          { udid: "UDID-BBB", name: "iPhone 16 Pro", state: "Booted", isAvailable: true },
+        ],
+      },
+    });
+    const multiHarness = createMockSimHarness({ bootedJson: twoBootedJson });
+    const multiProvider = new IosSimulatorProvider(multiHarness.deps);
+    await expect(multiProvider.prepare()).rejects.toThrow(/UDID-AAA[\s\S]*UDID-BBB/);
+    await expect(multiProvider.prepare("MISSING-UDID")).rejects.toThrow(
+      /UDID-AAA[\s\S]*UDID-BBB/,
+    );
+
+    // Explicit UDID selects exact simulator, builds cache when missing, retries /ping until tokenSet=true
+    const missHarness = createMockSimHarness({
+      bootedJson: twoBootedJson,
+      cachedXctestrun: false,
+      pingSequence: [
+        new Error("ECONNREFUSED"),
+        { ok: true, service: "tea-ios-helper", tokenSet: false, width_pt: 393, height_pt: 852, scale: 3, rotation: 0, safe_area: { top: 177, bottom: 102, left: 0, right: 0 } },
+        { ok: true, service: "tea-ios-helper", tokenSet: true, width_pt: 393, height_pt: 852, scale: 3, rotation: 0, safe_area: { top: 177, bottom: 102, left: 0, right: 0 } },
+      ],
+    });
+    const missProvider = new IosSimulatorProvider(missHarness.deps);
+    const prep = await missProvider.prepare("UDID-BBB");
+    expect(prep.connection.serial).toBe("UDID-BBB");
+    expect(prep.connection.token).toMatch(/^[0-9a-f]{32}$/);
+    const conn = prep.connection as IosSimulatorConnection;
+    expect(conn.port).toBe(19123);
+    expect(conn.scale).toBe(3);
+    expect(conn.widthPx).toBe(1179);
+    expect(conn.heightPx).toBe(2556);
+    expect(conn.safeArea).toEqual({ top: 177, bottom: 102, left: 0, right: 0 });
+    expect(missHarness.execCalls.some((c) => c.file === "bash" && c.args[0]?.endsWith("build-simulator.sh"))).toBe(true);
+    expect(missHarness.spawnCalls).toHaveLength(1);
+    expect(missHarness.spawnCalls[0]!.command).toBe("xcodebuild");
+    expect(missHarness.spawnCalls[0]!.args).toContain("test-without-building");
+    expect(missHarness.spawnCalls[0]!.args).toContain("platform=iOS Simulator,id=UDID-BBB");
+    expect(missHarness.spawnCalls[0]!.env?.TEST_RUNNER_TEA_HELPER_PORT).toBe("19123");
+    expect(missHarness.spawnCalls[0]!.env?.TEST_RUNNER_TEA_HELPER_TOKEN).toBe(conn.token);
+
+    await missProvider.dispose(conn);
+    expect(missHarness.fetchCalls.some((f) => f.url.endsWith("/landing"))).toBe(true);
+    expect(missHarness.runnerProcess.killSignals).toContain("SIGTERM");
+  });
+
+  it("apps() excludes System apps by default, omits entries, and falls back display names", async () => {
+    const appsJson = JSON.stringify({
+      "com.apple.mobilesafari": {
+        ApplicationType: "System",
+        CFBundleDisplayName: "Safari",
+        CFBundleIdentifier: "com.apple.mobilesafari",
+      },
+      "com.example.Alpha": {
+        ApplicationType: "User",
+        CFBundleDisplayName: "Alpha App",
+        CFBundleName: "AlphaShort",
+        CFBundleIdentifier: "com.example.Alpha",
+      },
+      "com.example.Beta": {
+        ApplicationType: "User",
+        CFBundleName: "BetaName",
+      },
+      "com.example.Gamma": {
+        ApplicationType: "User",
+      },
+    });
+    expect(parseSimctlAppsPlistJson(appsJson, false)).toEqual([
+      { appId: "com.example.Alpha", name: "Alpha App" },
+      { appId: "com.example.Beta", name: "BetaName" },
+      { appId: "com.example.Gamma", name: null },
+    ]);
+    const withSystem = parseSimctlAppsPlistJson(appsJson, true);
+    expect(withSystem.map((a) => a.appId)).toEqual([
+      "com.apple.mobilesafari",
+      "com.example.Alpha",
+      "com.example.Beta",
+      "com.example.Gamma",
+    ]);
+    for (const app of withSystem) {
+      expect("entries" in app).toBe(false);
+    }
+
+    const harness = createMockSimHarness({ appsPlistJson: appsJson });
+    const provider = new IosSimulatorProvider(harness.deps);
+    const { connection } = await provider.prepare();
+    const list = await provider.apps(connection, false);
+    expect(list).toHaveLength(3);
+    expect(harness.execCalls.some((c) => c.file === "xcrun" && c.args.join(" ") === "simctl listapps SIM-UDID-1")).toBe(true);
+    expect(harness.execCalls.some((c) => c.file === "plutil" && c.args.join(" ") === "-convert json -o - -")).toBe(true);
+  });
+
+  it("launch(), stop(), and openUrl() invoke simctl and reject invalid entry or URI", async () => {
+    const harness = createMockSimHarness();
+    const provider = new IosSimulatorProvider(harness.deps);
+    const { connection } = await provider.prepare();
+
+    await expect(provider.launch(connection, "com.example.Demo", ".Main")).rejects.toMatchObject({
+      code: "invalid_argument",
+    });
+    expect(await provider.launch(connection, "com.example.Demo")).toBe("com.example.Demo");
+    expect(
+      harness.execCalls.some((c) => c.args.join(" ") === "simctl launch SIM-UDID-1 com.example.Demo"),
+    ).toBe(true);
+
+    await provider.stop(connection, "com.example.Demo");
+    expect(
+      harness.execCalls.some((c) => c.args.join(" ") === "simctl terminate SIM-UDID-1 com.example.Demo"),
+    ).toBe(true);
+
+    expect(await provider.openUrl(connection, "  myapp://item/42?a=1  ")).toBe("myapp://item/42?a=1");
+    expect(
+      harness.execCalls.some(
+        (c) => c.args.join(" ") === "simctl openurl SIM-UDID-1 myapp://item/42?a=1",
+      ),
+    ).toBe(true);
+    for (const bad of ["", "   ", "example.com/no-scheme", "https://bad url", "https://a\nb"]) {
+      await expect(provider.openUrl(connection, bad)).rejects.toThrow(DeviceError);
+    }
+  });
+
+  it("parseJpegDimensions & shot() parse SOF0/SOF2 physical dimensions while skipping EXIF APP1 thumbnails", async () => {
+    const sof0WithExif = buildJpegWithMarkers({
+      sofMarker: 0xc0,
+      width: 1179,
+      height: 2556,
+      includeApp0: true,
+      includeExifThumbSof: true,
+      extraFfPadding: true,
+    });
+    expect(parseJpegDimensions(sof0WithExif)).toEqual({ width: 1179, height: 2556 });
+
+    const sof2Progressive = buildJpegWithMarkers({
+      sofMarker: 0xc2,
+      width: 1290,
+      height: 2796,
+      includeApp0: true,
+    });
+    expect(parseJpegDimensions(sof2Progressive)).toEqual({ width: 1290, height: 2796 });
+
+    expect(parseJpegDimensions(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))).toBeNull();
+    expect(parseJpegDimensions(Buffer.from([0xff, 0xd8]))).toBeNull();
+
+    const harness = createMockSimHarness({ jpegBytes: sof2Progressive });
+    const provider = new IosSimulatorProvider(harness.deps);
+    const { connection } = await provider.prepare();
+    const frame = await provider.shot(connection);
+    expect(frame.meta).toEqual({ width: 1290, height: 2796, format: "jpeg" });
+    expect(frame.bytes.equals(sof2Progressive)).toBe(true);
+    expect(
+      harness.execCalls.some(
+        (c) => c.args.join(" ") === "simctl io SIM-UDID-1 screenshot --type=jpeg -",
+      ),
+    ).toBe(true);
+  });
+
+  it("paste() pipes UTF-8 CJK text to simctl pbcopy and sends POST /key { key: 'paste' }", async () => {
+    const harness = createMockSimHarness();
+    const provider = new IosSimulatorProvider(harness.deps);
+    const { connection } = await provider.prepare();
+
+    const cjk = "中文输入测试 🚀";
+    const res = await provider.paste(connection, cjk);
+    expect(res).toContain("pasted");
+
+    const pbCall = harness.execCalls.find((c) => c.args[1] === "pbcopy");
+    expect(pbCall?.args).toEqual(["simctl", "pbcopy", "SIM-UDID-1"]);
+    expect(pbCall?.input).toBe(cjk);
+
+    const keyCall = harness.fetchCalls.find((f) => f.url.endsWith("/key"));
+    expect(keyCall?.method).toBe("POST");
+    expect(keyCall?.headers["X-Tea-Token"]).toBe(connection.token);
+    expect(keyCall?.body).toEqual({ key: "paste" });
+  });
+
+  it("pressKey() forwards home/enter/backspace and rejects back/recents/notifications with unsupported_key", async () => {
+    const harness = createMockSimHarness();
+    const provider = new IosSimulatorProvider(harness.deps);
+    const { connection } = await provider.prepare();
+
+    await provider.pressKey(connection, "home");
+    await provider.pressKey(connection, "enter", 2);
+    await provider.pressKey(connection, "backspace", 5);
+    const keyBodies = harness.fetchCalls
+      .filter((f) => f.url.endsWith("/key"))
+      .map((f) => f.body);
+    expect(keyBodies).toEqual([
+      { key: "home", count: 1 },
+      { key: "enter", count: 2 },
+      { key: "backspace", count: 5 },
+    ]);
+
+    for (const unsupported of ["back", "recents", "notifications"] as const) {
+      await expect(provider.pressKey(connection, unsupported)).rejects.toMatchObject({
+        code: "unsupported_key",
+      });
+    }
+  });
+
+  it("perform('swipe') forwards raw coordinates unmodified to Swift Helper and surfaces helper warning verbatim", async () => {
+    // Without helper warning -> raw coordinates sent, no warning synthesized on host
+    const harness = createMockSimHarness();
+    const provider = new IosSimulatorProvider(harness.deps);
+    const { connection } = await provider.prepare();
+
+    const inBounds = JSON.parse(
+      await provider.perform(connection, "swipe", { x1: 500, y1: 2000, x2: 500, y2: 800, duration: 400 }),
+    ) as Record<string, unknown>;
+    expect(inBounds.warning).toBeUndefined();
+    expect(harness.fetchCalls.filter((f) => f.url.endsWith("/swipe")).at(-1)?.body).toEqual({
+      x1: 500,
+      y1: 2000,
+      x2: 500,
+      y2: 800,
+      duration: 400,
+    });
+
+    // Edge coordinates are forwarded raw without host-side clamping
+    const edgeRes = JSON.parse(
+      await provider.perform(connection, "swipe", { x1: 500, y1: 10, x2: 500, y2: 2520, duration: 400 }),
+    ) as Record<string, unknown>;
+    expect(harness.fetchCalls.filter((f) => f.url.endsWith("/swipe")).at(-1)?.body).toEqual({
+      x1: 500,
+      y1: 10,
+      x2: 500,
+      y2: 2520,
+      duration: 400,
+    });
+    expect(edgeRes.warning).toBeUndefined();
+
+    // Helper-generated safe-area clamp warning is returned verbatim without duplication or mutation
+    const helperWarning =
+      "Swipe coordinates clamped to safe area: requested (500,10)->(500,2520), executed (500,177)->(500,2454).";
+    const warnHarness = createMockSimHarness({
+      helperSwipeWarning: helperWarning,
+    });
+    const warnProvider = new IosSimulatorProvider(warnHarness.deps);
+    const { connection: warnConn } = await warnProvider.prepare();
+    const warnRes = JSON.parse(
+      await warnProvider.perform(warnConn, "swipe", { x1: 500, y1: 10, x2: 500, y2: 2520, duration: 400 }),
+    ) as Record<string, unknown>;
+    expect(warnHarness.fetchCalls.filter((f) => f.url.endsWith("/swipe")).at(-1)?.body).toEqual({
+      x1: 500,
+      y1: 10,
+      x2: 500,
+      y2: 2520,
+      duration: 400,
+    });
+    expect(warnRes.warning).toBe(helperWarning);
+  });
+
+  it("parseIpsDiagnosticReport, pollCrashes, and pollSystemEvents separate normal crashes from 0x8badf00d watchdogs without double-reporting", async () => {
+    const crashTs = "2026-12-06 10:00:00.250 +0000";
+    const wdTs = "2026-12-06 10:01:00.500 +0000";
+    const oldTs = "2026-12-06 09:50:00.000 +0000";
+    const crashEpoch = Date.parse("2026-12-06T10:00:00.250Z");
+    const wdEpoch = Date.parse("2026-12-06T10:01:00.500Z");
+
+    const crashIps = makeIpsCrashFixture({
+      bundleId: "com.example.Demo",
+      pid: 701,
+      captureTime: crashTs,
+      udid: "SIM-UDID-1",
+      watchdog: false,
+    });
+    const wdIpsNumeric = makeIpsCrashFixture({
+      bundleId: "com.example.Demo",
+      pid: 702,
+      captureTime: wdTs,
+      udid: "SIM-UDID-1",
+      watchdog: true,
+      numericWatchdogCode: true,
+    });
+    const otherSimIps = makeIpsCrashFixture({
+      bundleId: "com.example.Demo",
+      pid: 703,
+      captureTime: wdTs,
+      udid: "OTHER-UDID-999",
+      watchdog: false,
+    });
+    const macHostIps = makeIpsCrashFixture({
+      bundleId: "com.apple.Finder",
+      pid: 704,
+      captureTime: wdTs,
+      platform: 1,
+      osVersion: "macOS 15.2",
+      watchdog: false,
+    });
+    const untrackedWdIps = makeIpsCrashFixture({
+      bundleId: "com.other.Unrelated",
+      pid: 705,
+      captureTime: wdTs,
+      udid: "SIM-UDID-1",
+      watchdog: true,
+    });
+    const staleCrashIps = makeIpsCrashFixture({
+      bundleId: "com.example.Demo",
+      pid: 700,
+      captureTime: oldTs,
+      udid: "SIM-UDID-1",
+      watchdog: false,
+    });
+
+    const parsedCrash = parseIpsDiagnosticReport(crashIps);
+    expect(parsedCrash?.kind).toBe("crash");
+    if (parsedCrash?.kind === "crash") {
+      expect(parsedCrash.report.app).toBe("com.example.Demo");
+      expect(parsedCrash.report.pid).toBe(701);
+      expect(parsedCrash.report.timestampMs).toBe(crashEpoch);
+      expect(parsedCrash.report.summary).toContain("EXC_CRASH");
+      expect(parsedCrash.report.summary).toContain("SIGABRT");
+      expect(parsedCrash.report.stack.length).toBeGreaterThan(0);
+    }
+
+    const parsedWd = parseIpsDiagnosticReport(wdIpsNumeric);
+    expect(parsedWd?.kind).toBe("watchdog");
+    if (parsedWd?.kind === "watchdog") {
+      expect(parsedWd.report.terminationCode).toBe("0x8badf00d");
+      expect(parsedWd.report.app).toBe("com.example.Demo");
+      expect(parsedWd.report.pid).toBe(702);
+      expect(parsedWd.report.timestampMs).toBe(wdEpoch);
+      expect(parsedWd.report.reason).toContain("scene-update");
+    }
+
+    const watermark = Date.parse("2026-12-06T09:59:00.000Z");
+    const harness = createMockSimHarness({
+      ipsFiles: {
+        "DemoApp-stale.ips": { content: staleCrashIps, mtimeMs: watermark - 1000 },
+        "DemoApp-crash.ips": { content: crashIps, mtimeMs: crashEpoch },
+        "DemoApp-watchdog.ips": { content: wdIpsNumeric, mtimeMs: wdEpoch },
+        "DemoApp-other-sim.ips": { content: otherSimIps, mtimeMs: wdEpoch },
+        "Finder-mac.ips": { content: macHostIps, mtimeMs: wdEpoch },
+        "Unrelated-wd.ips": { content: untrackedWdIps, mtimeMs: wdEpoch },
+      },
+    });
+    const provider = new IosSimulatorProvider(harness.deps);
+    const { connection } = await provider.prepare();
+
+    const crashes = await provider.pollCrashes(connection, watermark);
+    expect(crashes.reports).toHaveLength(1);
+    expect(crashes.reports[0]!.pid).toBe(701);
+    expect(crashes.maxEpochMs).toBe(crashEpoch);
+
+    const sysBatch = await provider.pollSystemEvents(
+      connection,
+      watermark,
+      new Set(["com.example.Demo"]),
+      "com.example.Demo",
+      emptyEnvBaseline(),
+    );
+    expect(sysBatch.watchdogs).toHaveLength(1);
+    expect(sysBatch.watchdogs![0]!.pid).toBe(702);
+    expect(sysBatch.watchdogs![0]!.terminationCode).toBe("0x8badf00d");
+    expect(sysBatch.maxEpochMs).toBe(wdEpoch);
+
+    // Subsequent poll at updated watermarks reports nothing
+    expect(await provider.pollCrashes(connection, crashEpoch)).toEqual({
+      reports: [],
+      maxEpochMs: null,
+    });
+    const nextSys = await provider.pollSystemEvents(
+      connection,
+      wdEpoch,
+      new Set(["com.example.Demo"]),
+      "com.example.Demo",
+      emptyEnvBaseline(),
+    );
+    expect(nextSys.watchdogs).toEqual([]);
+  });
+
+  it("capabilities, uiSignals, page, tree, 401 auth error, and early runner exit behave cleanly", async () => {
+    const harness = createMockSimHarness();
+    const provider = new IosSimulatorProvider(harness.deps);
+    expect(provider.capabilities()).toEqual({
+      platform: "ios",
+      supportedKeys: ["home", "enter", "backspace"],
+      supportsAppEntry: false,
+      supportsInputAppend: false,
+    });
+
+    const { connection } = await provider.prepare();
+    expect(await provider.page(connection)).toBe("com.example.Demo");
+
+    await provider.tree(connection, false);
+    await provider.tree(connection, true);
+    expect(harness.fetchCalls.some((f) => new URL(f.url).pathname + new URL(f.url).search === "/tree")).toBe(true);
+    expect(harness.fetchCalls.some((f) => new URL(f.url).pathname + new URL(f.url).search === "/tree?system=1")).toBe(true);
+
+    harness.statePayload.keyboard_visible = true;
+    harness.statePayload.events = [
+      { kind: "notification", epoch_ms: 1000, pkg: null, text: "Alert banner" },
+      { kind: "keyboard_shown", epoch_ms: 1010, pkg: "com.example.Demo", text: "" },
+      { kind: "keyboard_hidden", epoch_ms: 1020, pkg: "com.example.Demo", text: "" },
+      { kind: "window_changed", epoch_ms: 1030, pkg: "com.apple.springboard", text: "System Alert" },
+      { kind: "page_changed", epoch_ms: 1040, pkg: "com.example.Demo", text: "com.example.Demo" },
+    ];
+    const signals = await provider.uiSignals(connection);
+    expect(signals.keyboardVisible).toBe(true);
+    expect(signals.nowEpochMs).toBe(1_765_000_000_000);
+    expect(signals.events.map((e) => e.kind)).toEqual([
+      "notification",
+      "keyboard_shown",
+      "keyboard_hidden",
+      "window_changed",
+      "page_changed",
+    ]);
+
+    // 401 maps to authentication error without retry; uiSignals degrades gracefully on failure
+    const failingDeps: IosSimDeps = {
+      ...harness.deps,
+      fetch: async () =>
+        new Response(
+          JSON.stringify({ ok: false, error: { code: "unauthorized", message: "token mismatch" } }),
+          { status: 401 },
+        ),
+    };
+    const authProvider = new IosSimulatorProvider(failingDeps);
+    await expect(authProvider.perform(connection, "click_screen", { x: 10, y: 10, description: "tap" })).rejects.toMatchObject({
+      kind: "authentication",
+      code: "authentication_failed",
+    });
+    expect(await authProvider.uiSignals(connection)).toEqual({
+      nowEpochMs: null,
+      keyboardVisible: null,
+      events: [],
+    });
+
+    // Early runner exit during /ping stops polling promptly without spinning 60 attempts
+    const earlyExitHarness = createMockSimHarness({
+      pingSequence: [new Error("ECONNREFUSED")],
+    });
+    const earlyDeps: IosSimDeps = {
+      ...earlyExitHarness.deps,
+      spawn: (...args) => {
+        const proc = earlyExitHarness.deps.spawn(...args);
+        queueMicrotask(() => earlyExitHarness.runnerProcess.emitExit(65));
+        return proc;
+      },
+    };
+    const earlyProvider = new IosSimulatorProvider(earlyDeps);
+    await expect(earlyProvider.prepare()).rejects.toMatchObject({
+      kind: "unreachable",
+    });
+    expect(earlyExitHarness.fetchCalls.filter((f) => f.url.endsWith("/ping")).length).toBeLessThanOrEqual(2);
+
+    // Timeout when runner never becomes ready terminates the still-running runner process with SIGTERM
+    const hangHarness = createMockSimHarness({
+      pingSequence: [new Error("ECONNREFUSED")],
+    });
+    const hangProvider = new IosSimulatorProvider(hangHarness.deps);
+    await expect(hangProvider.prepare()).rejects.toMatchObject({
+      kind: "unreachable",
+    });
+    expect(hangHarness.runnerProcess.killSignals).toContain("SIGTERM");
+  });
+
+  it("page() buffers drained /state events so subsequent uiSignals() preserves them without loss or duplication", async () => {
+    const harness = createMockSimHarness();
+    // Simulate destructive XCTestDriver GET /state drain semantics: each GET /state drains and clears helper events.
+    let helperEvents: Array<Record<string, unknown>> = [
+      { kind: "keyboard_shown", epoch_ms: 1_765_000_000_100, pkg: "com.example.Demo", text: "" },
+      { kind: "notification", epoch_ms: 1_765_000_000_200, pkg: null, text: "Saved draft" },
+    ];
+    let failState = false;
+    const drainingDeps: IosSimDeps = {
+      ...harness.deps,
+      fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        if (new URL(url).pathname === "/state") {
+          if (failState) {
+            throw new Error("transient /state failure");
+          }
+          const drained = helperEvents;
+          helperEvents = [];
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              now_epoch_ms: 1_765_000_000_500,
+              keyboard_visible: true,
+              active_app: "com.example.Demo",
+              events: drained,
+            }),
+            { status: 200 },
+          );
+        }
+        return harness.deps.fetch(input, init);
+      }) as typeof globalThis.fetch,
+    };
+
+    const provider = new IosSimulatorProvider(drainingDeps);
+    const { connection } = await provider.prepare();
+
+    // page() drains helper /state (getting keyboard_shown + notification)
+    expect(await provider.page(connection)).toBe("com.example.Demo");
+    expect(helperEvents).toEqual([]);
+
+    // New event arrives before finalizeRun() calls uiSignals()
+    helperEvents.push({
+      kind: "keyboard_hidden",
+      epoch_ms: 1_765_000_000_300,
+      pkg: "com.example.Demo",
+      text: "",
+    });
+
+    const firstSignals = await provider.uiSignals(connection);
+    expect(firstSignals.keyboardVisible).toBe(true);
+    expect(firstSignals.nowEpochMs).toBe(1_765_000_000_500);
+    expect(firstSignals.events.map((e) => e.kind)).toEqual([
+      "keyboard_shown",
+      "notification",
+      "keyboard_hidden",
+    ]);
+
+    // Second uiSignals() must NOT duplicate already-drained buffered events
+    const secondSignals = await provider.uiSignals(connection);
+    expect(secondSignals.events).toEqual([]);
+
+    // Even if /state fails inside uiSignals(), events captured during a prior page() call are preserved once
+    helperEvents.push({
+      kind: "notification",
+      epoch_ms: 1_765_000_000_600,
+      pkg: null,
+      text: "Preserved on /state error",
+    });
+    expect(await provider.page(connection)).toBe("com.example.Demo");
+    failState = true;
+    const fallbackSignals = await provider.uiSignals(connection);
+    expect(fallbackSignals.events).toHaveLength(1);
+    expect(fallbackSignals.events[0]!.detail).toContain("Preserved on /state error");
+    expect((await provider.uiSignals(connection)).events).toEqual([]);
+  });
+
+  it("perform('swipe') forwards raw coordinates after rotation without redundant /ping refreshes and preserves helper warning", async () => {
+    const landscapeWarning =
+      "Swipe coordinates clamped to safe area: requested (50,600)->(2500,600), executed (141,600)->(2415,600).";
+    const portraitWarning =
+      "Swipe coordinates clamped to safe area: requested (500,10)->(500,2520), executed (500,177)->(500,2454).";
+    const harness = createMockSimHarness();
+
+    let currentTree = "[1179x2556 rotation=0]\n- Button label=\"Go\" hittable [0,0][100,100]";
+    let currentJpeg = buildJpegWithMarkers({ width: 1179, height: 2556, includeApp0: true });
+    let nextSwipeWarning = landscapeWarning;
+
+    const rotatingDeps: IosSimDeps = {
+      ...harness.deps,
+      execFile: async (file, args, opts) => {
+        if (file === "xcrun" && args[0] === "simctl" && args[1] === "io" && args[3] === "screenshot") {
+          return { success: true, stdout: currentJpeg, stderr: "" };
+        }
+        return harness.deps.execFile(file, args, opts);
+      },
+      fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const pathname = new URL(url).pathname;
+        if (pathname === "/tree") {
+          harness.fetchCalls.push({
+            url,
+            method: init?.method ?? "GET",
+            headers: (init?.headers ?? {}) as Record<string, string>,
+          });
+          return new Response(currentTree, { status: 200 });
+        }
+        if (pathname === "/swipe") {
+          const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+          harness.fetchCalls.push({
+            url,
+            method: init?.method ?? "POST",
+            headers: (init?.headers ?? {}) as Record<string, string>,
+            body,
+          });
+          return new Response(
+            JSON.stringify({ ok: true, detail: "swiped", warning: nextSwipeWarning }),
+            { status: 200 },
+          );
+        }
+        return harness.deps.fetch(input, init);
+      }) as typeof globalThis.fetch,
+    };
+
+    const provider = new IosSimulatorProvider(rotatingDeps);
+    const { connection } = await provider.prepare();
+    expect(connection.widthPx).toBe(1179);
+    expect(connection.heightPx).toBe(2556);
+    const pingCountAfterPrepare = harness.fetchCalls.filter((f) => f.url.endsWith("/ping")).length;
+
+    // 1. Rotate to landscape observed via shot() -> swipe forwards raw coordinates with zero extra /ping calls
+    currentJpeg = buildJpegWithMarkers({ width: 2556, height: 1179, includeApp0: true });
+    const frame = await provider.shot(connection);
+    expect(frame.meta).toEqual({ width: 2556, height: 1179, format: "jpeg" });
+
+    const landscapeSwipe = JSON.parse(
+      await provider.perform(connection, "swipe", {
+        x1: 50,
+        y1: 600,
+        x2: 2500,
+        y2: 600,
+        duration: 400,
+      }),
+    ) as Record<string, unknown>;
+    expect(harness.fetchCalls.filter((f) => f.url.endsWith("/ping")).length).toBe(
+      pingCountAfterPrepare,
+    );
+    expect(harness.fetchCalls.filter((f) => f.url.endsWith("/swipe")).at(-1)?.body).toEqual({
+      x1: 50,
+      y1: 600,
+      x2: 2500,
+      y2: 600,
+      duration: 400,
+    });
+    expect(landscapeSwipe.warning).toBe(landscapeWarning);
+
+    // 2. Rotate back to portrait observed via tree() -> swipe still forwards raw coordinates directly
+    currentTree = "[1179x2556 rotation=0]\n- Button label=\"Go\" hittable [0,0][100,100]";
+    nextSwipeWarning = portraitWarning;
+    await provider.tree(connection);
+
+    const portraitSwipe = JSON.parse(
+      await provider.perform(connection, "swipe", {
+        x1: 500,
+        y1: 10,
+        x2: 500,
+        y2: 2520,
+        duration: 400,
+      }),
+    ) as Record<string, unknown>;
+    expect(harness.fetchCalls.filter((f) => f.url.endsWith("/ping")).length).toBe(
+      pingCountAfterPrepare,
+    );
+    expect(harness.fetchCalls.filter((f) => f.url.endsWith("/swipe")).at(-1)?.body).toEqual({
+      x1: 500,
+      y1: 10,
+      x2: 500,
+      y2: 2520,
+      duration: 400,
+    });
+    expect(portraitSwipe.warning).toBe(portraitWarning);
+  });
+
+  it("integrates end-to-end through SessionManager, TeaKernel, ReplManager, and tools.ts for iOS", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-ios-e2e-"));
+    const harness = createMockSimHarness({
+      helperSwipeWarning:
+        "Swipe coordinates clamped to safe area: requested (300,10)->(300,2500), executed (300,177)->(300,2454).",
+    });
+    const server = new TeaServer({
+      sessions: new SessionManager(() => new IosSimulatorProvider(harness.deps)),
+    });
+    const tools = createDirectToolHandlers(server);
+    const textOf = (res: { content: Array<{ type: string; text?: string }> }) =>
+      res.content
+        .filter((b) => b.type === "text")
+        .map((b) => b.text ?? "")
+        .join("\n");
+
+    try {
+      await server.sessions.start({
+        platform: "ios",
+        goal: "Verify full iOS Simulator kernel & tool integration",
+        workspace_root: tmp,
+      });
+
+      // tea_get_api_reference({ platform: "android" }) during active iOS session returns iOS docs + mismatch notice
+      const refRes = await tools.get("tea_get_api_reference")!({ platform: "android" });
+      expect(refRes.isError).not.toBe(true);
+      const refText = textOf(refRes);
+      expect(refText).toContain("Platform Mismatch Notice");
+      expect(refText).toContain("iOS bundle ID");
+      expect(refText).not.toContain("ACTION_SET_TEXT");
+
+      // Capabilities, parseTree extra fields, inputText append rejection, pressKey rejection, openApp entry rejection, swipe warning, paste, waitTransient
+      const run1 = await tools.get("tea_run_code")!({
+        description: "Verify iOS capabilities, rejections, parseTree fields, paste, swipe warning, and waitTransient",
+        code: `
+          const caps = await tea.getCapabilities();
+          const snap = await tea.uiTree();
+          const parsed = parseTree(snap);
+          const btn = parsed.find((n) => n.label === "Continue");
+          const sw = parsed.find((n) => n.id === "opt_in");
+
+          let appendErr = "";
+          try {
+            await tea.inputText({ value: "hi", append: true });
+          } catch (e) {
+            appendErr = String(e);
+          }
+
+          let backErr = "";
+          try {
+            await tea.pressKey("back");
+          } catch (e) {
+            backErr = String(e);
+          }
+
+          let entryErr = "";
+          try {
+            await tea.openApp("com.example.Demo", { entry: ".Main" });
+          } catch (e) {
+            entryErr = String(e);
+          }
+
+          await tea.openApp("com.example.Demo");
+          const pasteRes = await tea.paste("中文测试");
+          const swipeRes = await tea.swipe({ from: [300, 10], to: [300, 2500] });
+          const notif = await tea.waitTransient({ matchText: "Hello" });
+
+          inspect({
+            platform: caps.platform,
+            supportedKeys: caps.supportedKeys,
+            supportsAppEntry: caps.supportsAppEntry,
+            supportsInputAppend: caps.supportsInputAppend,
+            btnHittable: btn?.hittable,
+            swValue: sw?.value,
+            appendErr,
+            backErr,
+            entryErr,
+            pasteRes,
+            swipeRes,
+            notif,
+          });
+        `,
+      });
+      expect(run1.isError, textOf(run1)).toBe(false);
+      const out1 = textOf(run1);
+      expect(out1).toContain("platform: 'ios'");
+      expect(out1).toContain("supportsAppEntry: false");
+      expect(out1).toContain("supportsInputAppend: false");
+      expect(out1).toContain("btnHittable: true");
+      expect(out1).toContain("swValue: '1'");
+      expect(out1).toContain("[invalid_argument]");
+      expect(out1).toContain("[unsupported_key]");
+      expect(out1).toContain("warning: 'Swipe coordinates clamped to safe area: requested (300,10)->(300,2500), executed (300,177)->(300,2454).'");
+      expect(out1).toContain("[warning: Swipe coordinates clamped to safe area: requested (300,10)->(300,2500), executed (300,177)->(300,2454).]");
+      expect(out1).toContain("kind: 'notification'");
+      const e2eSwipeCall = harness.fetchCalls.find((f) => f.url.endsWith("/swipe"));
+      expect(e2eSwipeCall?.body).toMatchObject({ x1: 300, y1: 10, x2: 300, y2: 2500 });
+
+      // Watchdog .ips generated during the session -> surfaces watchdog log, timeline row, and <system-reminder>
+      const wdFutureMs = Date.now() + 5000;
+      const wdDate = new Date(wdFutureMs).toISOString().replace("T", " ").replace("Z", " +0000");
+      harness.ipsFiles["DemoApp-wd-live.ips"] = {
+        content: makeIpsCrashFixture({
+          bundleId: "com.example.Demo",
+          pid: 901,
+          captureTime: wdDate,
+          udid: "SIM-UDID-1",
+          watchdog: true,
+        }),
+        mtimeMs: wdFutureMs,
+      };
+      const run2 = await tools.get("tea_run_code")!({
+        description: "Trigger iOS watchdog diagnostic detection",
+        code: `await tea.screenshot();`,
+      });
+      expect(run2.isError, textOf(run2)).toBe(false);
+      const out2 = textOf(run2);
+      expect(out2).toContain("watchdog              ");
+      expect(out2).toContain("0x8badf00d");
+      expect(out2).toContain("watchdog-0001.log");
+      expect(out2).toContain("<system-reminder>");
+      expect(out2).toContain("Watchdog termination detected during run:");
+
+      const landRes = await tools.get("landing")!({
+        reason: "completed",
+        note: "iOS E2E verified",
+      });
+      expect(landRes.isError).not.toBe(true);
+      expect(harness.runnerProcess.killSignals).toContain("SIGTERM");
+    } finally {
+      await server.dispose();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it("parseIpsDiagnosticReport preserves usedImages indices when null or invalid entries precede real binaries", () => {
+    const header = {
+      app_name: "DemoApp",
+      timestamp: "2026-12-06 10:02:00.000 +0000",
+      platform: 7,
+      bundleID: "com.example.Demo",
+      bug_type: "309",
+      os_version: "iPhone OS 18.2 (22C150)",
+    };
+    const payload = {
+      version: 2,
+      pid: 808,
+      procName: "DemoApp",
+      procPath:
+        "/Users/dev/Library/Developer/CoreSimulator/Devices/SIM-UDID-1/data/Containers/Bundle/Application/APP/DemoApp.app/DemoApp",
+      bundleInfo: { CFBundleIdentifier: "com.example.Demo" },
+      captureTime: "2026-12-06 10:02:00.000 +0000",
+      bug_type: "309",
+      faultingThread: 0,
+      exception: { type: "EXC_CRASH", signal: "SIGABRT" },
+      usedImages: [
+        null,
+        { name: "DemoApp", base: 4301000000 },
+        "corrupt-entry",
+        { path: "/usr/lib/system/libsystem_c.dylib", base: 4302000000 },
+      ],
+      threads: [
+        {
+          triggered: true,
+          frames: [
+            { imageIndex: 0, symbol: "unknown_null_slot", symbolLocation: 4 },
+            { imageIndex: 1, symbol: "-[AppDelegate triggerFault]", symbolLocation: 44 },
+            { imageIndex: 3, symbol: "abort", symbolLocation: 12 },
+          ],
+        },
+      ],
+    };
+    const raw = `${JSON.stringify(header)}\n${JSON.stringify(payload)}\n`;
+    const parsed = parseIpsDiagnosticReport(raw);
+    expect(parsed?.kind).toBe("crash");
+    if (parsed?.kind === "crash") {
+      expect(parsed.report.stack).toContain("0 image#0 unknown_null_slot + 4");
+      expect(parsed.report.stack).toContain("1 DemoApp -[AppDelegate triggerFault] + 44");
+      expect(parsed.report.stack).toContain("2 libsystem_c.dylib abort + 12");
+    }
+  });
+
+  it("dispose() skips redundant /landing and sends SIGTERM immediately after perform('landing'), and still terminates on failed /landing", async () => {
+    // 1. After successful perform(conn, "landing"), dispose(conn) skips /landing and terminates synchronously
+    const landedHarness = createMockSimHarness();
+    const landedProvider = new IosSimulatorProvider(landedHarness.deps);
+    const { connection: landedConn } = await landedProvider.prepare();
+
+    await landedProvider.perform(landedConn, "landing", { reason: "completed", note: "done" });
+    const landingCountAfterPerform = landedHarness.fetchCalls.filter((f) =>
+      f.url.endsWith("/landing"),
+    ).length;
+    expect(landingCountAfterPerform).toBe(1);
+    expect(landedHarness.runnerProcess.killSignals).toEqual([]);
+
+    const disposePromise = landedProvider.dispose(landedConn);
+    // SIGTERM must be dispatched synchronously before awaiting dispose()
+    expect(landedHarness.runnerProcess.killSignals).toEqual(["SIGTERM"]);
+    await disposePromise;
+    expect(landedHarness.fetchCalls.filter((f) => f.url.endsWith("/landing"))).toHaveLength(1);
+
+    // 2. Without prior landing, dispose(conn) attempts /landing once and still sends SIGTERM in finally when /landing rejects
+    const failHarness = createMockSimHarness();
+    let landingAttempts = 0;
+    const failingLandingDeps: IosSimDeps = {
+      ...failHarness.deps,
+      fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        if (new URL(url).pathname === "/landing") {
+          landingAttempts += 1;
+          throw new Error("ECONNREFUSED /landing");
+        }
+        return failHarness.deps.fetch(input, init);
+      }) as typeof globalThis.fetch,
+    };
+    const failProvider = new IosSimulatorProvider(failingLandingDeps);
+    const { connection: failConn } = await failProvider.prepare();
+
+    await expect(failProvider.dispose(failConn)).resolves.toBeUndefined();
+    expect(landingAttempts).toBe(1);
+    expect(failHarness.runnerProcess.killSignals).toEqual(["SIGTERM"]);
+
+    // Repeated dispose() does not retry /landing
+    await expect(failProvider.dispose(failConn)).resolves.toBeUndefined();
+    expect(landingAttempts).toBe(1);
+  });
+
+  it("prepare() resumes stdout/stderr pipes and keeps a fallback error listener after returning", async () => {
+    const makeStreamSpy = () => {
+      const dataListeners: Array<(...args: unknown[]) => void> = [];
+      const stream = {
+        on: vi.fn((event: string, fn: (...args: unknown[]) => void) => {
+          if (event === "data") dataListeners.push(fn);
+          return stream;
+        }),
+        removeListener: vi.fn((event: string, fn: (...args: unknown[]) => void) => {
+          if (event === "data") {
+            const idx = dataListeners.indexOf(fn);
+            if (idx >= 0) dataListeners.splice(idx, 1);
+          }
+          return stream;
+        }),
+        resume: vi.fn(() => stream),
+        destroy: vi.fn(() => stream),
+        get listenerCount() {
+          return dataListeners.length;
+        },
+      };
+      return stream;
+    };
+
+    const stdoutSpy = makeStreamSpy();
+    const stderrSpy = makeStreamSpy();
+    const eventMap = new Map<string, Array<(...args: unknown[]) => void>>();
+    const proc: IosSpawnedProcess & { emit: (event: string, ...args: unknown[]) => void } = {
+      pid: 7777,
+      killed: false,
+      exitCode: null,
+      stdout: stdoutSpy as unknown as NodeJS.ReadableStream,
+      stderr: stderrSpy as unknown as NodeJS.ReadableStream,
+      kill() {
+        this.killed = true;
+        this.exitCode = 0;
+        return true;
+      },
+      on(event, listener) {
+        const list = eventMap.get(event) ?? [];
+        list.push(listener);
+        eventMap.set(event, list);
+        return this;
+      },
+      once(event, listener) {
+        return this.on!(event, listener);
+      },
+      removeListener(event, listener) {
+        const list = eventMap.get(event) ?? [];
+        eventMap.set(
+          event,
+          list.filter((fn) => fn !== listener),
+        );
+        return this;
+      },
+      emit(event, ...args) {
+        const list = eventMap.get(event) ?? [];
+        if (event === "error" && list.length === 0) {
+          throw args[0] instanceof Error ? args[0] : new Error(String(args[0]));
+        }
+        for (const fn of [...list]) {
+          fn(...args);
+        }
+      },
+    };
+
+    const harness = createMockSimHarness();
+    const provider = new IosSimulatorProvider({
+      ...harness.deps,
+      spawn: () => proc,
+    });
+    const { connection } = await provider.prepare();
+    expect(connection.serial).toBe("SIM-UDID-1");
+
+    // Pipes were unsubscribed from appendTail and switched to flowing discard mode via .resume() (never .destroy())
+    expect(stdoutSpy.removeListener).toHaveBeenCalledTimes(1);
+    expect(stderrSpy.removeListener).toHaveBeenCalledTimes(1);
+    expect(stdoutSpy.listenerCount).toBe(0);
+    expect(stderrSpy.listenerCount).toBe(0);
+    expect(stdoutSpy.resume).toHaveBeenCalledTimes(1);
+    expect(stderrSpy.resume).toHaveBeenCalledTimes(1);
+    expect(stdoutSpy.destroy).not.toHaveBeenCalled();
+    expect(stderrSpy.destroy).not.toHaveBeenCalled();
+
+    // Post-prepare error event must be safely absorbed by the fallback error listener
+    expect(() => proc.emit("error", new Error("late EPIPE"))).not.toThrow();
+  });
+
+  it("pollCrashes & pollSystemEvents exclude physical iOS platform=2 .ips files while retaining simulator platform=7", async () => {
+    const ts = "2026-12-06 10:05:00.000 +0000";
+    const epoch = Date.parse("2026-12-06T10:05:00.000Z");
+    const watermark = epoch - 10_000;
+
+    const physicalIphoneCrash = makeIpsCrashFixture({
+      bundleId: "com.example.Demo",
+      pid: 601,
+      captureTime: ts,
+      platform: 2,
+      osVersion: "iPhone OS 18.2 (22C150)",
+      watchdog: false,
+    });
+    const physicalIphoneWatchdog = makeIpsCrashFixture({
+      bundleId: "com.example.Demo",
+      pid: 602,
+      captureTime: ts,
+      platform: 2,
+      osVersion: "iPhone OS 18.2 (22C150)",
+      watchdog: true,
+    });
+    const simCrashNoUdidPath = makeIpsCrashFixture({
+      bundleId: "com.example.Demo",
+      pid: 603,
+      captureTime: ts,
+      platform: 7,
+      osVersion: "iPhone OS 18.2 (22C150)",
+      watchdog: false,
+    });
+    const simWatchdogNoUdidPath = makeIpsCrashFixture({
+      bundleId: "com.example.Demo",
+      pid: 604,
+      captureTime: ts,
+      platform: 7,
+      osVersion: "iPhone OS 18.2 (22C150)",
+      watchdog: true,
+    });
+
+    const harness = createMockSimHarness({
+      ipsFiles: {
+        "iphone-crash.ips": { content: physicalIphoneCrash, mtimeMs: epoch },
+        "iphone-wd.ips": { content: physicalIphoneWatchdog, mtimeMs: epoch + 1 },
+        "sim-crash.ips": { content: simCrashNoUdidPath, mtimeMs: epoch + 2 },
+        "sim-wd.ips": { content: simWatchdogNoUdidPath, mtimeMs: epoch + 3 },
+      },
+    });
+    const provider = new IosSimulatorProvider(harness.deps);
+    const { connection } = await provider.prepare();
+
+    const crashes = await provider.pollCrashes(connection, watermark);
+    expect(crashes.reports.map((r) => r.pid)).toEqual([603]);
+
+    const sys = await provider.pollSystemEvents(
+      connection,
+      watermark,
+      new Set(["com.example.Demo"]),
+      "com.example.Demo",
+      emptyEnvBaseline(),
+    );
+    expect(sys.watchdogs?.map((w) => w.pid)).toEqual([604]);
+  });
+
+  it("coalesces concurrent pollCrashes + pollSystemEvents into 1 readDir scan and caches parsed entries by (fullPath, mtimeMs)", async () => {
+    const t1 = "2026-12-06 10:10:00.000 +0000";
+    const t2 = "2026-12-06 10:11:00.000 +0000";
+    const t3 = "2026-12-06 10:12:00.000 +0000";
+    const e1 = Date.parse("2026-12-06T10:10:00.000Z");
+    const e2 = Date.parse("2026-12-06T10:11:00.000Z");
+    const e3 = Date.parse("2026-12-06T10:12:00.000Z");
+
+    const crash1 = makeIpsCrashFixture({
+      bundleId: "com.example.Demo",
+      pid: 811,
+      captureTime: t1,
+      udid: "SIM-UDID-1",
+      watchdog: false,
+    });
+    const wd2 = makeIpsCrashFixture({
+      bundleId: "com.example.Demo",
+      pid: 812,
+      captureTime: t2,
+      udid: "SIM-UDID-1",
+      watchdog: true,
+    });
+
+    const harness = createMockSimHarness({
+      ipsFiles: {
+        "c1.ips": { content: crash1, mtimeMs: e1 },
+        "w2.ips": { content: wd2, mtimeMs: e2 },
+      },
+    });
+
+    let diagReadDirCount = 0;
+    let diagReadFileCount = 0;
+    const provider = new IosSimulatorProvider({
+      ...harness.deps,
+      readDir: async (dirPath) => {
+        if (dirPath.endsWith("DiagnosticReports")) {
+          diagReadDirCount += 1;
+          // Yield a microtask so concurrent callers observe the in-flight scan
+          await Promise.resolve();
+        }
+        return harness.deps.readDir(dirPath);
+      },
+      readFile: async (filePath, enc) => {
+        if (filePath.includes("DiagnosticReports")) {
+          diagReadFileCount += 1;
+        }
+        return harness.deps.readFile(filePath, enc);
+      },
+    });
+    const { connection } = await provider.prepare();
+
+    // Concurrent pollCrashes + pollSystemEvents with distinct watermarks share ONE readDir scan
+    const [crashes, sys] = await Promise.all([
+      provider.pollCrashes(connection, e1 - 1000),
+      provider.pollSystemEvents(
+        connection,
+        e1,
+        new Set(["com.example.Demo"]),
+        "com.example.Demo",
+        emptyEnvBaseline(),
+      ),
+    ]);
+    expect(diagReadDirCount).toBe(1);
+    expect(diagReadFileCount).toBe(2);
+    expect(crashes.reports.map((r) => r.pid)).toEqual([811]);
+    expect(sys.watchdogs?.map((w) => w.pid)).toEqual([812]);
+
+    // Subsequent sequential poll calls readDir again (no TTL), but skips readFile for unchanged mtimeMs
+    await provider.pollCrashes(connection, e1 - 1000);
+    expect(diagReadDirCount).toBe(2);
+    expect(diagReadFileCount).toBe(2);
+
+    // Adding a new .ips file is discovered immediately on next poll and only the new file is read
+    harness.ipsFiles["c3.ips"] = {
+      content: makeIpsCrashFixture({
+        bundleId: "com.example.Demo",
+        pid: 813,
+        captureTime: t3,
+        udid: "SIM-UDID-1",
+        watchdog: false,
+      }),
+      mtimeMs: e3,
+    };
+    const nextCrashes = await provider.pollCrashes(connection, e1);
+    expect(diagReadDirCount).toBe(3);
+    expect(diagReadFileCount).toBe(3);
+    expect(nextCrashes.reports.map((r) => r.pid)).toEqual([813]);
+  });
+
+  it("dispose() escalates to SIGKILL after 2000ms if runner ignores SIGTERM, and cancels timer on clean exit", async () => {
+    const createStubbornRunner = () => {
+      const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
+      const proc: IosSpawnedProcess & {
+        killSignals: string[];
+        emitExit: (code: number) => void;
+      } = {
+        pid: 9090,
+        killed: false,
+        exitCode: null,
+        killSignals: [],
+        kill(signal = "SIGTERM") {
+          this.killSignals.push(String(signal));
+          if (signal === "SIGKILL") {
+            this.killed = true;
+            this.exitCode = 137;
+          }
+          return true;
+        },
+        on(event, listener) {
+          const arr = listeners.get(event) ?? [];
+          arr.push(listener);
+          listeners.set(event, arr);
+          return this;
+        },
+        once(event, listener) {
+          return this.on!(event, listener);
+        },
+        removeListener(event, listener) {
+          const arr = listeners.get(event) ?? [];
+          listeners.set(
+            event,
+            arr.filter((fn) => fn !== listener),
+          );
+          return this;
+        },
+        emitExit(code) {
+          this.exitCode = code;
+          for (const fn of [...(listeners.get("exit") ?? [])]) {
+            fn(code, null);
+          }
+        },
+      };
+      return proc;
+    };
+
+    // 1. Runner ignores SIGTERM -> escalates to SIGKILL after 2000ms
+    const stubborn1 = createStubbornRunner();
+    const h1 = createMockSimHarness();
+    const p1 = new IosSimulatorProvider({ ...h1.deps, spawn: () => stubborn1 });
+    const { connection: c1 } = await p1.prepare();
+    await p1.perform(c1, "landing", { reason: "done" });
+
+    // 2. Runner exits cleanly before 2000ms -> timer cleared, no SIGKILL
+    const stubborn2 = createStubbornRunner();
+    const h2 = createMockSimHarness();
+    const p2 = new IosSimulatorProvider({ ...h2.deps, spawn: () => stubborn2 });
+    const { connection: c2 } = await p2.prepare();
+    await p2.perform(c2, "landing", { reason: "done" });
+
+    vi.useFakeTimers();
+    try {
+      await p1.dispose(c1);
+      expect(stubborn1.killSignals).toEqual(["SIGTERM"]);
+      vi.advanceTimersByTime(1999);
+      expect(stubborn1.killSignals).toEqual(["SIGTERM"]);
+      vi.advanceTimersByTime(1);
+      expect(stubborn1.killSignals).toEqual(["SIGTERM", "SIGKILL"]);
+
+      await p2.dispose(c2);
+      expect(stubborn2.killSignals).toEqual(["SIGTERM"]);
+      vi.advanceTimersByTime(500);
+      stubborn2.emitExit(0);
+      vi.advanceTimersByTime(3000);
+      expect(stubborn2.killSignals).toEqual(["SIGTERM"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

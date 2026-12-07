@@ -1,0 +1,64 @@
+# TEA 开发文档
+
+> 本目录只收录**已确认的开发内容**，且以**代码实际行为**为准。建议、讨论过程、未定事项不写进来；
+> 待定项集中在 `decisions.md` 末尾。讨论过程稿在 `docs/temp/`，已由根目录 `.gitignore` 排除。
+
+## 项目一句话
+
+TEA（Test Engineer Anything）：面向 App 的自动化测试与操作框架，首期 Android 优先。
+给 Agent 用的设备驱动层 —— 观察、动手、再看、留证据，而不是给人写的脚本框架。
+
+## 组成部分
+
+| 部分 | 位置 | 职责 |
+|---|---|---|
+| TEA MCP | `mcp_server/` | 对 Agent 暴露 **5 个顶层工具**（`preflight`、`landing`、`tea_get_api_reference`、`tea_run_code`、`tea_reset`），统一纯 `content[]` 返回协议（无 `outputSchema` / `structuredContent`），内置隔离持久 TS/JS 代码运行器与 `TeaKernel` 内核（会话、观察、动作、应用生命周期、视觉定位与本地 App Map 查询） |
+| 测试 APK | `apps/android-helper/` | 无头纯原生设备侧执行层（无 Activity/AndroidX/Compose/前台通知）：无障碍能力、手势、截图与紧凑树 dump（始终剔除无障碍覆盖层，默认保留全部应用窗口、弹窗、权限框、输入法与聚焦的系统面板、仅剔除未聚焦的系统窗口如常驻状态栏/导航栏，多窗口 Z-order 排序与 `[window ...]` 头、方向性 `clipped=<edges>` 与 `... off-screen <dir>` 折叠，不对外输出 `scroll=`/`scrollable`） |
+| iOS Helper | `apps/ios-helper/` | iOS Simulator 原生 XCTest 执行层（`Packages/TeaIosCore`、`Host/`、`Runner/`、`TeaIosHelper.xcodeproj` 与 `scripts/build-simulator.sh`）：环回 HTTP 协议、物理像素坐标、`SpringBoard` 窗口归并、安全区滑动裁剪与 `.ips` Crash/Watchdog 诊断（待 live Simulator E2E 后开放 MCP `"ios"`） |
+| Jev 兼容层 | `jev_adapter/` | `@tea/jev-adapter`：统一适配官方 `@typesafe-ai/sdk`（`typesafe`）与 `@openrouter/sdk`（`openrouter`），负责图片缩放校验与预览头注入 |
+| Jev 集成 | `mcp_server/src/jev/`、`vision.ts` | `tea.fastFindByImage` 亚秒级纯视觉元素定位（单目标快捷或 1..8 并发命名目标，复用 `ScreenshotHandle` 并直连 `tea.click`） |
+| 任务目录 | `mcp_server/src/run-dir.ts` | 创建本轮任务目录，保存全链路 `trace.jsonl`、`shots/` 实拍截图、`trees/` 界面树快照与 `logs/` 崩溃/ANR/Watchdog 日志（`landing` 与会话替换均永久留存） |
+| TEA Skill | `skills/tea/` | 整合开场测试方案确认门、5 工具 + `tea_run_code` 测试执行、统一 `tea.swipe` 主动探索、`tea.fastFindByImage` 4 类痛点定位与结果交付（档案维护直接引用 `tea-archive`） |
+| TEA 档案 Skill | `skills/tea-archive/` | 独立负责 Page/Feature 两层 App 档案建档、单页 `## 测试注意` 与 `notes/general.md` 作用域分流、离线整理（Dreaming）与 `check_notes.py` 自检 |
+
+仅有一个 TypeScript / Node.js 22+ `tea-mcp` 服务（通过本地 `tea-mcp` CLI bin / `node mcp_server/dist/main.js` 启动），通过 npm workspaces 依赖 `jev_adapter/`。语义树与视觉两条路线共存，严格遵守诚实工程哲学（P0 最高优先级）；独立 `jev_mcp/` 与旧版 Rust 实现均已移除。
+
+## 当前状态
+
+- MCP 顶层工具：**5 个**（内含 `tea_run_code` 全局 `tea.*` 18 个异步方法，见 `mcp.md`）
+- helper 协议：HTTP over `adb forward`，18 条路由，见 `helper-protocol.md`
+- 工作目录与运行配置，见 `storage.md`
+- helper 侧已实现但未暴露到 MCP 的动作：`double_tap` / `drag` / `pinch`
+- 调用者文档：`skills/tea/` 负责测试执行、探索与结果交付，`skills/tea-archive/` 独立负责 App 档案建档、维护与离线整理。地图与探索方法平台中立，执行端的已支持范围仍见 MCP 工具说明。
+- 未实现：`app_state`（`openUrl` 已实现；退后台/切回通过 JS `pressKey("home") + setTimeout + openApp` 组合实现）
+
+## 文件
+
+| 文件 | 内容 |
+|---|---|
+| `architecture.md` | 执行框架的职责、数据流和失败处理 |
+| `mcp.md` | MCP 工具清单：入参、默认值、返回值、行为约定 |
+| `helper-protocol.md` | MCP ↔ APK 的 HTTP 协议：鉴权、路由、错误码、截图、手势 |
+| `storage.md` | 工作目录、任务文件与环境变量 |
+| `repo-layout.md` | 仓库结构与分层 |
+| `decisions.md` | 已确认决策、明确不做项、待做、待定 |
+
+## 代码要求
+
+- MCP 层与具体实现严格隔离；工具只经过平台适配层抽象。
+- 使用官方 MCP TypeScript SDK v2（`@modelcontextprotocol/server` 高层 `McpServer.registerTool` + `serveStdio`，客户端测试使用 `@modelcontextprotocol/client`），不引第三方二次封装。
+- 工具参数与语义平台中立；仅平台专属概念才出现平台词汇，且必须标注适用范围。
+
+## 研究参考
+
+长期保留的研究参考放在 `docs/research/`，与本目录的已实现开发说明分开：
+
+- [App Map 图谱与执行设计调研](../research/app-map-graph-and-execution-design.md)：记录两层 App 地图拓扑与执行编排的调研设计背景。
+- [Jev-ultrafast 的历史维护与状态回填](../research/jev-ultrafast-history.md)：记录上游源码做法与 TEA 后续候选设计，不代表短流程执行器已经实现。
+- [TEA 测试 Skill 的调研依据](../research/tea-skill-sources.md)：保留工作流与 fast 使用案例的来源及改写边界。
+
+## 调用者 Skill
+
+面向 TEA 使用者的交付 Skill 保存在 `skills/`，分为 [TEA 自动化测试 Skill](../../skills/tea/SKILL.md)（测试流程、三层观察阶梯、脚本编排、应用探索与 [测试结果交付](../../skills/tea/references/test-results.md)）与独立的 [TEA App 档案建档与整理 Skill（`tea-archive`）](../../skills/tea-archive/SKILL.md)（附带 [App 地图节点、连接与维护](../../skills/tea-archive/references/app-map.md) 和 [笔记自检脚本](../../skills/tea-archive/scripts/check_notes.py)，可随时离线独立唤起整理文档）。仓库维护用的通用 `wikilink` Skill 保留在 `.agents/skills/`，不作为交付依赖。
+
+测试前先查当前 App 的存档，利用已有页面与路径减少重复寻找和准备。首次建档后集中确认尚缺的账号资料与初始探索范围，有明确测试目标时先补通向该目标的页面。每次测试和探索继续更新地图，测试要求与结果随运行保存。调研来源见 [调研记录](../research/tea-skill-sources.md)。

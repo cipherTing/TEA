@@ -1,0 +1,454 @@
+import XCTest
+@testable import TeaIosCore
+
+final class CompactTreeFormatterTests: XCTestCase {
+    func test3xScreenHeaderAndBoundsScaling() {
+        let root = IosUiNode(
+            elementType: "Application",
+            appId: "com.demo.app",
+            frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+            children: [
+                IosUiNode(
+                    elementType: "Button",
+                    label: "Continue",
+                    identifier: "btn_continue",
+                    frame: IosRectPt(x: 20, y: 700, width: 353, height: 50),
+                    isHittable: true
+                ),
+            ]
+        )
+        let window = IosWindowSnapshot(
+            appId: "com.demo.app",
+            type: .app,
+            layer: 1,
+            boundsPt: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+            focused: true,
+            root: root
+        )
+
+        let tree = CompactTreeFormatter.format(
+            windows: [window],
+            screenWidthPt: 393,
+            screenHeightPt: 852,
+            scale: 3,
+            rotation: 0,
+            collapseOffscreen: true
+        )
+
+        let lines = tree.split(separator: "\n").map(String.init)
+        XCTAssertEqual(lines[0], "[1179x2556 rotation=0]")
+        XCTAssertEqual(lines[1], "- Application app-id=\"com.demo.app\" [0,0][1179,2556]")
+        XCTAssertEqual(
+            lines[2],
+            "  - Button text=\"Continue\" id=\"btn_continue\" hittable [60,2100][1119,2250]"
+        )
+    }
+
+    func testTextFieldPlaceholderSuppressionAndValueMapping() {
+        let emptySearch = IosUiNode(
+            elementType: "TextField",
+            value: "Search",
+            placeholderValue: "Search",
+            identifier: "search_empty",
+            frame: IosRectPt(x: 16, y: 100, width: 361, height: 36),
+            isHittable: true
+        )
+        let filledSearch = IosUiNode(
+            elementType: "TextField",
+            value: "hello",
+            placeholderValue: "Search",
+            identifier: "search_filled",
+            frame: IosRectPt(x: 16, y: 150, width: 361, height: 36),
+            hasFocus: true,
+            isHittable: true
+        )
+        let passwordField = IosUiNode(
+            elementType: "SecureTextField",
+            label: "Password",
+            value: "secret",
+            placeholderValue: "Enter password",
+            frame: IosRectPt(x: 16, y: 200, width: 361, height: 36),
+            isHittable: true
+        )
+
+        let root = IosUiNode(
+            elementType: "Application",
+            appId: "com.demo.app",
+            frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+            children: [emptySearch, filledSearch, passwordField]
+        )
+        let window = IosWindowSnapshot(
+            appId: "com.demo.app",
+            type: .app,
+            layer: 1,
+            boundsPt: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+            focused: true,
+            root: root
+        )
+
+        let tree = CompactTreeFormatter.format(
+            windows: [window],
+            screenWidthPt: 393,
+            screenHeightPt: 852,
+            scale: 2,
+            rotation: 0,
+            collapseOffscreen: true
+        )
+        let lines = tree.split(separator: "\n").map(String.init)
+
+        XCTAssertTrue(lines[2].contains("hint=\"Search\""))
+        XCTAssertFalse(lines[2].contains("text=\"Search\""))
+        XCTAssertFalse(lines[2].contains("value=\"Search\""))
+
+        XCTAssertTrue(lines[3].contains("text=\"hello\""))
+        XCTAssertTrue(lines[3].contains("hint=\"Search\""))
+        XCTAssertTrue(lines[3].contains("focused"))
+
+        XCTAssertTrue(lines[4].contains("text=\"secret\""))
+        XCTAssertTrue(lines[4].contains("label=\"Password\""))
+        XCTAssertTrue(lines[4].contains("hint=\"Enter password\""))
+        XCTAssertTrue(lines[4].contains("password"))
+    }
+
+    func testSwitchAndNonInputControlsPreserveValueAndCheckedAndLabel() {
+        let onSwitch = IosUiNode(
+            elementType: "Switch",
+            label: "Wi-Fi",
+            value: "1",
+            frame: IosRectPt(x: 300, y: 100, width: 51, height: 31),
+            isHittable: true
+        )
+        let offSwitch = IosUiNode(
+            elementType: "Switch",
+            label: "Bluetooth",
+            value: "0",
+            frame: IosRectPt(x: 300, y: 150, width: 51, height: 31),
+            isHittable: true
+        )
+        let slider = IosUiNode(
+            elementType: "Slider",
+            label: "Brightness",
+            value: "50%",
+            frame: IosRectPt(x: 20, y: 210, width: 353, height: 30),
+            isHittable: true
+        )
+        let buttonWithDistinctTitle = IosUiNode(
+            elementType: "Button",
+            label: "Close dialog",
+            title: "X",
+            frame: IosRectPt(x: 340, y: 40, width: 32, height: 32),
+            isHittable: true
+        )
+
+        let root = IosUiNode(
+            elementType: "Application",
+            appId: "com.demo.app",
+            frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+            children: [onSwitch, offSwitch, slider, buttonWithDistinctTitle]
+        )
+        let window = IosWindowSnapshot(
+            appId: "com.demo.app",
+            type: .app,
+            layer: 1,
+            boundsPt: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+            focused: true,
+            root: root
+        )
+
+        let tree = CompactTreeFormatter.format(
+            windows: [window],
+            screenWidthPt: 393,
+            screenHeightPt: 852,
+            scale: 2,
+            rotation: 0,
+            collapseOffscreen: true
+        )
+        let lines = tree.split(separator: "\n").map(String.init)
+
+        XCTAssertTrue(lines[2].contains("- Switch text=\"Wi-Fi\" value=\"1\" checked"))
+        XCTAssertTrue(lines[2].contains("hittable"))
+        XCTAssertTrue(lines[3].contains("- Switch text=\"Bluetooth\" value=\"0\""))
+        XCTAssertFalse(lines[3].contains("checked"))
+        XCTAssertTrue(lines[4].contains("- Slider text=\"Brightness\" value=\"50%\""))
+        XCTAssertTrue(lines[5].contains("- Button text=\"X\" label=\"Close dialog\""))
+    }
+
+    func testMultiWindowDescendingZOrderAndCrossProcessOffset() {
+        let appWindow = IosWindowSnapshot(
+            appId: "com.example.app",
+            type: .app,
+            layer: 1,
+            boundsPt: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+            focused: false,
+            root: IosUiNode(
+                elementType: "Application",
+                frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+                children: [
+                    IosUiNode(
+                        elementType: "StaticText",
+                        label: "Behind",
+                        frame: IosRectPt(x: 20, y: 100, width: 100, height: 30)
+                    ),
+                ]
+            )
+        )
+        let alertWindow = IosWindowSnapshot(
+            appId: "com.apple.springboard",
+            type: .system,
+            layer: 100,
+            boundsPt: IosRectPt(x: 40, y: 300, width: 313, height: 200),
+            focused: true,
+            crossProcessWindowOffset: IosPointPt(x: 40, y: 300),
+            root: IosUiNode(
+                elementType: "Alert",
+                label: "Allow Notifications",
+                frame: IosRectPt(x: 0, y: 0, width: 313, height: 200),
+                children: [
+                    IosUiNode(
+                        elementType: "Button",
+                        label: "Allow",
+                        frame: IosRectPt(x: 160, y: 140, width: 140, height: 44),
+                        isHittable: true
+                    ),
+                ]
+            )
+        )
+
+        // Intentionally pass appWindow first; formatter must emit layer=100 system window above layer=1 app window.
+        let tree = CompactTreeFormatter.format(
+            windows: [appWindow, alertWindow],
+            screenWidthPt: 393,
+            screenHeightPt: 852,
+            scale: 3,
+            rotation: 0,
+            collapseOffscreen: true
+        )
+        let lines = tree.split(separator: "\n").map(String.init)
+
+        XCTAssertEqual(lines[0], "[1179x2556 rotation=0]")
+        XCTAssertEqual(lines[1], "[window type=system layer=100 bounds=[120,900][1059,1500] focused]")
+        XCTAssertEqual(lines[2], "- Alert app-id=\"com.apple.springboard\" text=\"Allow Notifications\" [120,900][1059,1500]")
+        XCTAssertEqual(lines[3], "  - Button text=\"Allow\" hittable [600,1320][1020,1452]")
+        XCTAssertEqual(lines[4], "[window type=app layer=1 bounds=[0,0][1179,2556]]")
+        XCTAssertEqual(lines[5], "- Application app-id=\"com.example.app\" [0,0][1179,2556]")
+    }
+
+    func testDirectionalClippingAndOffscreenFolding() {
+        let table = IosUiNode(
+            elementType: "Table",
+            frame: IosRectPt(x: 0, y: 100, width: 393, height: 400),
+            children: [
+                IosUiNode(
+                    elementType: "Cell",
+                    frame: IosRectPt(x: 0, y: 100, width: 393, height: 60),
+                    children: [
+                        IosUiNode(
+                            elementType: "StaticText",
+                            label: "Visible Row",
+                            frame: IosRectPt(x: 16, y: 115, width: 200, height: 30)
+                        ),
+                    ]
+                ),
+                IosUiNode(
+                    elementType: "Cell",
+                    frame: IosRectPt(x: 0, y: 470, width: 393, height: 60),
+                    children: [
+                        IosUiNode(
+                            elementType: "StaticText",
+                            label: "Half Clipped",
+                            frame: IosRectPt(x: 16, y: 480, width: 200, height: 40)
+                        ),
+                    ]
+                ),
+                IosUiNode(
+                    elementType: "Cell",
+                    frame: IosRectPt(x: 0, y: 550, width: 393, height: 60),
+                    children: [
+                        IosUiNode(
+                            elementType: "StaticText",
+                            label: "Offscreen A",
+                            frame: IosRectPt(x: 16, y: 560, width: 200, height: 30)
+                        ),
+                    ]
+                ),
+                IosUiNode(
+                    elementType: "Cell",
+                    frame: IosRectPt(x: 0, y: 620, width: 393, height: 60),
+                    children: [
+                        IosUiNode(
+                            elementType: "StaticText",
+                            label: "Offscreen B",
+                            frame: IosRectPt(x: 16, y: 630, width: 200, height: 30)
+                        ),
+                    ]
+                ),
+            ]
+        )
+        let window = IosWindowSnapshot(
+            appId: "com.demo.list",
+            type: .app,
+            layer: 1,
+            boundsPt: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+            focused: true,
+            root: IosUiNode(
+                elementType: "Application",
+                frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+                children: [table]
+            )
+        )
+
+        let tree = CompactTreeFormatter.format(
+            windows: [window],
+            screenWidthPt: 393,
+            screenHeightPt: 852,
+            scale: 2,
+            rotation: 0,
+            collapseOffscreen: true
+        )
+
+        XCTAssertTrue(tree.contains("clipped=bottom [0,940][786,1000]"))
+        XCTAssertTrue(tree.contains("... off-screen below (4): \"Offscreen A\", \"Offscreen B\""))
+
+        // When collapseOffscreen is false (used by /find_elements), off-screen nodes stay explicit.
+        let uncollapsed = CompactTreeFormatter.format(
+            windows: [window],
+            screenWidthPt: 393,
+            screenHeightPt: 852,
+            scale: 2,
+            rotation: 0,
+            collapseOffscreen: false
+        )
+        XCTAssertFalse(uncollapsed.contains("... off-screen"))
+        XCTAssertTrue(uncollapsed.contains("text=\"Offscreen A\""))
+        XCTAssertTrue(uncollapsed.contains("text=\"Offscreen B\""))
+    }
+
+    func testEscapingSpecialCharactersAndFormatMatches() {
+        let btn = IosUiNode(
+            elementType: "XCUIElementTypeButton",
+            label: "Line1\nLine2 \"Quote\"\\Slash\tEnd",
+            identifier: "btn_esc",
+            frame: IosRectPt(x: 10, y: 20, width: 100, height: 40),
+            isEnabled: false,
+            isSelected: true,
+            isHittable: false
+        )
+        let win = IosWindowSnapshot(
+            appId: "com.demo.esc",
+            type: .app,
+            layer: 1,
+            focused: true,
+            root: IosUiNode(
+                elementType: "Application",
+                frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+                children: [btn]
+            )
+        )
+
+        let tree = CompactTreeFormatter.format(
+            windows: [win],
+            screenWidthPt: 393,
+            screenHeightPt: 852,
+            scale: 2,
+            rotation: 0,
+            collapseOffscreen: true
+        )
+        XCTAssertTrue(tree.contains("- Button text=\"Line1\\nLine2 \\\"Quote\\\"\\\\Slash\\tEnd\" id=\"btn_esc\" disabled selected [20,40][220,120]"))
+
+        let outcome = SelectorMatcher.match(
+            selector: ElementSelector(id: "btn_esc"),
+            windows: [win],
+            scale: 2,
+            screenWidthPx: 786,
+            screenHeightPx: 1704
+        )
+        guard case .matched(let match) = outcome else {
+            return XCTFail("Expected match, got \(outcome)")
+        }
+        let matchesText = CompactTreeFormatter.formatMatches(
+            [match],
+            screenWidthPx: 786,
+            screenHeightPx: 1704,
+            rotation: 0
+        )
+        XCTAssertTrue(matchesText.hasPrefix("[786x1704 rotation=0]\n- Button app-id=\"com.demo.esc\""))
+    }
+
+    func testNonFiniteGeometryAndInvisibleNodesAreSafe() {
+        let nanNode = IosUiNode(
+            elementType: "StaticText",
+            label: "NaN Frame",
+            frame: IosRectPt(x: .nan, y: 10, width: 100, height: 30)
+        )
+        let infiniteNode = IosUiNode(
+            elementType: "StaticText",
+            label: "Infinite Frame",
+            frame: IosRectPt(x: -.infinity, y: -.infinity, width: .infinity, height: .infinity)
+        )
+        let overflowNode = IosUiNode(
+            elementType: "StaticText",
+            label: "Overflow Frame",
+            frame: IosRectPt(x: 1e20, y: 0, width: 100, height: 30)
+        )
+        let invisibleNode = IosUiNode(
+            elementType: "Button",
+            label: "Hidden Button",
+            frame: IosRectPt(x: 20, y: 100, width: 120, height: 40),
+            isHittable: true,
+            isVisible: false,
+            children: [
+                IosUiNode(
+                    elementType: "StaticText",
+                    label: "Hidden Child",
+                    frame: IosRectPt(x: 20, y: 100, width: 120, height: 40)
+                ),
+            ]
+        )
+        let visibleNode = IosUiNode(
+            elementType: "Button",
+            label: "Visible Button",
+            frame: IosRectPt(x: 20, y: 200, width: 120, height: 40),
+            isHittable: true
+        )
+
+        let win = IosWindowSnapshot(
+            appId: "com.demo.safe",
+            type: .app,
+            layer: 1,
+            boundsPt: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+            focused: true,
+            root: IosUiNode(
+                elementType: "Application",
+                frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+                children: [nanNode, infiniteNode, overflowNode, invisibleNode, visibleNode]
+            )
+        )
+
+        let tree = CompactTreeFormatter.format(
+            windows: [win],
+            screenWidthPt: 393,
+            screenHeightPt: 852,
+            scale: 3,
+            rotation: 0,
+            collapseOffscreen: false
+        )
+
+        XCTAssertTrue(tree.contains("text=\"Visible Button\""))
+        XCTAssertFalse(tree.contains("Hidden Button"))
+        XCTAssertFalse(tree.contains("Hidden Child"))
+        XCTAssertTrue(tree.contains("text=\"NaN Frame\" [0,0][0,0]"))
+        XCTAssertTrue(tree.contains("text=\"Infinite Frame\" [0,0][0,0]"))
+        XCTAssertTrue(tree.contains("text=\"Overflow Frame\" [0,0][0,0]"))
+
+        // Non-finite screen dimensions must not trap
+        let degenerateTree = CompactTreeFormatter.format(
+            windows: [],
+            screenWidthPt: .nan,
+            screenHeightPt: .infinity,
+            scale: .infinity,
+            rotation: 0,
+            collapseOffscreen: true
+        )
+        XCTAssertEqual(degenerateTree, "[0x0 rotation=0]")
+    }
+}

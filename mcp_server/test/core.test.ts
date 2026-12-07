@@ -1,0 +1,916 @@
+import { describe, expect, it } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { apkVersion, resolveAdb, resolveApk } from "../src/config.js";
+import { errorDetail } from "../src/failure.js";
+import { SERVER_INSTRUCTIONS, buildApiReference } from "../src/guidance.js";
+import { formatDelaySec } from "../src/kernel.js";
+import { TeaServer } from "../src/server.js";
+import { ObservationState } from "../src/observation.js";
+import {
+  OpenUrlParamsSchema,
+  PasteParamsSchema,
+  PressKeyParamsSchema,
+  SELECTOR_KEYS,
+  assertAllowedKeys,
+  extractSelector,
+  wireCriteria,
+} from "../src/params.js";
+import { RunDir } from "../src/run-dir.js";
+import { AndroidProvider } from "../src/device/android.js";
+import { IosSimulatorProvider } from "../src/device/ios-simulator.js";
+import { Session, SessionManager, createDefaultProvider } from "../src/session.js";
+import {
+  DeviceProvider,
+  TargetPlatform,
+  emptyEnvBaseline,
+  emptyUiSignals,
+} from "../src/device/types.js";
+import {
+  parseCompactTreeDimensions,
+  portablePattern,
+  truncateChars,
+} from "../src/text.js";
+import {
+  RunTimelineEntry,
+  TIMELINE_CONTENT_INDENT,
+  TimelineBuffer,
+  formatPageTransition,
+  formatRunTimelineEntry,
+  formatTimelineDelta,
+  mergeAndDedupe,
+  resolveTimelineAnchorMs,
+  shortenActivityName,
+  sortRunTimelineEntries,
+} from "../src/timeline.js";
+
+describe("core stateless utilities", () => {
+  it("creates workspace-relative run directories with shots, trees, logs, and trace.jsonl", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-workspace-"));
+    try {
+      const root = RunDir.resolveRoot(tmp);
+      const date = new Date(2026, 10, 19);
+      const run = RunDir.create(root, date);
+      expect(run.relative).toMatch(/^runs\/2026-11-19-[0-9a-f]{10}$/);
+      expect(fs.existsSync(run.shotsPath())).toBe(true);
+      expect(fs.existsSync(run.treesPath())).toBe(true);
+      expect(fs.existsSync(run.logsPath())).toBe(true);
+      expect(fs.existsSync(path.join(run.absPath(), "tmp"))).toBe(false);
+      expect(run.notice()).not.toContain(root);
+      expect(run.notice()).toContain(run.traceRelPath());
+      expect(run.notice()).toContain(run.shotsRelPath());
+      expect(run.notice()).toContain(run.treesRelPath());
+      expect(run.notice()).toContain(run.logsRelPath());
+      expect(run.notice()).toContain("diagnostic logs");
+      expect(run.notice()).not.toContain("crash/ANR");
+
+      const shot = run.saveShot(new Uint8Array([1, 2, 3]), "jpeg", "screenshot");
+      expect(shot.absPath.endsWith("-screenshot.jpg")).toBe(true);
+      expect(shot.runRelPath).toBe("shots/0001-screenshot.jpg");
+      expect(path.join(root, shot.relPath)).toBe(shot.absPath);
+      expect(fs.existsSync(shot.absPath)).toBe(true);
+
+      const savedTree = run.saveTree("[1080x2400 rotation=0]\n- TextView text=\"Hi\"\n");
+      expect(savedTree.absPath.endsWith("0001-uitree.txt")).toBe(true);
+      expect(savedTree.runRelPath).toBe("trees/0001-uitree.txt");
+      expect(savedTree.relPath).toBe(`${run.relative}/trees/0001-uitree.txt`);
+      expect(path.join(root, savedTree.relPath)).toBe(savedTree.absPath);
+      expect(fs.readFileSync(savedTree.absPath, "utf8")).toContain("TextView");
+
+      const crash = run.saveCrashLog("app: com.demo\n");
+      expect(crash.absPath.endsWith(".log")).toBe(true);
+      expect(crash.runRelPath).toBe("logs/crash-0001.log");
+      const anr = run.saveAnrLog("app: com.demo\n");
+      expect(anr.absPath.endsWith(".log")).toBe(true);
+      expect(anr.runRelPath).toBe("logs/anr-0001.log");
+      const wd = run.saveWatchdogLog("app: com.demo\n");
+      expect(wd.absPath.endsWith(".log")).toBe(true);
+      expect(wd.runRelPath).toBe("logs/watchdog-0001.log");
+
+      run.appendTrace({ type: "session_start", session_id: "s-1", goal: "verify" });
+      run.appendTrace({ type: "tool", op: "tea_reset", ok: true });
+      const lines = fs
+        .readFileSync(run.tracePath(), "utf8")
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l) as Record<string, unknown>);
+      expect(lines).toHaveLength(2);
+      expect(lines[0]).toMatchObject({ seq: 1, type: "session_start", session_id: "s-1" });
+      expect(typeof lines[0]?.ts).toBe("string");
+      expect(typeof lines[0]?.elapsed_ms).toBe("number");
+      expect(lines[1]).toMatchObject({ seq: 2, type: "tool", op: "tea_reset", ok: true });
+
+      // Collision handling preserves earlier directory
+      let idx = 0;
+      const seq = ["0000000000", "ababababab"];
+      const colliding = RunDir.create(root, date, () => seq[0]!);
+      const second = RunDir.create(root, date, () => seq[Math.min(idx++, 1)]!);
+      expect(colliding.relative).not.toBe(second.relative);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("truncates Unicode strings cleanly", () => {
+    expect(truncateChars("你好世界abc", 4)).toBe("你好世…");
+    expect(truncateChars("abc", 3)).toBe("abc");
+  });
+
+  it("formats actionable platform-neutral error details", () => {
+    const notFound = errorDetail(
+      { code: "element_not_found", message: "missing" },
+      "click",
+      "text=Submit",
+    );
+    expect(notFound).toContain("[element_not_found]");
+    expect(notFound).toContain("target=text=Submit");
+    expect(notFound).toContain("next:");
+    expect(notFound).toContain("unfocused system bars");
+    expect(notFound).not.toContain("partial overlay");
+
+    const occluded = errorDetail({ code: "target_occluded", message: "blocked" }, "click");
+    expect(occluded).toContain("tea.uiTree()");
+    expect(occluded).not.toContain("includeSystemUi");
+
+    const timedOut = errorDetail({ code: "timeout", message: "too slow" }, "uiTree");
+    expect(timedOut).toContain("timeline:");
+    expect(timedOut).not.toContain("readTimeline");
+
+    const unsupportedKey = errorDetail({ code: "unsupported_key", message: "back not supported" }, "pressKey");
+    expect(unsupportedKey).toContain("[unsupported_key]");
+    expect(unsupportedKey).toContain("supportedKeys");
+
+    const ambiguous = errorDetail({ code: "ambiguous_element", message: "2 matches" }, "click");
+    expect(ambiguous).toContain("matchType");
+    expect(ambiguous).toContain("matchLabel");
+    expect(ambiguous).not.toContain("matchClass");
+    expect(ambiguous).toContain("fastFindByImage");
+
+    // When vision is unconfigured, element_not_found and ambiguous_element omit fastFindByImage
+    const notFoundNoVision = errorDetail(
+      { code: "element_not_found", message: "missing" },
+      "click",
+      "text=Submit",
+      { visionConfigured: false },
+    );
+    expect(notFoundNoVision).not.toContain("fastFindByImage");
+    expect(notFoundNoVision).toContain("inspect(await tea.screenshot())");
+    expect(notFoundNoVision).toContain("tea.click([x, y])");
+
+    const ambiguousNoVision = errorDetail(
+      { code: "ambiguous_element", message: "2 matches" },
+      "click",
+      null,
+      { visionConfigured: false },
+    );
+    expect(ambiguousNoVision).not.toContain("fastFindByImage");
+    expect(ambiguousNoVision).toContain("inspect(await tea.screenshot())");
+    expect(ambiguousNoVision).toContain("tea.click([x, y])");
+
+    // Platform-neutral wording for text entry & screenshot errors
+    const notEditable = errorDetail({ code: "not_editable", message: "" }, "inputText");
+    expect(notEditable).toContain("direct text entry");
+    expect(notEditable.toLowerCase()).not.toContain("accessibility");
+
+    const setTextRejected = errorDetail({ code: "set_text_rejected", message: "" }, "inputText");
+    expect(setTextRejected).toContain("direct text entry");
+    expect(setTextRejected.toLowerCase()).not.toContain("accessibility");
+
+    const screenshotUnsupported = errorDetail({ code: "screenshot_unsupported", message: "" }, "screenshot");
+    expect(screenshotUnsupported).toContain("Direct helper screenshots");
+    expect(screenshotUnsupported.toLowerCase()).not.toContain("accessibility");
+
+    const setTextFailed = errorDetail({ code: "set_text_failed", message: "" }, "inputText");
+    expect(setTextFailed).toContain("Text entry or paste");
+    expect(setTextFailed).toContain("tea.inputText({ value, ...selector })");
+    expect(setTextFailed).not.toContain('value: ""');
+
+    expect(formatDelaySec(1)).toBe("0.1s");
+    expect(formatDelaySec(49)).toBe("0.1s");
+    expect(formatDelaySec(149)).toBe("0.1s");
+    expect(formatDelaySec(150)).toBe("0.2s");
+    expect(formatDelaySec(999)).toBe("1.0s");
+    expect(formatDelaySec(1005)).toBe("1.0s");
+    expect(formatDelaySec(1050)).toBe("1.1s");
+  });
+
+  it("shortens same-package transitions and maintains timeline cursor", () => {
+    expect(
+      formatPageTransition(
+        "tv.danmaku.bili/tv.danmaku.bili.HomeActivity",
+        "tv.danmaku.bili/tv.danmaku.bili.DetailActivity",
+      ),
+    ).toBe(".HomeActivity -> .DetailActivity");
+    expect(shortenActivityName("com.apple.Preferences")).toBe("com.apple.Preferences");
+    expect(formatPageTransition(null, "com.apple.Preferences")).toBe("com.apple.Preferences");
+    expect(formatPageTransition("com.apple.Preferences", "com.example.Demo")).toBe(
+      "com.apple.Preferences -> com.example.Demo",
+    );
+
+    const buf = new TimelineBuffer(500);
+    for (let i = 0; i < 250; i += 1) {
+      buf.push({
+        epochMs: 100 + i * 2000,
+        kind: "toast",
+        pkg: "com.demo",
+        component: null,
+        pid: null,
+        detail: `"Saved ${i}"`,
+      });
+    }
+    buf.push({ epochMs: 999_999, kind: "crash", pkg: "com.demo", component: null, pid: 42, detail: "NPE" });
+
+    const all = buf.since(0);
+    expect(all.events).toHaveLength(251);
+    expect(all.events[250]!.pid).toBe(42);
+    expect(all.nextCursor).toBe(251);
+    expect(buf.since(251).events).toHaveLength(0);
+  });
+
+  it("tracks display geometry from compact tree headers and ObservationState", () => {
+    expect(parseCompactTreeDimensions("[1080x2400 rotation=0]\n- TextView text=\"Ok\"")).toEqual({
+      width: 1080,
+      height: 2400,
+      rotation: 0,
+    });
+    expect(parseCompactTreeDimensions("invalid")).toBeNull();
+
+    const obs = new ObservationState();
+    expect(obs.geometry).toBeNull();
+    obs.recordGeometry(1268, 2756);
+    expect(obs.geometry).toEqual({ width: 1268, height: 2756 });
+    obs.recordGeometry(0, 100);
+    expect(obs.geometry).toEqual({ width: 1268, height: 2756 });
+  });
+
+  it("validates portable regex subset, strict camelCase selectors, and unknown option rejection", () => {
+    expect(portablePattern("^\\d{2}_\\w+\\s*$")).toBe("^[0-9]{2}_[a-zA-Z0-9_]+[ \\t\\r\\n\\f\\x0B]*$");
+    expect(() => portablePattern("(?=abc)foo")).toThrow(/Unsupported regex syntax/);
+    expect(() => portablePattern("(foo)\\1")).toThrow(/Unsupported regex syntax/);
+    expect(() => portablePattern("[a-z&&[d-f]]")).toThrow(/Unsupported regex syntax/);
+    expect(() => portablePattern("a++")).toThrow(/Unsupported regex syntax/);
+    expect(() => portablePattern("[]")).toThrow(/Unsupported regex syntax/);
+    expect(() => portablePattern("[^]")).toThrow(/Unsupported regex syntax/);
+    expect(() => portablePattern("[]a]")).toThrow(/Unsupported regex syntax/);
+    expect(() => portablePattern("[^]a]")).toThrow(/Unsupported regex syntax/);
+    expect(portablePattern("[\\]]")).toBe("[\\]]");
+    expect(portablePattern("[^\\]]")).toBe("[^\\]]");
+    expect(portablePattern("[^^]")).toBe("[^^]");
+
+    const wired = wireCriteria({ matchId: "login_btn", matchLabel: "Sign In", matchType: "Button" });
+    expect(wired.match_mode).toBe("contains");
+    expect(wired.id).toBe("login_btn");
+    expect(wired.label).toBe("Sign In");
+    expect(wired.element_type).toBe("Button");
+    expect(() => wireCriteria({ anchorText: "Row 1" })).toThrow(/anchorText/);
+
+    expect(SELECTOR_KEYS).toEqual([
+      "matchText",
+      "matchLabel",
+      "matchType",
+      "matchId",
+      "anchorText",
+      "matchIndex",
+      "matchMode",
+    ]);
+    expect(
+      extractSelector({
+        matchText: "Save",
+        matchLabel: "Save Icon",
+        matchType: "Button",
+        matchIndex: 0,
+        matchMode: "exact",
+      }),
+    ).toEqual({
+      matchText: "Save",
+      matchLabel: "Save Icon",
+      matchType: "Button",
+      matchIndex: 0,
+      matchMode: "exact",
+    });
+    expect(() => extractSelector({ matchIndex: -1 })).toThrow(/non-negative integer/);
+    expect(() => extractSelector({ matchMode: "fuzzy" })).toThrow(/matchMode/);
+    expect(() => assertAllowedKeys({ include_system_ui: true }, ["includeSystemUi"], "uiTree")).toThrow(
+      /Unknown option\(s\) for uiTree: include_system_ui\. Allowed keys: includeSystemUi\./,
+    );
+  });
+
+  it("dedupes cross-channel events, filters page window_changed without capping count, formats unified timeline entries, and isolates eventBaselinePage", async () => {
+    const anchor = 1_700_000_100_000;
+    const raw = [
+      {
+        epochMs: anchor - 300,
+        kind: "heads_up_shown" as const,
+        pkg: "com.chat",
+        component: null,
+        pid: null,
+        detail: "heads_up",
+      },
+      {
+        epochMs: anchor - 200,
+        kind: "notification" as const,
+        pkg: "com.chat",
+        component: null,
+        pid: null,
+        detail: '"Hi"',
+      },
+      {
+        epochMs: anchor + 100,
+        kind: "page_changed" as const,
+        pkg: "com.demo",
+        component: "com.demo/.HomeActivity",
+        pid: null,
+        detail: "com.demo/.LoginActivity -> com.demo/.HomeActivity",
+      },
+      {
+        epochMs: anchor + 150,
+        kind: "window_changed" as const,
+        pkg: "com.demo",
+        component: "com.demo/.HomeActivity",
+        pid: null,
+        detail: 'com.demo.HomeActivity ("DemoApp")',
+      },
+      {
+        // Leading-dot known page matched even when window_changed omits pkg and has full class name
+        epochMs: anchor + 180,
+        kind: "window_changed" as const,
+        pkg: null,
+        component: null,
+        pid: null,
+        detail: 'com.demo.HomeActivity ("DemoApp")',
+      },
+      {
+        // Same-package obfuscated/subpackage dialog with same simple class name ("a") MUST be kept
+        epochMs: anchor + 200,
+        kind: "window_changed" as const,
+        pkg: "com.app",
+        component: "com.app/com.app.dialog.a",
+        pid: null,
+        detail: "com.app.dialog.a",
+      },
+      {
+        epochMs: anchor + 2500,
+        kind: "window_changed" as const,
+        pkg: "com.demo",
+        component: "com.demo/com.demo.ClanSpaceActivity",
+        pid: null,
+        detail: 'com.demo.ClanSpaceActivity ("DemoApp")',
+      },
+      {
+        epochMs: anchor + 2600,
+        kind: "window_changed" as const,
+        pkg: "com.demo",
+        component: "com.demo/com.demo.views.LoadingDialog",
+        pid: null,
+        detail: "com.demo.views.LoadingDialog",
+      },
+      {
+        epochMs: anchor + 2700,
+        kind: "notification" as const,
+        pkg: "com.third.party",
+        component: null,
+        pid: null,
+        detail: '[com.third.party] "Updated"',
+      },
+      {
+        // Duplicate notification within 1500ms -> deduped
+        epochMs: anchor + 3500,
+        kind: "notification" as const,
+        pkg: "com.third.party",
+        component: null,
+        pid: null,
+        detail: '[com.third.party] "Updated"',
+      },
+      {
+        // Same notification > 1500ms later -> kept as separate occurrence
+        epochMs: anchor + 5000,
+        kind: "notification" as const,
+        pkg: "com.third.party",
+        component: null,
+        pid: null,
+        detail: '[com.third.party] "Updated"',
+      },
+    ];
+
+    const { events } = mergeAndDedupe(raw, "com.demo/.HomeActivity", [
+      "com.demo/com.demo.ClanSpaceActivity",
+      "com.app/com.app.page.a",
+    ]);
+    // HeadsUp merged into notification; page-own window_changed dropped (both full and pkg-less expanded);
+    // same-simple-name dialog in same package, real dialog, and >1.5s repeated third-party notifications kept.
+    expect(events.map((e) => e.kind)).toEqual([
+      "notification",
+      "page_changed",
+      "window_changed",
+      "window_changed",
+      "notification",
+      "notification",
+    ]);
+    expect(events[0]!.detail).toContain("(heads_up)");
+    expect(events[2]!.detail).toBe("com.app.dialog.a");
+    expect(events[3]!.detail).toBe("com.demo.views.LoadingDialog");
+    expect(events[4]!.pkg).toBe("com.third.party");
+    expect(events[5]!.pkg).toBe("com.third.party");
+
+    // Verify multiline inspect entry uses TIMELINE_CONTENT_INDENT (32 spaces) on continuation lines
+    const multiRendered = formatRunTimelineEntry("+0.5s", {
+      kind: "inspect",
+      epochMs: anchor + 500,
+      orderSeq: 5,
+      text: "line1\nline2\nline3",
+    });
+    expect(multiRendered).toBe(
+      `   +0.5s  inspect               line1\n${TIMELINE_CONTENT_INDENT}line2\n${TIMELINE_CONTENT_INDENT}line3`,
+    );
+
+    // Verify no 40-event cap
+    const many = Array.from({ length: 65 }, (_, i) => ({
+      epochMs: anchor + i * 2000,
+      kind: "toast" as const,
+      pkg: "com.demo",
+      component: null,
+      pid: null,
+      detail: `"Msg ${i}"`,
+    }));
+    expect(mergeAndDedupe(many).events).toHaveLength(65);
+
+    const unified: RunTimelineEntry[] = sortRunTimelineEntries([
+      { kind: "device", epochMs: events[0]!.epochMs, orderSeq: 100, event: events[0]! },
+      { kind: "action", epochMs: anchor, orderSeq: 1, label: 'click(text="Login")', ok: true, durationMs: 200 },
+      { kind: "device", epochMs: events[1]!.epochMs, orderSeq: 101, event: events[1]! },
+      { kind: "action", epochMs: anchor + 400, orderSeq: 2, label: 'click(text="Missing")', ok: false, errorCode: "element_not_found", durationMs: 1500 },
+    ]);
+    const tlAnchor = resolveTimelineAnchorMs(unified, anchor - 500);
+    expect(tlAnchor).toBe(anchor);
+    const rendered = unified
+      .map((e) => formatRunTimelineEntry(formatTimelineDelta(tlAnchor, e.epochMs), e))
+      .join("\n");
+    expect(rendered).toContain("-0.2s  notification");
+    expect(rendered).toContain("(heads_up)");
+    expect(rendered).toContain('+0.0s  >>> click(text="Login")  ok 0.2s');
+    expect(rendered).toContain("+0.1s  page_changed");
+    expect(rendered).toContain('+0.4s  >>> click(text="Missing")  error element_not_found 1.5s');
+
+    const warnedActionLine = formatRunTimelineEntry("+0.1s", {
+      kind: "action",
+      epochMs: anchor + 100,
+      orderSeq: 3,
+      label: "swipe(up)",
+      ok: true,
+      warning: "Swipe clamped to safe area",
+      durationMs: 250,
+    });
+    expect(warnedActionLine).toContain(">>> swipe(up)  ok 0.3s");
+    expect(warnedActionLine).toContain("Swipe clamped to safe area");
+
+    const watchdogLine = formatRunTimelineEntry("+0.2s", {
+      kind: "device",
+      epochMs: anchor + 200,
+      orderSeq: 102,
+      event: {
+        epochMs: anchor + 200,
+        kind: "watchdog",
+        pkg: "com.ios.demo",
+        component: null,
+        pid: 77,
+        detail: "com.ios.demo (pid=77) code=0x8badf00d reason: timeout log_path: logs/watchdog-0001.log",
+      },
+    });
+    expect(watchdogLine).toContain("  +0.2s  watchdog              com.ios.demo (pid=77) code=0x8badf00d");
+
+    const seenBaselines: Array<string | null> = [];
+    const session = new Session({
+      id: "s1",
+      platform: "android",
+      provider: {
+        async pollCrashes() {
+          return { reports: [], maxEpochMs: null };
+        },
+        async pollSystemEvents(
+          _c: unknown,
+          _since: number,
+          _tracked: ReadonlySet<string>,
+          baselinePage: string | null,
+          envBaseline: unknown,
+        ) {
+          seenBaselines.push(baselinePage);
+          return {
+            events: [],
+            anrs: [],
+            maxEpochMs: null,
+            updatedEnv: envBaseline,
+            discoveredPackages: [],
+          };
+        },
+        async uiSignals() {
+          return { nowEpochMs: Date.now() + 5000, keyboardVisible: false, events: [] };
+        },
+      } as unknown as DeviceProvider,
+      connection: { serial: "D1", token: "T1" },
+      runDir: {
+        workspaceRoot: "/tmp/ws",
+        saveCrashLog: () => ({ absPath: "", relPath: "", runRelPath: "" }),
+        saveAnrLog: () => ({ absPath: "", relPath: "", runRelPath: "" }),
+        saveWatchdogLog: () => ({ absPath: "", relPath: "", runRelPath: "" }),
+        appendTrace: () => {},
+      } as unknown as RunDir,
+      goal: "clock",
+      trackedPackages: new Set(),
+      epochMs: Date.now() + 5000,
+      warnings: [],
+    });
+    expect(session.clockOffsetMs).toBeGreaterThan(4000);
+    expect(session.estimateDeviceEpochMs()).toBeGreaterThan(Date.now() + 3500);
+
+    session.eventBaselinePage = "com.demo/.PageA";
+    session.observePage("com.demo/.PageB");
+    expect(session.currentPage).toBe("com.demo/.PageB");
+    expect(session.eventBaselinePage).toBe("com.demo/.PageA");
+
+    const polled = await session.pollDeviceEvents(session.currentPage);
+    expect(seenBaselines).toEqual(["com.demo/.PageA"]);
+    expect(polled.newEvents.some((e) => e.kind === "page_changed" && e.detail.includes(".PageA -> .PageB"))).toBe(true);
+    expect(session.eventBaselinePage).toBe("com.demo/.PageB");
+  });
+
+  it("validates OpenUrlParamsSchema, PasteParamsSchema, and PressKeyParamsSchema", () => {
+    expect(OpenUrlParamsSchema.parse({ url: "https://example.com" })).toEqual({
+      url: "https://example.com",
+    });
+    expect(OpenUrlParamsSchema.safeParse({ url: "" }).success).toBe(false);
+
+    expect(PasteParamsSchema.parse({ text: "hello" })).toEqual({ text: "hello" });
+    expect(PasteParamsSchema.safeParse({ text: "" }).success).toBe(false);
+
+    expect(PressKeyParamsSchema.parse({ key: "home" })).toEqual({ key: "home" });
+    expect(PressKeyParamsSchema.parse({ key: "backspace", count: 3 })).toEqual({
+      key: "backspace",
+      count: 3,
+    });
+    expect(PressKeyParamsSchema.safeParse({ key: "backspace", count: 0 }).success).toBe(false);
+    expect(PressKeyParamsSchema.safeParse({ key: "backspace", count: 201 }).success).toBe(false);
+  });
+
+  it("SessionManager routes via providerFactory(platform) and collects prepare() warnings without calling ensureAppListPermission", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tea-sm-provider-"));
+    try {
+      const seenPlatforms: string[] = [];
+      let disposedConn: unknown = null;
+      const fakeProvider: DeviceProvider = {
+        platform: "android",
+        capabilities: () => ({
+          platform: "android",
+          supportedKeys: ["home", "enter", "backspace", "back", "recents", "notifications"],
+          supportsAppEntry: true,
+          supportsInputAppend: true,
+        }),
+        prepare: async () => ({
+          connection: { serial: "emu-1", token: "tok" },
+          warnings: ["Application names may be unavailable in listApps: denied"],
+        }),
+        dispose: async (c) => {
+          disposedConn = c;
+        },
+        deviceEpochMs: async () => Date.now(),
+        page: async () => "com.demo/.MainActivity",
+        tree: async () => "[1080x2400 rotation=0]",
+        shot: async () => ({
+          bytes: Buffer.from([1]),
+          meta: { width: 1, height: 1, format: "png" },
+        }),
+        apps: async () => [],
+        launch: async () => "com.demo/.MainActivity",
+        stop: async () => {},
+        openUrl: async (_c, u) => u,
+        paste: async (_c, t) => t,
+        pressKey: async (_c, k) => k,
+        perform: async () => "ok",
+        waitTransient: async () => ({ matched: false, timedOut: true, elapsedMs: 10 }),
+        uiSignals: async () => emptyUiSignals(),
+        pollCrashes: async () => ({ reports: [], maxEpochMs: null }),
+        pollSystemEvents: async (_c, _since, _tracked, _page, env) => ({
+          events: [],
+          anrs: [],
+          watchdogs: [
+            {
+              timestampMs: 1_700_000_000_500,
+              app: "com.ios.demo",
+              pid: 99,
+              terminationCode: "0x8badf00d",
+              reason: "failed to scene-update in time",
+              stack: ["0 CoreFoundation 0x100"],
+            },
+          ],
+          maxEpochMs: 1_700_000_000_500,
+          updatedEnv: env,
+          discoveredPackages: [],
+        }),
+      };
+
+      const sm = new SessionManager((platform) => {
+        seenPlatforms.push(platform);
+        return fakeProvider;
+      });
+      const { session } = await sm.start({
+        platform: "android",
+        goal: "test",
+        workspace_root: tmpDir,
+      });
+      expect(seenPlatforms).toEqual(["android"]);
+      expect(session.warnings).toContain("Application names may be unavailable in listApps: denied");
+      expect("ensureAppListPermission" in fakeProvider).toBe(false);
+
+      const polled = await session.pollDeviceEvents(session.currentPage);
+      const wdEv = polled.newEvents.find((e) => e.kind === "watchdog");
+      expect(wdEv).toBeDefined();
+      expect(wdEv?.pkg).toBe("com.ios.demo");
+      expect(wdEv?.pid).toBe(99);
+      expect(wdEv?.detail).toContain("0x8badf00d");
+      expect(wdEv?.detail).toContain("watchdog-0001.log");
+
+      const traceRows = fs
+        .readFileSync(session.runDir.tracePath(), "utf8")
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+      expect(
+        traceRows.some(
+          (r) => r.type === "event" && r.kind === "watchdog" && r.log === "logs/watchdog-0001.log",
+        ),
+      ).toBe(true);
+
+      // Internal SessionManager.start supports platform: "ios" via providerFactory
+      await sm.start({
+        platform: "ios",
+        goal: "test ios routing",
+        workspace_root: tmpDir,
+      });
+      expect(seenPlatforms).toEqual(["android", "ios"]);
+      expect(disposedConn).toEqual({ serial: "emu-1", token: "tok" });
+
+      sm.stop();
+
+      // Default providerFactory resolves Android & iOS providers and rejects unsupported platforms without leaving orphan runs/
+      expect(createDefaultProvider("android")).toBeInstanceOf(AndroidProvider);
+      expect(createDefaultProvider("ios")).toBeInstanceOf(IosSimulatorProvider);
+      const unsupportedTmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-sm-unsupported-"));
+      try {
+        const defaultSm = new SessionManager();
+        await expect(
+          defaultSm.start({
+            platform: "unknown" as TargetPlatform,
+            goal: "unsupported",
+            workspace_root: unsupportedTmp,
+          }),
+        ).rejects.toMatchObject({ code: "invalid_argument" });
+        expect(fs.existsSync(path.join(unsupportedTmp, "runs"))).toBe(false);
+      } finally {
+        fs.rmSync(unsupportedTmp, { recursive: true, force: true });
+      }
+      expect(emptyEnvBaseline()).toEqual({
+        orientation: null,
+        screenState: null,
+        networkState: null,
+      });
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("builds platform-isolated API references and mismatch notices for Android and iOS", () => {
+    const server = new TeaServer();
+    expect(SERVER_INSTRUCTIONS.length).toBeLessThanOrEqual(600);
+
+    const iosRef = buildApiReference(server, "ios");
+    expect(iosRef).toContain("appId");
+    expect(iosRef).toContain("bundle ID");
+    expect(iosRef).toContain('"home" | "enter" | "backspace"');
+    expect(iosRef).toContain("single-step append");
+    expect(iosRef).not.toContain("append?: boolean");
+    expect(iosRef).toContain("tea.paste(");
+    expect(iosRef).toContain("hittable");
+    expect(iosRef).toContain("value");
+    expect(iosRef).toContain("SpringBoard");
+    expect(iosRef).toContain("safe-area");
+    expect(iosRef).toContain("warning");
+    expect(iosRef).toContain("bundleId");
+    expect(iosRef).toContain(".ips");
+    expect(iosRef).toContain("Watchdog");
+    for (const androidOnly of [
+      "ACTION_SET_TEXT",
+      "recents",
+      "notifications",
+      "entries",
+      "ANR",
+      "Android",
+      "clickable",
+      "inputType",
+    ]) {
+      expect(iosRef, `iOS API reference leaked Android-only term ${androidOnly}`).not.toContain(
+        androidOnly,
+      );
+    }
+
+    const androidWithMismatch = buildApiReference(server, "android", {
+      requestedPlatform: "ios",
+    });
+    expect(androidWithMismatch).toContain("ios");
+    expect(androidWithMismatch).toContain("android");
+    expect(androidWithMismatch).toContain("ACTION_SET_TEXT");
+    expect(androidWithMismatch).toContain("package name");
+    expect(androidWithMismatch).toContain("clickable");
+  });
+
+  it("preserves rapid state-family toggling in mergeAndDedupe while deduping bursts across >6 intervening events and respecting component", () => {
+    const t0 = 1_700_000_200_000;
+
+    // Keyboard toggling within 1.5s MUST be preserved
+    const kbEvents = mergeAndDedupe([
+      { epochMs: t0, kind: "keyboard_shown", pkg: null, component: null, pid: null, detail: "" },
+      { epochMs: t0 + 200, kind: "keyboard_hidden", pkg: null, component: null, pid: null, detail: "" },
+      { epochMs: t0 + 400, kind: "keyboard_shown", pkg: null, component: null, pid: null, detail: "" },
+    ]).events;
+    expect(kbEvents.map((e) => e.kind)).toEqual([
+      "keyboard_shown",
+      "keyboard_hidden",
+      "keyboard_shown",
+    ]);
+
+    // Page toggling A -> B -> A -> B within 1.5s MUST be preserved
+    const pageToggle = mergeAndDedupe([
+      { epochMs: t0, kind: "page_changed", pkg: "com.demo", component: "com.demo/.B", pid: null, detail: ".A -> .B" },
+      { epochMs: t0 + 300, kind: "page_changed", pkg: "com.demo", component: "com.demo/.A", pid: null, detail: ".B -> .A" },
+      { epochMs: t0 + 600, kind: "page_changed", pkg: "com.demo", component: "com.demo/.B", pid: null, detail: ".A -> .B" },
+    ]).events;
+    expect(pageToggle.map((e) => e.detail)).toEqual([".A -> .B", ".B -> .A", ".A -> .B"]);
+
+    // Duplicate notification separated by >6 unrelated events within 1.5s IS deduped
+    const burst = [
+      { epochMs: t0, kind: "notification" as const, pkg: "com.app", component: null, pid: null, detail: '"Ping"' },
+      ...Array.from({ length: 8 }, (_, i) => ({
+        epochMs: t0 + 50 * (i + 1),
+        kind: "toast" as const,
+        pkg: "com.other",
+        component: null,
+        pid: null,
+        detail: `"T${i}"`,
+      })),
+      { epochMs: t0 + 500, kind: "notification" as const, pkg: "com.app", component: null, pid: null, detail: '"Ping"' },
+    ];
+    const dedupedBurst = mergeAndDedupe(burst).events;
+    expect(dedupedBurst.filter((e) => e.kind === "notification")).toHaveLength(1);
+
+    // Same kind/pkg/detail but distinct component within 1.5s is NOT deduped
+    const diffComp = mergeAndDedupe([
+      { epochMs: t0, kind: "window_changed", pkg: "com.app", component: "com.app/.DialogA", pid: null, detail: "Popup" },
+      { epochMs: t0 + 100, kind: "window_changed", pkg: "com.app", component: "com.app/.DialogB", pid: null, detail: "Popup" },
+    ]).events;
+    expect(diffComp).toHaveLength(2);
+  });
+
+  it("recovers eventBaselinePage in pollDeviceEvents after null startup refreshPage and survives partial telemetry rejection", async () => {
+    let crashShouldReject = false;
+    const session = new Session({
+      id: "s-recover",
+      platform: "android",
+      provider: {
+        async page() {
+          return null;
+        },
+        async pollCrashes() {
+          if (crashShouldReject) throw new Error("logcat transient failure");
+          return { reports: [], maxEpochMs: null };
+        },
+        async pollSystemEvents(
+          _c: unknown,
+          _since: number,
+          _tracked: ReadonlySet<string>,
+          _baseline: string | null,
+          envBaseline: unknown,
+        ) {
+          return {
+            events: [
+              {
+                epochMs: Date.now(),
+                kind: "toast" as const,
+                pkg: "com.demo",
+                component: null,
+                pid: null,
+                detail: '"Still received"',
+              },
+            ],
+            anrs: [],
+            watchdogs: [],
+            maxEpochMs: null,
+            updatedEnv: envBaseline,
+            discoveredPackages: [],
+          };
+        },
+        async uiSignals() {
+          return { nowEpochMs: Date.now(), keyboardVisible: false, events: [] };
+        },
+      } as unknown as DeviceProvider,
+      connection: { serial: "D1", token: "T1" },
+      runDir: {
+        workspaceRoot: "/tmp/ws",
+        saveCrashLog: () => ({ absPath: "", relPath: "", runRelPath: "" }),
+        saveAnrLog: () => ({ absPath: "", relPath: "", runRelPath: "" }),
+        saveWatchdogLog: () => ({ absPath: "", relPath: "", runRelPath: "" }),
+        appendTrace: () => {},
+      } as unknown as RunDir,
+      goal: "baseline recovery",
+      trackedPackages: new Set(),
+      epochMs: Date.now(),
+      warnings: [],
+    });
+
+    // Startup refreshPage returned null -> baseline starts null
+    await session.refreshPage();
+    expect(session.currentPage).toBeNull();
+    expect(session.eventBaselinePage).toBeNull();
+
+    // Observe PageA (must NOT mutate eventBaselinePage)
+    session.observePage("com.demo/.PageA");
+    expect(session.eventBaselinePage).toBeNull();
+
+    // First pollDeviceEvents recovers baseline to PageA without synthesizing null->PageA,
+    // and still collects events from pollSystemEvents even if pollCrashes rejects!
+    crashShouldReject = true;
+    const poll1 = await session.pollDeviceEvents(session.currentPage);
+    expect(session.eventBaselinePage).toBe("com.demo/.PageA");
+    expect(poll1.newEvents.some((e) => e.kind === "page_changed")).toBe(false);
+    expect(poll1.newEvents.some((e) => e.kind === "toast" && e.detail === '"Still received"')).toBe(true);
+
+    // Subsequent navigation to PageB now emits synthetic page_changed .PageA -> .PageB
+    crashShouldReject = false;
+    session.observePage("com.demo/.PageB");
+    const poll2 = await session.pollDeviceEvents(session.currentPage);
+    expect(
+      poll2.newEvents.some(
+        (e) => e.kind === "page_changed" && e.detail.includes(".PageA -> .PageB"),
+      ),
+    ).toBe(true);
+    expect(session.eventBaselinePage).toBe("com.demo/.PageB");
+  });
+
+  it("resolves adb, helper apk, and apkVersion via config.ts env overrides and metadata files", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-config-test-"));
+    const prevEnv = {
+      TEA_ADB: process.env.TEA_ADB,
+      ADB: process.env.ADB,
+      ANDROID_HOME: process.env.ANDROID_HOME,
+      ANDROID_SDK_ROOT: process.env.ANDROID_SDK_ROOT,
+      TEA_HELPER_APK: process.env.TEA_HELPER_APK,
+    };
+    try {
+      // resolveAdb respects TEA_ADB > ADB > ANDROID_HOME/platform-tools/adb
+      process.env.TEA_ADB = "/custom/tea-adb";
+      process.env.ADB = "/custom/adb";
+      expect(resolveAdb()).toBe("/custom/tea-adb");
+
+      delete process.env.TEA_ADB;
+      expect(resolveAdb()).toBe("/custom/adb");
+
+      delete process.env.ADB;
+      const fakeSdk = path.join(tmp, "sdk");
+      const exe = process.platform === "win32" ? "adb.exe" : "adb";
+      const fakeAdb = path.join(fakeSdk, "platform-tools", exe);
+      fs.mkdirSync(path.dirname(fakeAdb), { recursive: true });
+      fs.writeFileSync(fakeAdb, "#!/bin/sh\n");
+      process.env.ANDROID_HOME = fakeSdk;
+      delete process.env.ANDROID_SDK_ROOT;
+      expect(resolveAdb()).toBe(fakeAdb);
+
+      // resolveApk respects TEA_HELPER_APK when file exists and returns null when missing
+      const apkDir = path.join(tmp, "apk-out");
+      fs.mkdirSync(apkDir, { recursive: true });
+      const apkPath = path.join(apkDir, "app-debug.apk");
+      fs.writeFileSync(apkPath, "apk-bytes");
+
+      process.env.TEA_HELPER_APK = apkPath;
+      expect(resolveApk()).toBe(apkPath);
+
+      process.env.TEA_HELPER_APK = path.join(tmp, "does-not-exist.apk");
+      expect(resolveApk()).toBeNull();
+
+      // apkVersion reads sibling output-metadata.json
+      expect(apkVersion(apkPath)).toBeNull();
+      fs.writeFileSync(
+        path.join(apkDir, "output-metadata.json"),
+        JSON.stringify({ elements: [{ versionName: "1.2.3" }] }),
+      );
+      expect(apkVersion(apkPath)).toBe("1.2.3");
+
+      fs.writeFileSync(path.join(apkDir, "output-metadata.json"), "{ invalid json");
+      expect(apkVersion(apkPath)).toBeNull();
+    } finally {
+      for (const [k, v] of Object.entries(prevEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});

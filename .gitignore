@@ -1,0 +1,14 @@
+# 临时讨论稿，不纳入版本管理
+docs/temp/
+.superpowers/
+
+# 系统与工具
+.DS_Store
+node_modules/
+dist/
+*.tsbuildinfo
+coverage/
+*.log
+.env
+__pycache__/
+*.py[cod]
