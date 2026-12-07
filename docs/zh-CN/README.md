@@ -24,6 +24,7 @@
   <img src="https://img.shields.io/badge/MCP_SDK-v2-0EA5E9?style=flat-square" alt="MCP SDK v2" />
   <img src="https://img.shields.io/badge/Android-已可用-10B981?style=flat-square&logo=android&logoColor=white" alt="Android 已可用" />
   <img src="https://img.shields.io/badge/iOS-开发中-F59E0B?style=flat-square&logo=apple&logoColor=white" alt="iOS 开发中" />
+  <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue?style=flat-square" alt="License: Apache-2.0" /></a>
 </p>
 
 <br />
@@ -147,7 +148,7 @@ timeline:
 ### 1. 构建 TEA 与 Android Helper
 
 ```bash
-git clone <your-repo-url> && cd TEA
+git clone https://github.com/cipherTing/TEA.git && cd TEA
 npm install && npm run build
 cd apps/android-helper && ./gradlew assembleRelease && cd ../..
 ```
@@ -356,3 +357,9 @@ npm run verify
 ## 致谢
 
 特别感谢 **DSH 的 CUA（Computer Use Agent）** 为 TEA 提供了核心架构灵感——尤其是单轮 `run_code` REPL 编排范式、按需内联图像与结构化值的 `inspect(...)` 机制，以及克制诚实的单原语工程哲学。
+
+---
+
+## 开源协议
+
+本项目基于 [Apache License 2.0](../../LICENSE) 开源。

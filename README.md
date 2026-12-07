@@ -24,6 +24,7 @@
   <img src="https://img.shields.io/badge/MCP_SDK-v2-0EA5E9?style=flat-square" alt="MCP SDK v2" />
   <img src="https://img.shields.io/badge/Android-Ready-10B981?style=flat-square&logo=android&logoColor=white" alt="Android Ready" />
   <img src="https://img.shields.io/badge/iOS-In_Development-F59E0B?style=flat-square&logo=apple&logoColor=white" alt="iOS In Development" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue?style=flat-square" alt="License: Apache-2.0" /></a>
 </p>
 
 <br />
@@ -147,7 +148,7 @@ Four design guarantees make `tea_run_code` safe and predictable in real QA loops
 ### 1. Build TEA and the Android Helper
 
 ```bash
-git clone <your-repo-url> && cd TEA
+git clone https://github.com/cipherTing/TEA.git && cd TEA
 npm install && npm run build
 cd apps/android-helper && ./gradlew assembleRelease && cd ../..
 ```
@@ -356,3 +357,9 @@ Technical specifications in [`docs/development/`](docs/development/README.md):
 ## Acknowledgments
 
 Special thanks to **DSH's CUA (Computer Use Agent)** for inspiring TEA's core architecture — in particular the single-turn `run_code` REPL orchestration model, selective `inspect(...)` value and image inspection pipeline, and honest single-primitive engineering philosophy.
+
+---
+
+## License
+
+Licensed under the [Apache License 2.0](LICENSE).
