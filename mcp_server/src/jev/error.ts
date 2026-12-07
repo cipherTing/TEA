@@ -1,4 +1,4 @@
-import { JevError } from "@tea/jev-adapter";
+import { JevError } from "./adapter/index.js";
 import { DeviceError } from "../device/types.js";
 
 export type ErrorCode =

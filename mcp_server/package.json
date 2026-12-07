@@ -1,9 +1,35 @@
 {
   "name": "tea-mcp",
   "version": "0.1.0",
-  "private": true,
   "type": "module",
   "description": "TEA MCP server for mobile UI automation, semantic/visual controls, timeline, and hierarchical App Map",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cipherTing/TEA.git",
+    "directory": "mcp_server"
+  },
+  "homepage": "https://github.com/cipherTing/TEA#readme",
+  "bugs": {
+    "url": "https://github.com/cipherTing/TEA/issues"
+  },
+  "keywords": [
+    "mcp",
+    "mobile-testing",
+    "android",
+    "ai-agent",
+    "automation",
+    "tea"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "dist",
+    "apks",
+    "README.md",
+    "LICENSE"
+  ],
   "main": "./dist/main.js",
   "bin": {
     "tea-mcp": "./dist/main.js"
@@ -13,12 +39,14 @@
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.typecheck.json",
-    "build": "tsc && node -e \"require('node:fs').chmodSync('dist/main.js', 0o755)\"",
+    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc && node -e \"require('node:fs').chmodSync('dist/main.js', 0o755)\"",
     "test": "vitest run"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "^2.4.0",
-    "@tea/jev-adapter": "*",
+    "@openrouter/sdk": "^1.5.139",
+    "@typesafe-ai/sdk": "^0.7.0",
+    "sharp": "^0.34.2",
     "typescript": "^5.8.3",
     "zod": "^4.2.0"
   },

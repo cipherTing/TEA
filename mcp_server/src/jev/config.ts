@@ -6,7 +6,7 @@ import {
   isValidApiKey,
   isValidBaseUrl,
   resolveAdapterConfig,
-} from "@tea/jev-adapter";
+} from "./adapter/index.js";
 import { redactSensitiveText } from "./error.js";
 
 export function parseProviderValue(raw: string, source: string): JevProvider {

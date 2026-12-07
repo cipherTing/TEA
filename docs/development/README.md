@@ -15,13 +15,12 @@ TEA（Test Engineer Anything）：面向 App 的自动化测试与操作框架�
 | TEA MCP | `mcp_server/` | 对 Agent 暴露 **5 个顶层工具**（`preflight`、`landing`、`tea_get_api_reference`、`tea_run_code`、`tea_reset`），统一纯 `content[]` 返回协议（无 `outputSchema` / `structuredContent`），内置隔离持久 TS/JS 代码运行器与 `TeaKernel` 内核（会话、观察、动作、应用生命周期、视觉定位与本地 App Map 查询） |
 | 测试 APK | `apps/android-helper/` | 无头纯原生设备侧执行层（无 Activity/AndroidX/Compose/前台通知）：无障碍能力、手势、截图与紧凑树 dump（始终剔除无障碍覆盖层，默认保留全部应用窗口、弹窗、权限框、输入法与聚焦的系统面板、仅剔除未聚焦的系统窗口如常驻状态栏/导航栏，多窗口 Z-order 排序与 `[window ...]` 头、方向性 `clipped=<edges>` 与 `... off-screen <dir>` 折叠，不对外输出 `scroll=`/`scrollable`） |
 | iOS Helper | `apps/ios-helper/` | iOS Simulator 原生 XCTest 执行层（`Packages/TeaIosCore`、`Host/`、`Runner/`、`TeaIosHelper.xcodeproj` 与 `scripts/build-simulator.sh`）：环回 HTTP 协议、物理像素坐标、`SpringBoard` 窗口归并、安全区滑动裁剪与 `.ips` Crash/Watchdog 诊断（待 live Simulator E2E 后开放 MCP `"ios"`） |
-| Jev 兼容层 | `jev_adapter/` | `@tea/jev-adapter`：统一适配官方 `@typesafe-ai/sdk`（`typesafe`）与 `@openrouter/sdk`（`openrouter`），负责图片缩放校验与预览头注入 |
-| Jev 集成 | `mcp_server/src/jev/`、`vision.ts` | `tea.fastFindByImage` 亚秒级纯视觉元素定位（单目标快捷或 1..8 并发命名目标，复用 `ScreenshotHandle` 并直连 `tea.click`） |
+| Jev 集成与兼容层 | `mcp_server/src/jev/`、`vision.ts` | 内置 `adapter/` 统一适配官方 `@typesafe-ai/sdk`（`typesafe`）与 `@openrouter/sdk`（`openrouter`），负责图片缩放校验、预览头注入与 `tea.fastFindByImage` 亚秒级纯视觉元素定位（单目标快捷或 1..8 并发命名目标，复用 `ScreenshotHandle` 并直连 `tea.click`） |
 | 任务目录 | `mcp_server/src/run-dir.ts` | 创建本轮任务目录，保存全链路 `trace.jsonl`、`shots/` 实拍截图、`trees/` 界面树快照与 `logs/` 崩溃/ANR/Watchdog 日志（`landing` 与会话替换均永久留存） |
 | TEA Skill | `skills/tea/` | 整合开场测试方案确认门、5 工具 + `tea_run_code` 测试执行、统一 `tea.swipe` 主动探索、`tea.fastFindByImage` 4 类痛点定位与结果交付（档案维护直接引用 `tea-archive`） |
 | TEA 档案 Skill | `skills/tea-archive/` | 独立负责 Page/Feature 两层 App 档案建档、单页 `## 测试注意` 与 `notes/general.md` 作用域分流、整理与 `check_notes.py` 自检 |
 
-仅有一个 TypeScript / Node.js 22+ `tea-mcp` 服务（通过本地 `tea-mcp` CLI bin / `node mcp_server/dist/main.js` 启动），通过 npm workspaces 依赖 `jev_adapter/`。语义树与视觉两条路线共存，严格遵守诚实工程哲学（P0 最高优先级）；独立 `jev_mcp/` 与旧版 Rust 实现均已移除。
+仅有一个 TypeScript / Node.js 22+ `tea-mcp` 服务（通过 `npx -y tea-mcp` / `node mcp_server/dist/main.js` 启动），Jev 视觉兼容层已内聚至 `mcp_server/src/jev/adapter/`。语义树与视觉两条路线共存，严格遵守诚实工程哲学（P0 最高优先级）；独立 `jev_mcp/` 与旧版 Rust 实现均已移除。
 
 ## 当前状态
 

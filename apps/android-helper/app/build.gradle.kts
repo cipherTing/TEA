@@ -1,6 +1,46 @@
+import org.gradle.api.GradleException
+
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.serialization)
+}
+
+val teaVersionCodeRaw = providers.gradleProperty("teaVersionCode").orNull?.trim()
+val teaVersionCode = if (teaVersionCodeRaw.isNullOrEmpty()) {
+    1
+} else {
+    teaVersionCodeRaw.toIntOrNull()?.takeIf { it > 0 }
+        ?: throw GradleException("Invalid -PteaVersionCode='$teaVersionCodeRaw': expected positive integer.")
+}
+
+val teaVersionNameRaw = providers.gradleProperty("teaVersionName").orNull?.trim()
+val teaVersionName = if (teaVersionNameRaw.isNullOrEmpty()) "1.0" else teaVersionNameRaw
+
+val requireReleaseSigning =
+    providers.environmentVariable("TEA_REQUIRE_RELEASE_SIGNING").orNull?.trim().equals("true", ignoreCase = true)
+val keystorePath = providers.environmentVariable("ANDROID_KEYSTORE_PATH").orNull?.trim().orEmpty()
+val keystorePassword = providers.environmentVariable("ANDROID_KEYSTORE_PASSWORD").orNull?.trim().orEmpty()
+val keyAliasValue = providers.environmentVariable("ANDROID_KEY_ALIAS").orNull?.trim().orEmpty()
+val keyPasswordValue = providers.environmentVariable("ANDROID_KEY_PASSWORD").orNull?.trim().orEmpty()
+
+val signingEnvEntries = mapOf(
+    "ANDROID_KEYSTORE_PATH" to keystorePath,
+    "ANDROID_KEYSTORE_PASSWORD" to keystorePassword,
+    "ANDROID_KEY_ALIAS" to keyAliasValue,
+    "ANDROID_KEY_PASSWORD" to keyPasswordValue,
+)
+val presentSigningVars = signingEnvEntries.filterValues { it.isNotEmpty() }.keys
+val missingSigningVars = signingEnvEntries.filterValues { it.isEmpty() }.keys
+val hasReleaseSigning = missingSigningVars.isEmpty()
+
+if ((requireReleaseSigning || presentSigningVars.isNotEmpty()) && !hasReleaseSigning) {
+    throw GradleException(
+        "Incomplete Android release signing configuration. Missing environment variable(s): " +
+            missingSigningVars.joinToString(", "),
+    )
+}
+if (hasReleaseSigning && !file(keystorePath).isFile) {
+    throw GradleException("ANDROID_KEYSTORE_PATH does not point to an existing file: $keystorePath")
 }
 
 android {
@@ -10,21 +50,42 @@ android {
         applicationId = "dev.tea.androidhelper"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = teaVersionCode
+        versionName = teaVersionName
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(keystorePath)
+                storePassword = keystorePassword
+                keyAlias = keyAliasValue
+                keyPassword = keyPasswordValue
+            }
+        }
+    }
+
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
     }
 
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            vcsInfo.include = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            // Use the local debug keystore by default so `assembleRelease` emits a directly
-            // installable `app-release.apk`; override with a release signingConfig in CI releases.
-            signingConfig = signingConfigs.getByName("debug")
+            // Local dev defaults to the debug keystore so `assembleRelease` stays installable;
+            // CI releases set TEA_REQUIRE_RELEASE_SIGNING=true + ANDROID_KEYSTORE_* to enforce release signing.
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
     compileOptions {

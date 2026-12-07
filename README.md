@@ -101,16 +101,10 @@ timeline:
 
 ## Quick Start
 
-**Prerequisites**: Node.js `>= 22` · Android `adb` · JDK 17 + Android SDK *(optional: Python 3 for doc checks)*
-
-```bash
-git clone https://github.com/cipherTing/TEA.git && cd TEA
-npm install && npm run build
-cd apps/android-helper && ./gradlew assembleRelease && cd ../..
-```
+**Prerequisites**: Node.js `>= 22` · Android `adb` *(optional: Python 3 for doc checks — no JDK or Android SDK needed)*
 
 > [!NOTE]
-> `adb` and the built APK are auto-detected; `preflight` installs and verifies the helper on your device automatically.
+> `tea-mcp` bundles the signed Android Helper APK; `preflight` automatically installs and upgrades it on your connected device.
 
 **1. Register the MCP server** (Cursor / Antigravity / standard MCP clients):
 
@@ -118,8 +112,8 @@ cd apps/android-helper && ./gradlew assembleRelease && cd ../..
 {
   "mcpServers": {
     "tea": {
-      "command": "node",
-      "args": ["/path/to/TEA/mcp_server/dist/main.js"]
+      "command": "npx",
+      "args": ["-y", "tea-mcp"]
     }
   }
 }
@@ -128,25 +122,27 @@ cd apps/android-helper && ./gradlew assembleRelease && cd ../..
 <details>
 <summary>Other MCP clients (Claude Code, VS Code, Codex CLI, OpenCode)</summary>
 
-- **Claude Code**: `claude mcp add tea -- node /path/to/TEA/mcp_server/dist/main.js`
-- **VS Code**: `code --add-mcp '{"name":"tea","command":"node","args":["/path/to/TEA/mcp_server/dist/main.js"]}'`
+- **Claude Code**: `claude mcp add tea -- npx -y tea-mcp`
+- **VS Code**: `code --add-mcp '{"name":"tea","command":"npx","args":["-y","tea-mcp"]}'`
 - **Codex CLI** (`~/.codex/config.toml`):
   ```toml
   [mcp_servers.tea]
-  command = "node"
-  args = ["/path/to/TEA/mcp_server/dist/main.js"]
+  command = "npx"
+  args = ["-y", "tea-mcp"]
   ```
 - **OpenCode** (`opencode.json`):
   ```json
-  { "mcp": { "tea": { "type": "local", "command": ["node", "/path/to/TEA/mcp_server/dist/main.js"] } } }
+  { "mcp": { "tea": { "type": "local", "command": ["npx", "-y", "tea-mcp"] } } }
   ```
 
 </details>
 
 **2. Install the companion skills** (plan confirmation gate, test reports &amp; App Map maintenance):
 
+Download `tea-skills-v*.zip` from [GitHub Releases](https://github.com/cipherTing/TEA/releases) and extract `tea/` and `tea-archive/` into your agent's skills directory (for example `~/.claude/skills/`):
+
 ```bash
-cp -R skills/tea skills/tea-archive ~/.claude/skills/
+unzip tea-skills-v*.zip -d ~/.claude/skills/
 ```
 
 <details>
@@ -161,6 +157,22 @@ UI tree automation works out of the box with no API keys. If you also want visua
 | `JEV_BASE_URL` | Yes | `https://api.typesafe.ai` or `https://openrouter.ai` |
 | `JEV_MODEL` | Yes | `jev-latest` or `typesafe/jev-latest` |
 | `JEV_TIMEOUT_MS` / `JEV_LONG_CONTEXT` | No | Default `10000` / `true` |
+
+</details>
+
+<details>
+<summary>Build from source (for contributors)</summary>
+
+Requires Node.js `>= 22`, JDK 17, and Android SDK:
+
+```bash
+git clone https://github.com/cipherTing/TEA.git && cd TEA
+npm install && npm run build
+cd apps/android-helper && ./gradlew assembleRelease && cd ../..
+cp -R skills/tea skills/tea-archive ~/.claude/skills/
+```
+
+Point your MCP client to `node /path/to/TEA/mcp_server/dist/main.js`.
 
 </details>
 

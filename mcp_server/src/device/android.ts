@@ -5,7 +5,7 @@ import {
   currentAbortSignal,
   isAbortLikeError,
 } from "../abort.js";
-import { apkVersion, resolveAdb, resolveApk } from "../config.js";
+import { type ApkVersionInfo, apkVersionInfo, resolveAdb, resolveApk } from "../config.js";
 import { Frame } from "../observation.js";
 import type { PressKey } from "../params.js";
 import { AppInfo } from "../reply.js";
@@ -761,16 +761,26 @@ export class AndroidProvider implements DeviceProvider {
       if (extSignal?.aborted) {
         throw DeviceError.timeout("Device preparation cancelled.");
       }
-      const localVer = apkVersion(apk);
-      if (installedVer && localVer && localVer !== installedVer) {
-        needsInstall = true;
+      const localVer = apkVersionInfo(apk);
+      if (installedVer && localVer) {
+        const codeMismatch =
+          installedVer.versionCode !== null &&
+          localVer.versionCode !== null &&
+          installedVer.versionCode !== localVer.versionCode;
+        const nameMismatch =
+          installedVer.versionName !== null &&
+          localVer.versionName !== null &&
+          installedVer.versionName !== localVer.versionName;
+        if (codeMismatch || nameMismatch) {
+          needsInstall = true;
+        }
       }
     }
 
     if (needsInstall) {
       if (!apk) {
         throw DeviceError.command(
-          "Helper APK not found; build apps/android-helper or set TEA_HELPER_APK.",
+          "Helper APK not found; reinstall tea-mcp, build apps/android-helper, or set TEA_HELPER_APK.",
         );
       }
       let out: ExecResult;
@@ -781,7 +791,18 @@ export class AndroidProvider implements DeviceProvider {
         throw DeviceError.unreachable(err instanceof Error ? err.message : String(err));
       }
       if (!out.success) {
-        throw DeviceError.command(`Helper installation failed: ${out.stderr}`);
+        const combined = `${out.stderr}\n${out.stdout}`.trim();
+        if (combined.includes("INSTALL_FAILED_UPDATE_INCOMPATIBLE")) {
+          throw DeviceError.command(
+            `Helper installation failed because the existing ${HELPER_PKG} on device ${serial} was signed with a different signing key (for example, switching from a local debug build to an official release). Run \`adb -s ${serial} uninstall ${HELPER_PKG}\` once, then retry preflight.`,
+          );
+        }
+        if (combined.includes("INSTALL_FAILED_VERSION_DOWNGRADE")) {
+          throw DeviceError.command(
+            `Helper installation failed because a newer helper version is already installed on device ${serial}. Upgrade tea-mcp or run \`adb -s ${serial} uninstall ${HELPER_PKG}\` once, then retry preflight.`,
+          );
+        }
+        throw DeviceError.command(`Helper installation failed: ${combined || "unknown error"}`);
       }
     }
 
@@ -1093,14 +1114,28 @@ export class AndroidProvider implements DeviceProvider {
     return out.stdout;
   }
 
-  private async installedVersion(serial: string): Promise<string | null> {
+  private async installedVersion(serial: string): Promise<ApkVersionInfo | null> {
     try {
       const out = await this.adbShell(serial, `dumpsys package ${HELPER_PKG}`);
+      let versionCode: number | null = null;
+      let versionName: string | null = null;
       for (const line of out.split(/\r?\n/)) {
         const trimmed = line.trim();
-        if (trimmed.startsWith("versionName=")) {
-          return trimmed.slice("versionName=".length).trim();
+        if (versionCode === null) {
+          const m = /\bversionCode=(\d+)/.exec(trimmed);
+          if (m) {
+            const parsed = Number.parseInt(m[1]!, 10);
+            if (Number.isInteger(parsed) && parsed > 0) versionCode = parsed;
+          }
         }
+        if (versionName === null) {
+          const m = /\bversionName=(\S+)/.exec(trimmed);
+          if (m?.[1]) versionName = m[1].trim();
+        }
+        if (versionCode !== null && versionName !== null) break;
+      }
+      if (versionCode !== null || versionName !== null) {
+        return { versionCode, versionName };
       }
     } catch {
       // Ignore

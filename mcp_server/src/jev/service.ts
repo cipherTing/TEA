@@ -5,7 +5,7 @@ import {
   Question,
   QuestionBuilder,
   SystemOneResponse,
-} from "@tea/jev-adapter";
+} from "./adapter/index.js";
 import { McpJevConfig, resolveJevConfig } from "./config.js";
 import { ToolError } from "./error.js";
 

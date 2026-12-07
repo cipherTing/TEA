@@ -26,10 +26,9 @@ TEA/
 │  ├─ failure.ts               # 平台中立错误码目录（含 unsupported_key）与精确恢复建议
 │  ├─ run-dir.ts               # 当前工作目录 runs/<id>/（trace.jsonl、shots/、trees/、logs/ 含 crash/anr/watchdog）持久化留痕管理
 │  ├─ vision.ts                # `tea.fastFindByImage` 参数校验、`ScreenshotHandle` 校验与 `locate` 点击参数提取
-│  ├─ jev/                     # 视觉定位配置诊断（`JEV_*`）、脱敏错因映射与 `JevService.locate` 封装
+│  ├─ jev/                     # 视觉定位配置诊断（`JEV_*`）、脱敏错因映射、`JevService.locate` 与内置 `adapter/`（`@typesafe-ai/sdk` / `@openrouter/sdk` 兼容层）
 │  ├─ map/                     # App Map 解析、增量缓存、Page/Feature 两层图谱、溯源校验与 BFS 路由
 │  └─ config.ts / reply.ts
-├─ jev_adapter/                # `@tea/jev-adapter`：官方 @typesafe-ai/sdk 与 @openrouter/sdk 兼容层
 ├─ apps/android-helper/        # 无头原生 Android Helper APK（纯 Framework SDK + Ktor CIO，零 AndroidX/Compose，多窗口 Z-order、方向性 clipped/off-screen 与单元测试）
 ├─ apps/ios-helper/            # 无头 iOS Simulator Helper（Packages/TeaIosCore 纯 Swift 包、Host/、Runner/ XCTest HTTP 驱动、TeaIosHelper.xcodeproj、scripts/build-simulator.sh）
 ├─ docs/development/
@@ -46,7 +45,7 @@ TEA/
 
 完整职责、安全边界、数据流和错误处理见 [执行框架](architecture.md)。工具与 `TeaKernel` 仅通过 `device/types.ts` 定义的 `DeviceProvider` 契约及 `SessionManager` 注入的适配实现（`AndroidProvider` `device/android.ts` 与 `IosSimulatorProvider` `device/ios-simulator.ts`；对外 MCP `PlatformSchema` 暂保持 `["android"]`，待 iOS Simulator 联调实测验证后开放）操作设备；`tea-repl-worker` 子进程不持有宿主机 `env` 也不直触文件系统，所有特权/设备 IO 全部通过 IPC 回宿主机 `TeaKernel` 执行。
 
-根目录使用 npm workspaces 同时管理 `mcp_server/` 与 `jev_adapter/`。
+根目录通过 npm workspaces 管理单一发版包 `mcp_server/`（`tea-mcp`）。
 
 `skills/tea/` 保存测试执行 Skill（`SKILL.md` 与 `references/test-results.md`）；`skills/tea-archive/` 保存独立的档案建档与整理 Skill（`SKILL.md`、`references/app-map.md` 与 `scripts/check_notes.py`），`tea` 通过相对路径直接引用 `tea-archive`，零重复定义。
 

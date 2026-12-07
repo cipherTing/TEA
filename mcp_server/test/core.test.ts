@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { apkVersion, resolveAdb, resolveApk } from "../src/config.js";
+import { apkVersion, apkVersionInfo, resolveAdb, resolveApk } from "../src/config.js";
 import { errorDetail } from "../src/failure.js";
 import { SERVER_INSTRUCTIONS, buildApiReference } from "../src/guidance.js";
 import { formatDelaySec } from "../src/kernel.js";
@@ -897,14 +897,49 @@ describe("core stateless utilities", () => {
 
       // apkVersion reads sibling output-metadata.json
       expect(apkVersion(apkPath)).toBeNull();
+      expect(apkVersionInfo(apkPath)).toBeNull();
       fs.writeFileSync(
         path.join(apkDir, "output-metadata.json"),
-        JSON.stringify({ elements: [{ versionName: "1.2.3" }] }),
+        JSON.stringify({ elements: [{ versionCode: 100, versionName: "1.2.3" }] }),
       );
       expect(apkVersion(apkPath)).toBe("1.2.3");
+      expect(apkVersionInfo(apkPath)).toEqual({ versionCode: 100, versionName: "1.2.3" });
+
+      fs.writeFileSync(
+        path.join(apkDir, "output-metadata.json"),
+        JSON.stringify({ elements: [{ versionName: "1.2.4" }] }),
+      );
+      expect(apkVersionInfo(apkPath)).toEqual({ versionCode: null, versionName: "1.2.4" });
 
       fs.writeFileSync(path.join(apkDir, "output-metadata.json"), "{ invalid json");
       expect(apkVersion(apkPath)).toBeNull();
+      expect(apkVersionInfo(apkPath)).toBeNull();
+
+      // resolveApk falls back to bundled <packageDir>/apks/app-release.apk when workspace builds are absent
+      delete process.env.TEA_HELPER_APK;
+      const emptyDir = path.join(tmp, "empty-workspace");
+      const fakePkg = path.join(tmp, "fake-pkg");
+      fs.mkdirSync(emptyDir, { recursive: true });
+      fs.mkdirSync(path.join(fakePkg, "apks"), { recursive: true });
+      const bundledApk = path.join(fakePkg, "apks", "app-release.apk");
+      fs.writeFileSync(bundledApk, "bundled-apk");
+      expect(resolveApk({ cwd: emptyDir, repoDir: emptyDir, packageDir: fakePkg })).toBe(bundledApk);
+
+      // Workspace build overrides bundled APK when present
+      const wsApk = path.join(
+        emptyDir,
+        "apps",
+        "android-helper",
+        "app",
+        "build",
+        "outputs",
+        "apk",
+        "release",
+        "app-release.apk",
+      );
+      fs.mkdirSync(path.dirname(wsApk), { recursive: true });
+      fs.writeFileSync(wsApk, "workspace-apk");
+      expect(resolveApk({ cwd: emptyDir, repoDir: emptyDir, packageDir: fakePkg })).toBe(wsApk);
     } finally {
       for (const [k, v] of Object.entries(prevEnv)) {
         if (v === undefined) delete process.env[k];

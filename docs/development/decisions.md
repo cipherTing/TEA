@@ -69,7 +69,7 @@ TEA 全栈（MCP 契约、执行内核、REPL 运行时、设备 Helper、App Ma
 
 ## 框架方向
 
-- **Jev 收敛为纯视觉精准定位内核能力**（`@tea/jev-adapter` + `mcp_server/src/jev/` + `vision.ts`）：在环境变量完备时通过极简单一入口 `tea.fastFindByImage(...)` 暴露（支持单目标快捷与同屏 1～8 命名目标并发，输出统一像素坐标并直连 `tea.click()`，消费 `ScreenshotHandle` 句柄，拒绝通用问答滥用）；环境未完整配置时由 `preflight` `<system-reminder>`、`tea_get_api_reference` 与 `tea.getCapabilities()` 如实标注不可用，调用时报错 `vision_not_configured`。
+- **Jev 收敛为纯视觉精准定位内核能力**（`mcp_server/src/jev/` 含内置 `adapter/` + `vision.ts`）：在环境变量完备时通过极简单一入口 `tea.fastFindByImage(...)` 暴露（支持单目标快捷与同屏 1～8 命名目标并发，输出统一像素坐标并直连 `tea.click()`，消费 `ScreenshotHandle` 句柄，拒绝通用问答滥用）；环境未完整配置时由 `preflight` `<system-reminder>`、`tea_get_api_reference` 与 `tea.getCapabilities()` 如实标注不可用，调用时报错 `vision_not_configured`。
 
 ## 明确不做
 

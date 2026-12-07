@@ -101,16 +101,10 @@ timeline:
 
 ## 安装与上手
 
-**环境要求**：Node.js `>= 22` · Android `adb` · JDK 17 + Android SDK *（可选：Python 3，用于校验档案格式）*
-
-```bash
-git clone https://github.com/cipherTing/TEA.git && cd TEA
-npm install && npm run build
-cd apps/android-helper && ./gradlew assembleRelease && cd ../..
-```
+**环境要求**：Node.js `>= 22` · Android `adb` *（可选：Python 3，用于校验档案格式；无需安装 JDK 或 Android SDK）*
 
 > [!NOTE]
-> `adb` 与编译生成的 APK 会自动探测；执行 `preflight` 时会自动安装并校验设备端 Helper。
+> `tea-mcp` 已内置签名后的 Android Helper APK；执行 `preflight` 时会自动安装并按版本覆盖升级设备端 Helper。
 
 **1. 注册 MCP 服务**（Cursor / Antigravity / 标准 MCP 客户端）：
 
@@ -118,8 +112,8 @@ cd apps/android-helper && ./gradlew assembleRelease && cd ../..
 {
   "mcpServers": {
     "tea": {
-      "command": "node",
-      "args": ["/path/to/TEA/mcp_server/dist/main.js"]
+      "command": "npx",
+      "args": ["-y", "tea-mcp"]
     }
   }
 }
@@ -128,25 +122,27 @@ cd apps/android-helper && ./gradlew assembleRelease && cd ../..
 <details>
 <summary>其他客户端配置（Claude Code、VS Code、Codex CLI、OpenCode）</summary>
 
-- **Claude Code**：`claude mcp add tea -- node /path/to/TEA/mcp_server/dist/main.js`
-- **VS Code**：`code --add-mcp '{"name":"tea","command":"node","args":["/path/to/TEA/mcp_server/dist/main.js"]}'`
+- **Claude Code**：`claude mcp add tea -- npx -y tea-mcp`
+- **VS Code**：`code --add-mcp '{"name":"tea","command":"npx","args":["-y","tea-mcp"]}'`
 - **Codex CLI**（`~/.codex/config.toml`）：
   ```toml
   [mcp_servers.tea]
-  command = "node"
-  args = ["/path/to/TEA/mcp_server/dist/main.js"]
+  command = "npx"
+  args = ["-y", "tea-mcp"]
   ```
 - **OpenCode**（`opencode.json`）：
   ```json
-  { "mcp": { "tea": { "type": "local", "command": ["node", "/path/to/TEA/mcp_server/dist/main.js"] } } }
+  { "mcp": { "tea": { "type": "local", "command": ["npx", "-y", "tea-mcp"] } } }
   ```
 
 </details>
 
 **2. 安装配套工作流 Skills**（开启方案确认门、测试报告模板与应用档案维护）：
 
+前往 [GitHub Releases](https://github.com/cipherTing/TEA/releases) 下载 `tea-skills-v*.zip`，解压其中的 `tea/` 与 `tea-archive/` 到你的 Agent Skills 目录（例如 `~/.claude/skills/`）：
+
 ```bash
-cp -R skills/tea skills/tea-archive ~/.claude/skills/
+unzip tea-skills-v*.zip -d ~/.claude/skills/
 ```
 
 <details>
@@ -161,6 +157,22 @@ cp -R skills/tea skills/tea-archive ~/.claude/skills/
 | `JEV_BASE_URL` | 是 | `https://api.typesafe.ai` 或 `https://openrouter.ai` |
 | `JEV_MODEL` | 是 | `jev-latest` 或 `typesafe/jev-latest` |
 | `JEV_TIMEOUT_MS` / `JEV_LONG_CONTEXT` | 否 | 默认 `10000` / `true` |
+
+</details>
+
+<details>
+<summary>从源码构建（面向开发者）</summary>
+
+需要 Node.js `>= 22`、JDK 17 与 Android SDK：
+
+```bash
+git clone https://github.com/cipherTing/TEA.git && cd TEA
+npm install && npm run build
+cd apps/android-helper && ./gradlew assembleRelease && cd ../..
+cp -R skills/tea skills/tea-archive ~/.claude/skills/
+```
+
+MCP 配置指向 `node /path/to/TEA/mcp_server/dist/main.js` 即可。
 
 </details>
 

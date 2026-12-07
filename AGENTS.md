@@ -33,7 +33,7 @@
 
 ## 跨产物一致性（硬性）
 
-- `SKILL`（`skills/tea/`、`skills/tea-archive/` 及 `references/`）、自检脚本（`skills/tea-archive/scripts/`）、MCP 服务端与视觉适配层（`mcp_server/`、`jev_adapter/`，含工具实现、参数/描述 schema、校验逻辑与构建产物）、平台 Helper（`apps/android-helper/`、`apps/ios-helper/`）以及配套文档和测试属于同一套契约。
+- `SKILL`（`skills/tea/`、`skills/tea-archive/` 及 `references/`）、自检脚本（`skills/tea-archive/scripts/`）、MCP 服务端与内置视觉适配层（`mcp_server/`，含工具实现、参数/描述 schema、校验逻辑与构建产物）、平台 Helper（`apps/android-helper/`、`apps/ios-helper/`）以及配套文档和测试属于同一套契约。
 - 凡涉及规范、目录结构、YAML 字段、工具行为或措辞调整，必须全盘排查并同步更新所有关联产物，严禁只改一处、遗漏其余联动位置。
 - 每次契约类修改后，必须按影响范围联动执行对应验证（脚本自检、TypeScript 构建与单测 `npm run build` / `npm test`、Python 单测 `python3 -m unittest`、相关平台 Helper 单测/构建、`tools/list` 回读及关键词扫描），确认各产物之间无自相矛盾或旧范式残留。
 

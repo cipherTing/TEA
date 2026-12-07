@@ -1,12 +1,17 @@
+import { readFileSync } from "node:fs";
 import { McpServer, type ServerContext } from "@modelcontextprotocol/server";
 import { SERVER_INSTRUCTIONS } from "./guidance.js";
 import { decodeFileUri } from "./map/cache.js";
 import { TeaServer } from "./server.js";
 import { registerTeaTools } from "./tools.js";
 
+const PACKAGE_META = JSON.parse(
+  readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+) as { name?: string; version?: string };
+
 export const SERVER_INFO = {
-  name: "tea-mcp",
-  version: "0.1.0",
+  name: PACKAGE_META.name?.trim() || "tea-mcp",
+  version: PACKAGE_META.version?.trim() || "0.0.0",
   title: "TEA Mobile UI Testing Server",
 } as const;
 

@@ -12,3 +12,12 @@ coverage/
 .env
 __pycache__/
 *.py[cod]
+
+# 发布签名与打包暂存产物（严禁入库）
+*.jks
+*.keystore
+*.p12
+*.tgz
+mcp_server/apks/
+mcp_server/README.md
+mcp_server/LICENSE

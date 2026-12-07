@@ -10,8 +10,8 @@ import {
   JevError,
   MAX_IMAGE_PIXELS,
   MAX_IMAGE_SIDE,
-} from "../src/index.js";
-import type { JsonValue } from "../src/types.js";
+} from "../../src/jev/adapter/index.js";
+import type { JsonValue } from "../../src/jev/adapter/types.js";
 
 const PNG_SIG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
 const JPEG_SIG = Uint8Array.from([0xff, 0xd8, 0xff, 1, 2, 3]);

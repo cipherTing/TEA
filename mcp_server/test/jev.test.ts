@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { JevClient, JevError } from "@tea/jev-adapter";
+import { JevClient, JevError } from "../src/jev/adapter/index.js";
 import { DeviceError } from "../src/device/types.js";
 import { inspectJevConfig, resolveJevConfig } from "../src/jev/config.js";
 import { redactSensitiveText, ToolError } from "../src/jev/error.js";

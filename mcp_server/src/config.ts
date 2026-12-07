@@ -3,9 +3,24 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-function repoRoot(): string {
+export interface ApkVersionInfo {
+  versionCode: number | null;
+  versionName: string | null;
+}
+
+export interface ResolveApkOptions {
+  cwd?: string;
+  packageDir?: string;
+  repoDir?: string;
+}
+
+function packageRoot(): string {
   const here = path.dirname(fileURLToPath(import.meta.url));
-  return path.resolve(here, "..", "..");
+  return path.resolve(here, "..");
+}
+
+function repoRoot(): string {
+  return path.resolve(packageRoot(), "..");
 }
 
 export function resolveAdb(): string {
@@ -29,14 +44,14 @@ export function resolveAdb(): string {
   return "adb";
 }
 
-export function resolveApk(): string | null {
+export function resolveApk(opts?: ResolveApkOptions): string | null {
   const explicit = process.env.TEA_HELPER_APK?.trim();
   if (explicit) {
     const p = path.resolve(explicit);
     return existsSync(p) ? p : null;
   }
 
-  const bases = [process.cwd(), repoRoot()];
+  const bases = [opts?.cwd ?? process.cwd(), opts?.repoDir ?? repoRoot()];
   const rels = [
     path.join("apps", "android-helper", "app", "build", "outputs", "apk", "debug", "app-debug.apk"),
     path.join("apps", "android-helper", "app", "build", "outputs", "apk", "release", "app-release.apk"),
@@ -50,19 +65,37 @@ export function resolveApk(): string | null {
       }
     }
   }
+
+  const bundled = path.join(opts?.packageDir ?? packageRoot(), "apks", "app-release.apk");
+  if (existsSync(bundled)) {
+    return bundled;
+  }
   return null;
 }
 
-export function apkVersion(apkPath: string): string | null {
+export function apkVersionInfo(apkPath: string): ApkVersionInfo | null {
   const metaPath = path.join(path.dirname(apkPath), "output-metadata.json");
   if (!existsSync(metaPath)) return null;
   try {
     const meta = JSON.parse(readFileSync(metaPath, "utf8")) as {
-      elements?: Array<{ versionName?: string }>;
+      elements?: Array<{ versionCode?: unknown; versionName?: unknown }>;
     };
-    const v = meta.elements?.[0]?.versionName?.trim();
-    return v || null;
+    const elem = meta.elements?.[0];
+    const versionCode =
+      typeof elem?.versionCode === "number" && Number.isInteger(elem.versionCode) && elem.versionCode > 0
+        ? elem.versionCode
+        : null;
+    const versionName =
+      typeof elem?.versionName === "string" && elem.versionName.trim()
+        ? elem.versionName.trim()
+        : null;
+    if (versionCode === null && versionName === null) return null;
+    return { versionCode, versionName };
   } catch {
     return null;
   }
+}
+
+export function apkVersion(apkPath: string): string | null {
+  return apkVersionInfo(apkPath)?.versionName ?? null;
 }

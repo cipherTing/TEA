@@ -9,7 +9,7 @@ import {
   normalizeTypeSafeError,
   parseRetryAfterMs,
   resolveAdapterConfig,
-} from "../src/index.js";
+} from "../../src/jev/adapter/index.js";
 
 describe("jev_adapter config & error helpers", () => {
   it("requires explicit provider, baseUrl, and model and validates inputs", () => {

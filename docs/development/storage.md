@@ -12,7 +12,7 @@
 | `TEA_HELPER_APK` | 自动探测 | helper APK 路径 |
 | `TEA_IOS_HELPER_CACHE_DIR` | `~/.TEA/ios-helper/<version>-<arch>-<xcodeTag>` | iOS Simulator Helper 构建缓存目录 |
 
-APK 自动探测顺序：`TEA_HELPER_APK` → `<cwd>/apps/android-helper/app/build/outputs/apk/{debug,release}/...` → `<repo>/apps/android-helper/...`。adb 自动探测：`TEA_ADB` / `ADB` → `ANDROID_HOME` / `ANDROID_SDK_ROOT` / `$HOME/Library/Android/sdk` / `$HOME/Android/Sdk` → `PATH` 里的 `adb`。
+APK 自动探测顺序：`TEA_HELPER_APK` → `<cwd>/apps/android-helper/app/build/outputs/apk/{debug,release}/...` → `<repo>/apps/android-helper/...` → npm 包内置 `<pkg>/apks/app-release.apk`。adb 自动探测：`TEA_ADB` / `ADB` → `ANDROID_HOME` / `ANDROID_SDK_ROOT` / `$HOME/Library/Android/sdk` / `$HOME/Android/Sdk` → `PATH` 里的 `adb`。
 
 ## Jev 环境配置
 
