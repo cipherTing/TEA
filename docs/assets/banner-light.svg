@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 216" width="1200" height="216" role="img" aria-label="TEA — Test Engineer Anything Banner">
+  <defs>
+    <linearGradient id="bgL" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="65%" stop-color="#F8FAFC"/>
+      <stop offset="100%" stop-color="#ECFDF5"/>
+    </linearGradient>
+    <radialGradient id="glowL" cx="88%" cy="45%" r="36%">
+      <stop offset="0%" stop-color="#10B981" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#10B981" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="teaL" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#10B981"/>
+      <stop offset="100%" stop-color="#047857"/>
+    </linearGradient>
+    <linearGradient id="steamL" x1="0%" y1="100%" x2="0%" y2="0%">
+      <stop offset="0%" stop-color="#059669" stop-opacity="0.9"/>
+      <stop offset="100%" stop-color="#10B981" stop-opacity="0.18"/>
+    </linearGradient>
+    <linearGradient id="waveL" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#10B981" stop-opacity="0.15"/>
+      <stop offset="50%" stop-color="#059669" stop-opacity="0.85"/>
+      <stop offset="100%" stop-color="#10B981" stop-opacity="1"/>
+    </linearGradient>
+    <pattern id="gridL" width="28" height="28" patternUnits="userSpaceOnUse">
+      <path d="M 28 0 L 0 0 0 28" fill="none" stroke="#0F172A" stroke-opacity="0.04" stroke-width="1"/>
+    </pattern>
+  </defs>
+
+  <rect x="0.75" y="0.75" width="1198.5" height="214.5" rx="16" fill="url(#bgL)"/>
+  <rect x="0.75" y="0.75" width="1198.5" height="214.5" rx="16" fill="url(#gridL)"/>
+  <rect x="0.75" y="0.75" width="1198.5" height="214.5" rx="16" fill="url(#glowL)"/>
+  <rect x="0.75" y="0.75" width="1198.5" height="214.5" rx="16" fill="none" stroke="#D0D7DE" stroke-width="1.5"/>
+
+  <!-- Teacup Logo Mark (104x104) -->
+  <g transform="translate(56, 56)">
+    <rect x="0" y="0" width="104" height="104" rx="24" fill="#FFFFFF" stroke="#10B981" stroke-opacity="0.5" stroke-width="2"/>
+    <path d="M36 35 C36 29, 41 28, 41 22 C41 18.5, 39.5 16.5, 38 15" fill="none" stroke="url(#steamL)" stroke-width="3" stroke-linecap="round"/>
+    <path d="M48.5 32.5 C48.5 25.5, 54.5 24.5, 54.5 17.5 C54.5 14, 53 12, 51.5 10.5" fill="none" stroke="url(#steamL)" stroke-width="3.2" stroke-linecap="round"/>
+    <path d="M61 35 C61 30, 66 29, 66 23.5 C66 20.5, 64.5 18.5, 63 17" fill="none" stroke="url(#steamL)" stroke-width="2.7" stroke-linecap="round"/>
+    <path d="M22.5 43.5 H70 V60.5 C70 73 59.8 82 46.25 82 C32.7 82 22.5 73 22.5 60.5 Z" fill="#FFFFFF" stroke="#059669" stroke-width="3.4" stroke-linejoin="round"/>
+    <path d="M26.5 53.5 C34.5 50.5, 43 56.5, 52 53.5 C58.5 51.2, 63.5 52.5, 66 54.2 V60.5 C66 70.5 57.5 77.8 46.25 77.8 C35 77.8 26.5 70.5 26.5 60.5 Z" fill="url(#teaL)" fill-opacity="0.92"/>
+    <ellipse cx="46.25" cy="43.5" rx="23.75" ry="3.6" fill="#ECFDF5" stroke="#059669" stroke-width="2.4"/>
+    <path d="M70 48.5 H76.5 C82.5 48.5 86.5 52.5 86.5 58.2 C86.5 64 82.5 68 76.5 68 H69" fill="none" stroke="#059669" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M20 88.5 H74.5" stroke="#059669" stroke-opacity="0.65" stroke-width="3" stroke-linecap="round"/>
+  </g>
+
+  <!-- Title & Subtitle -->
+  <text x="188" y="108" fill="#0F172A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="54" font-weight="800" letter-spacing="1.8">TEA</text>
+  <rect x="322" y="72" width="2" height="38" rx="1" fill="#CBD5E1"/>
+  <text x="344" y="102" fill="#334155" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="25" font-weight="600" letter-spacing="-0.2">Test Engineer Anything</text>
+  <text x="190" y="144" fill="#059669" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="13.5" font-weight="600" letter-spacing="0.2">Agent-Native Mobile Automation · tea_run_code · MCP SDK v2</text>
+
+  <!-- Right-side Minimalist Execution Pulse Motif (pure graphic balance, zero text clutter) -->
+  <g transform="translate(835, 58)">
+    <!-- Subtle Horizontal Lanes -->
+    <line x1="0" y1="24" x2="305" y2="24" stroke="#E2E8F0" stroke-width="1.5" stroke-dasharray="4,4"/>
+    <line x1="0" y1="68" x2="305" y2="68" stroke="#D1FAE5" stroke-width="2"/>
+    <!-- Speed Trace -->
+    <path d="M 0 68 L 54 68 L 72 34 L 90 68 L 148 68 L 164 20 L 180 68 L 240 68 L 256 44 L 272 68 L 305 68" fill="none" stroke="url(#waveL)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    <!-- Signal Nodes -->
+    <circle cx="72" cy="34" r="4.5" fill="#FFFFFF" stroke="#059669" stroke-width="2.2"/>
+    <circle cx="164" cy="20" r="5" fill="#10B981"/>
+    <circle cx="256" cy="44" r="4.5" fill="#FFFFFF" stroke="#059669" stroke-width="2.2"/>
+    <circle cx="305" cy="68" r="5" fill="#059669"/>
+    <!-- Tiny Label Underneath -->
+    <text x="305" y="96" text-anchor="end" fill="#64748B" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="600">ANDROID READY · iOS IN DEV</text>
+  </g>
+</svg>
