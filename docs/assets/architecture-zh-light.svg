@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 500" width="1080" height="500" role="img" aria-label="TEA 三层系统架构">
+  <defs>
+    <marker id="g_ar_zhl" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/>
+    </marker>
+    <marker id="s_ar_zhl" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748B"/>
+    </marker>
+    <marker id="a_ar_zhl" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#F59E0B"/>
+    </marker>
+  </defs>
+
+  <rect x="0.75" y="0.75" width="1078.5" height="498.5" rx="14" fill="#FFFFFF" stroke="#D0D7DE" stroke-width="1.5"/>
+
+  <text x="34" y="42" fill="#0F172A" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="22" font-weight="700">TEA 三层系统架构</text>
+  <text x="236" y="41" fill="#64748B" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5">官方 MCP SDK v2 · 隔离持久 TS/JS REPL · 平台中立 DeviceProvider</text>
+
+  <!-- Layer 1 -->
+  <g transform="translate(34, 62)">
+    <rect x="0" y="0" width="1012" height="80" rx="10" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
+    <text x="18" y="24" fill="#0369A1" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700">第 1 层 · MCP 客户端与 5 个顶层工具（Stdio · 纯 content[] 协议）</text>
+    <g transform="translate(18, 36)" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12" font-weight="600">
+      <rect x="0" y="0" width="184" height="32" rx="6" fill="#FFFFFF" stroke="#94A3B8"/>
+      <text x="92" y="20.5" text-anchor="middle" fill="#0F172A">AI Agent + skills/tea</text>
+
+      <line x1="190" y1="16" x2="218" y2="16" stroke="#059669" stroke-width="1.8" marker-end="url(#g_ar_zhl)"/>
+
+      <rect x="224" y="0" width="104" height="32" rx="6" fill="#ECFDF5" stroke="#6EE7B7"/>
+      <text x="276" y="20.5" text-anchor="middle" fill="#047857">preflight</text>
+
+      <rect x="336" y="0" width="204" height="32" rx="6" fill="#ECFDF5" stroke="#6EE7B7"/>
+      <text x="438" y="20.5" text-anchor="middle" fill="#047857">tea_get_api_reference</text>
+
+      <rect x="548" y="0" width="150" height="32" rx="6" fill="#059669" stroke="#059669"/>
+      <text x="623" y="20.5" text-anchor="middle" fill="#FFFFFF">tea_run_code</text>
+
+      <rect x="706" y="0" width="114" height="32" rx="6" fill="#ECFDF5" stroke="#6EE7B7"/>
+      <text x="763" y="20.5" text-anchor="middle" fill="#047857">tea_reset</text>
+
+      <rect x="828" y="0" width="108" height="32" rx="6" fill="#ECFDF5" stroke="#6EE7B7"/>
+      <text x="882" y="20.5" text-anchor="middle" fill="#047857">landing</text>
+    </g>
+  </g>
+
+  <line x1="270" y1="142" x2="270" y2="170" stroke="#059669" stroke-width="1.8" marker-end="url(#g_ar_zhl)"/>
+  <line x1="640" y1="142" x2="640" y2="170" stroke="#059669" stroke-width="1.8" marker-end="url(#g_ar_zhl)"/>
+
+  <!-- Layer 2 -->
+  <g transform="translate(34, 174)">
+    <rect x="0" y="0" width="348" height="142" rx="10" fill="#F0FDF4" stroke="#6EE7B7" stroke-width="1.4"/>
+    <text x="16" y="26" fill="#059669" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">隔离持久化 REPL 子进程（node:vm）</text>
+    <text x="16" y="51" fill="#1E293B" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5">• env: {} 启动，宿主机密钥与 fs 完全不可见</text>
+    <text x="16" y="74" fill="#1E293B" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5">• TS 校验擦除类型，顶层变量跨轮持久保留</text>
+    <text x="16" y="97" fill="#1E293B" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5">• 内置全局 tea.*、parseTree()、inspect()</text>
+    <text x="16" y="120" fill="#475569" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5">• WeakMap 冻结截图句柄 + 硬超时 SIGKILL</text>
+
+    <line x1="352" y1="71" x2="394" y2="71" stroke="#059669" stroke-width="2" marker-start="url(#g_ar_zhl)" marker-end="url(#g_ar_zhl)"/>
+    <text x="373" y="61" text-anchor="middle" fill="#059669" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="700">IPC</text>
+
+    <rect x="400" y="0" width="352" height="142" rx="10" fill="#F0F9FF" stroke="#38BDF8" stroke-width="1.4"/>
+    <text x="416" y="26" fill="#0369A1" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">宿主唯一内核（TeaKernel + Session）</text>
+    <text x="416" y="51" fill="#1E293B" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5">• 承载 18 个异步 tea.* 单路径诚实原语</text>
+    <text x="416" y="74" fill="#1E293B" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5">• 按 clockOffsetMs 对齐生成统一 timeline:</text>
+    <text x="416" y="97" fill="#1E293B" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5">• 屏幕几何尺寸守卫 + uiTree 1 秒自动节流</text>
+    <text x="416" y="120" fill="#475569" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5">• 自动采集 Crash / ANR / Watchdog 诊断日志</text>
+
+    <line x1="756" y1="34" x2="782" y2="34" stroke="#64748B" stroke-width="1.6" marker-end="url(#s_ar_zhl)"/>
+    <line x1="756" y1="108" x2="782" y2="108" stroke="#64748B" stroke-width="1.6" marker-end="url(#s_ar_zhl)"/>
+
+    <rect x="788" y="0" width="224" height="65" rx="9" fill="#EEF2FF" stroke="#818CF8" stroke-width="1.2"/>
+    <text x="802" y="22" fill="#4338CA" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700">视觉定位（可选）</text>
+    <text x="802" y="40" fill="#1E293B" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5">tea.fastFindByImage()</text>
+    <text x="802" y="56" fill="#475569" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11.5">亚秒级 1–8 目标并发定位</text>
+
+    <rect x="788" y="77" width="224" height="65" rx="9" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
+    <text x="802" y="99" fill="#0F172A" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700">留痕产物与 App Map</text>
+    <text x="802" y="117" fill="#1E293B" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11.5">runs/ 追踪 · 截图 · 树</text>
+    <text x="802" y="133" fill="#475569" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11.5">projects/ 页面功能两层地图</text>
+  </g>
+
+  <path d="M 540 316 L 540 338 L 284 338 L 284 358" fill="none" stroke="#059669" stroke-width="1.8" marker-end="url(#g_ar_zhl)"/>
+  <path d="M 620 316 L 620 338 L 800 338 L 800 358" fill="none" stroke="#F59E0B" stroke-width="1.8" stroke-dasharray="5,4" marker-end="url(#a_ar_zhl)"/>
+  <rect x="476" y="325" width="208" height="25" rx="6" fill="#F8FAFC" stroke="#CBD5E1"/>
+  <text x="580" y="342" text-anchor="middle" fill="#1E293B" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12" font-weight="600">DeviceProvider 平台抽象层</text>
+
+  <!-- Layer 3 -->
+  <g transform="translate(34, 362)">
+    <rect x="0" y="0" width="494" height="110" rx="10" fill="#F0FDF4" stroke="#059669" stroke-width="1.5"/>
+    <rect x="404" y="12" width="76" height="24" rx="6" fill="#059669"/>
+    <text x="442" y="28" text-anchor="middle" fill="#FFFFFF" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700">已可用</text>
+    <text x="18" y="28" fill="#059669" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700">Android · AndroidProvider + 无头 Helper APK</text>
+    <text x="18" y="54" fill="#1E293B" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5">• 纯原生 Framework APK（零 AndroidX / Appium）</text>
+    <text x="18" y="76" fill="#1E293B" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5">• ADB forward 环回 HTTP + Token 鉴权通信</text>
+    <text x="18" y="98" fill="#475569" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5">• 多窗口 Z-order 紧凑树、Toast/通知与 Crash/ANR</text>
+
+    <rect x="518" y="0" width="494" height="110" rx="10" fill="#FFFBEB" stroke="#F59E0B" stroke-width="1.5" stroke-dasharray="6,4"/>
+    <rect x="876" y="12" width="122" height="24" rx="6" fill="#FEF3C7" stroke="#F59E0B"/>
+    <text x="937" y="28" text-anchor="middle" fill="#B45309" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700">开发中</text>
+    <text x="536" y="28" fill="#B45309" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700">iOS · iOS Provider + Helper</text>
+    <text x="536" y="58" fill="#1E293B" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5">• 开发中（apps/ios-helper/）</text>
+    <text x="536" y="82" fill="#475569" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5">• 暂未在 MCP 开放</text>
+  </g>
+</svg>

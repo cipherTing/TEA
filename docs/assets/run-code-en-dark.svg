@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 436" width="1080" height="436" role="img" aria-label="Traditional Tool-per-Step MCP vs. TEA tea_run_code">
+  <defs>
+    <linearGradient id="pill_rc_end" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#059669"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="0.75" y="0.75" width="1078.5" height="434.5" rx="14" fill="#0D1117" stroke="#30363D" stroke-width="1.5"/>
+
+  <text x="34" y="44" fill="#F0F6FC" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="22" font-weight="700">Traditional Tool-per-Step MCP vs. TEA tea_run_code</text>
+  <text x="34" y="70" fill="#9CA3AF" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="14">Same 5-step mobile test: openApp → click(&quot;Save&quot;) → waitTransient(&quot;Saved&quot;) → parseTree() → screenshot()</text>
+
+  <!-- Track 1: Traditional -->
+  <g transform="translate(34, 94)">
+    <rect x="0" y="0" width="1012" height="128" rx="11" fill="#161B22" stroke="#30363D" stroke-width="1.2"/>
+    <text x="18" y="28" fill="#FCA5A5" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700">TRADITIONAL TOOL-PER-STEP MCP</text>
+    <text x="994" y="28" text-anchor="end" fill="#FCA5A5" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700">6 LLM Round-Trips · ~20–35s</text>
+
+    <g transform="translate(18, 44)" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12" font-weight="600">
+      <rect x="0" y="0" width="110" height="36" rx="6" fill="#3B151A" stroke="#EF4444"/>
+      <text x="55" y="22.5" text-anchor="middle" fill="#FECACA">LLM Turn 1</text>
+      <rect x="116" y="0" width="44" height="36" rx="6" fill="#21262D"/>
+      <text x="138" y="22.5" text-anchor="middle" fill="#9CA3AF">open</text>
+
+      <rect x="166" y="0" width="110" height="36" rx="6" fill="#3B151A" stroke="#EF4444"/>
+      <text x="221" y="22.5" text-anchor="middle" fill="#FECACA">LLM Turn 2</text>
+      <rect x="282" y="0" width="44" height="36" rx="6" fill="#21262D"/>
+      <text x="304" y="22.5" text-anchor="middle" fill="#9CA3AF">tree</text>
+
+      <rect x="332" y="0" width="110" height="36" rx="6" fill="#3B151A" stroke="#EF4444"/>
+      <text x="387" y="22.5" text-anchor="middle" fill="#FECACA">LLM Turn 3</text>
+      <rect x="448" y="0" width="44" height="36" rx="6" fill="#21262D"/>
+      <text x="470" y="22.5" text-anchor="middle" fill="#9CA3AF">tap</text>
+
+      <rect x="498" y="0" width="110" height="36" rx="6" fill="#3B151A" stroke="#EF4444"/>
+      <text x="553" y="22.5" text-anchor="middle" fill="#FECACA">LLM Turn 4</text>
+      <rect x="614" y="0" width="44" height="36" rx="6" fill="#21262D"/>
+      <text x="636" y="22.5" text-anchor="middle" fill="#9CA3AF">poll</text>
+
+      <rect x="664" y="0" width="110" height="36" rx="6" fill="#3B151A" stroke="#EF4444"/>
+      <text x="719" y="22.5" text-anchor="middle" fill="#FECACA">LLM Turn 5</text>
+      <rect x="780" y="0" width="44" height="36" rx="6" fill="#21262D"/>
+      <text x="802" y="22.5" text-anchor="middle" fill="#9CA3AF">shot</text>
+
+      <rect x="830" y="0" width="146" height="36" rx="6" fill="#3B151A" stroke="#EF4444"/>
+      <text x="903" y="22.5" text-anchor="middle" fill="#FECACA">Turn 6 + XML</text>
+    </g>
+
+    <text x="18" y="108" fill="#9CA3AF" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13">Model round-trip latency dominates every tap; raw XML trees and full screenshots flood context every turn.</text>
+  </g>
+
+  <!-- Track 2: TEA -->
+  <g transform="translate(34, 238)">
+    <rect x="0" y="0" width="1012" height="170" rx="11" fill="#0A1B19" stroke="#10B981" stroke-width="1.5"/>
+    <text x="18" y="28" fill="#34D399" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700">TEA · tea_run_code (ISOLATED PERSISTENT TS/JS REPL)</text>
+    <text x="994" y="28" text-anchor="end" fill="#34D399" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700">1 LLM Turn · ~2–4s</text>
+
+    <g transform="translate(18, 44)" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12" font-weight="600">
+      <rect x="0" y="0" width="118" height="46" rx="7" fill="#0D1117" stroke="#34D399" stroke-width="1.3"/>
+      <text x="59" y="20" text-anchor="middle" fill="#34D399" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700">LLM Turn 1</text>
+      <text x="59" y="36" text-anchor="middle" fill="#8B949E" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11">send TS flow</text>
+
+      <line x1="122" y1="23" x2="140" y2="23" stroke="#34D399" stroke-width="2"/>
+      <polygon points="140,18 148,23 140,28" fill="#34D399"/>
+
+      <rect x="152" y="0" width="538" height="46" rx="7" fill="#0D1117" stroke="#10B981" stroke-width="1.2"/>
+      <rect x="158" y="6" width="88" height="34" rx="5" fill="url(#pill_rc_end)"/>
+      <text x="202" y="27" text-anchor="middle" fill="#041511">openApp()</text>
+
+      <rect x="252" y="6" width="76" height="34" rx="5" fill="url(#pill_rc_end)"/>
+      <text x="290" y="27" text-anchor="middle" fill="#041511">click()</text>
+
+      <rect x="334" y="6" width="102" height="34" rx="5" fill="url(#pill_rc_end)"/>
+      <text x="385" y="27" text-anchor="middle" fill="#041511">inputText()</text>
+
+      <rect x="442" y="6" width="136" height="34" rx="5" fill="url(#pill_rc_end)"/>
+      <text x="510" y="27" text-anchor="middle" fill="#041511">waitTransient()</text>
+
+      <rect x="584" y="6" width="100" height="34" rx="5" fill="#134E4A" stroke="#34D399" stroke-width="1.1"/>
+      <text x="634" y="27" text-anchor="middle" fill="#A7F3D0">parseTree()</text>
+
+      <line x1="694" y1="23" x2="712" y2="23" stroke="#34D399" stroke-width="2"/>
+      <polygon points="712,18 720,23 712,28" fill="#34D399"/>
+
+      <rect x="724" y="0" width="252" height="46" rx="7" fill="#111C2D" stroke="#38BDF8" stroke-width="1.2"/>
+      <text x="850" y="20" text-anchor="middle" fill="#7DD3FC" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700">Unified timeline: + Shots</text>
+      <text x="850" y="36" text-anchor="middle" fill="#8B949E" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11">clock-synced + inspect()</text>
+    </g>
+
+    <g transform="translate(18, 106)" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif">
+      <rect x="0" y="0" width="316" height="50" rx="8" fill="#0D1117" stroke="#30363D"/>
+      <text x="14" y="21" fill="#34D399" font-size="13" font-weight="700">1. Local Tree Filtering</text>
+      <text x="14" y="40" fill="#9CA3AF" font-size="12">Filter via parseTree(); send only key nodes.</text>
+
+      <rect x="330" y="0" width="316" height="50" rx="8" fill="#0D1117" stroke="#30363D"/>
+      <text x="344" y="21" fill="#34D399" font-size="13" font-weight="700">2. Selective Image Handles</text>
+      <text x="344" y="40" fill="#9CA3AF" font-size="12">screenshot() saves disk; pixels attach on inspect().</text>
+
+      <rect x="660" y="0" width="316" height="50" rx="8" fill="#0D1117" stroke="#30363D"/>
+      <text x="674" y="21" fill="#34D399" font-size="13" font-weight="700">3. Zero-Secret Sandbox</text>
+      <text x="674" y="40" fill="#9CA3AF" font-size="12">env: {} worker persists vars across turns.</text>
+    </g>
+  </g>
+</svg>

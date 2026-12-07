@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 236" width="1080" height="236" role="img" aria-label="TEA — Test Engineer Anything">
+  <defs>
+    <linearGradient id="bg_enl" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="62%" stop-color="#F8FAFC"/>
+      <stop offset="100%" stop-color="#ECFDF5"/>
+    </linearGradient>
+    <radialGradient id="glow_enl" cx="86%" cy="50%" r="36%">
+      <stop offset="0%" stop-color="#10B981" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#10B981" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="tea_enl" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#10B981"/>
+      <stop offset="100%" stop-color="#047857"/>
+    </linearGradient>
+    <linearGradient id="steam_enl" x1="0%" y1="100%" x2="0%" y2="0%">
+      <stop offset="0%" stop-color="#059669" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#10B981" stop-opacity="0.2"/>
+    </linearGradient>
+    <pattern id="grid_enl" width="28" height="28" patternUnits="userSpaceOnUse">
+      <path d="M 28 0 L 0 0 0 28" fill="none" stroke="#0F172A" stroke-opacity="0.035" stroke-width="1"/>
+    </pattern>
+  </defs>
+
+  <rect x="0.75" y="0.75" width="1078.5" height="234.5" rx="18" fill="url(#bg_enl)"/>
+  <rect x="0.75" y="0.75" width="1078.5" height="234.5" rx="18" fill="url(#grid_enl)"/>
+  <rect x="0.75" y="0.75" width="1078.5" height="234.5" rx="18" fill="url(#glow_enl)"/>
+  <rect x="0.75" y="0.75" width="1078.5" height="234.5" rx="18" fill="none" stroke="#D0D7DE" stroke-width="1.5"/>
+
+  <!-- Teacup Logo Mark (118x118) -->
+  <g transform="translate(46, 59)">
+    <rect x="0" y="0" width="118" height="118" rx="26" fill="#FFFFFF" stroke="#10B981" stroke-opacity="0.55" stroke-width="2"/>
+    <path d="M40.5 40 C40.5 33, 46.5 32, 46.5 25 C46.5 21, 44.5 18.5, 43 17" fill="none" stroke="url(#steam_enl)" stroke-width="3.3" stroke-linecap="round"/>
+    <path d="M55 37 C55 29, 62 28, 62 20 C62 16, 60 13.5, 58.5 12" fill="none" stroke="url(#steam_enl)" stroke-width="3.6" stroke-linecap="round"/>
+    <path d="M69 40 C69 34, 75 33, 75 26.5 C75 23, 73 21, 71.5 19" fill="none" stroke="url(#steam_enl)" stroke-width="3" stroke-linecap="round"/>
+    <path d="M25.5 49.5 H79.5 V68.5 C79.5 82.8 68 93 52.5 93 C37 93 25.5 82.8 25.5 68.5 Z" fill="#FFFFFF" stroke="#059669" stroke-width="3.8" stroke-linejoin="round"/>
+    <path d="M30 60.5 C39 57, 49 64, 59 60.5 C66.5 58, 72 59.5, 75 61.5 V68.5 C75 80 65.2 88.2 52.5 88.2 C39.8 88.2 30 80 30 68.5 Z" fill="url(#tea_enl)" fill-opacity="0.92"/>
+    <ellipse cx="52.5" cy="49.5" rx="27" ry="4" fill="#ECFDF5" stroke="#059669" stroke-width="2.6"/>
+    <path d="M79.5 55 H87 C93.8 55 98 59.5 98 66 C98 72.5 93.8 77 87 77 H78.5" fill="none" stroke="#059669" stroke-width="3.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M22.5 100.5 H84.5" stroke="#059669" stroke-opacity="0.65" stroke-width="3.3" stroke-linecap="round"/>
+  </g>
+
+  <!-- Primary Brand + Large Readable Value Proposition -->
+  <text x="192" y="96" fill="#0F172A" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="54" font-weight="800" letter-spacing="1.5">TEA</text>
+  <rect x="322" y="60" width="2" height="38" rx="1" fill="#CBD5E1"/>
+  <text x="342" y="90" fill="#475569" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="25" font-weight="600">Test Engineer Anything</text>
+
+  <text x="194" y="144" fill="#0F172A" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="24" font-weight="700">Fast Mobile Automation &amp; Testing for AI Agents</text>
+  <text x="194" y="178" fill="#475569" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" font-weight="500">Single-turn tea_run_code REPL + auto-compounding App Map.</text>
+
+  <!-- Right Graphic: Minimalist Code-to-Phone Automation Visual -->
+  <g transform="translate(792, 34)">
+    <!-- Code pill feeding into phone -->
+    <rect x="0" y="54" width="124" height="58" rx="11" fill="#F0FDF4" stroke="#6EE7B7" stroke-width="1.5"/>
+    <text x="62" y="79" text-anchor="middle" fill="#059669" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="13" font-weight="700">tea_run_code</text>
+    <text x="62" y="99" text-anchor="middle" fill="#475569" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="500">1 turn · multi-step</text>
+
+    <!-- Connector arrow -->
+    <line x1="128" y1="83" x2="152" y2="83" stroke="#059669" stroke-width="2.4" stroke-linecap="round"/>
+    <polygon points="150,77 161,83 150,89" fill="#059669"/>
+
+    <!-- Minimalist Smartphone Frame -->
+    <rect x="166" y="0" width="90" height="168" rx="18" fill="#FFFFFF" stroke="#94A3B8" stroke-width="2"/>
+    <rect x="173" y="10" width="76" height="148" rx="12" fill="#F8FAFC"/>
+    <!-- Dynamic island / speaker pill -->
+    <rect x="198" y="16" width="26" height="4" rx="2" fill="#94A3B8" opacity="0.6"/>
+    <!-- App UI wire blocks inside phone -->
+    <rect x="182" y="30" width="58" height="14" rx="4" fill="#E2E8F0"/>
+    <rect x="182" y="52" width="58" height="36" rx="6" fill="#E2E8F0"/>
+    <!-- Highlighted tapped CTA button -->
+    <rect x="182" y="96" width="58" height="22" rx="6" fill="#10B981"/>
+    <circle cx="222" cy="107" r="9" fill="none" stroke="#FFFFFF" stroke-width="1.8" opacity="0.9"/>
+    <circle cx="222" cy="107" r="3.2" fill="#FFFFFF"/>
+    <!-- Verified check toast pill at bottom of phone -->
+    <rect x="182" y="128" width="58" height="18" rx="5" fill="#ECFDF5" stroke="#059669" stroke-width="1"/>
+    <path d="M204 137 L209 141.5 L218 133" fill="none" stroke="#059669" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>
