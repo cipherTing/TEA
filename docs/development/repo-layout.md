@@ -37,7 +37,7 @@ TEA/
 ├─ tests/                      # Skill 脚本 Python 单元测试（test_check_notes.py）
 ├─ skills/                     # 面向 TEA 使用者的交付 Skill
 │  ├─ tea/                     # 测试执行、tea_run_code 编排、主动探测与结果交付（档案维护引用 tea-archive）
-│  └─ tea-archive/             # 独立 App 档案建档、维护、离线整理（Dreaming）与 check_notes.py 自检脚本
+│  └─ tea-archive/             # 独立 App 档案建档、维护、整理与 check_notes.py 自检脚本
 └─ .agents/skills/             # 仓库维护用 Skill
    └─ wikilink/                # 通用 Obsidian Wikilink 用法
 ```
@@ -48,7 +48,7 @@ TEA/
 
 根目录使用 npm workspaces 同时管理 `mcp_server/` 与 `jev_adapter/`。
 
-`skills/tea/` 保存测试执行 Skill（`SKILL.md` 与 `references/test-results.md`）；`skills/tea-archive/` 保存独立的档案建档与离线整理 Skill（`SKILL.md`、`references/app-map.md` 与 `scripts/check_notes.py`），`tea` 通过相对路径直接引用 `tea-archive`，零重复定义。
+`skills/tea/` 保存测试执行 Skill（`SKILL.md` 与 `references/test-results.md`）；`skills/tea-archive/` 保存独立的档案建档与整理 Skill（`SKILL.md`、`references/app-map.md` 与 `scripts/check_notes.py`），`tea` 通过相对路径直接引用 `tea-archive`，零重复定义。
 
 工作目录根下的 `projects/` 和 `runs/` 同级。`projects/<项目名>-<platform>/`（目录名必须以 `-android` 或 `-ios` 结尾）保存应用概览（`index.md`）、页面主干（`pages/`）、页面依附功能（`features/`）、截图副本（`screenshots/`）与应用级通用笔记（`notes/general.md`）。`runs/<run_id>/` 保存本轮 `trace.jsonl`、实拍截图 `shots/`、界面树快照 `trees/`、诊断日志 `logs/`（如 crash / ANR / watchdog）及交付报告 `result.md`。
 

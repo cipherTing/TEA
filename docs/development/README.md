@@ -19,7 +19,7 @@ TEA（Test Engineer Anything）：面向 App 的自动化测试与操作框架�
 | Jev 集成 | `mcp_server/src/jev/`、`vision.ts` | `tea.fastFindByImage` 亚秒级纯视觉元素定位（单目标快捷或 1..8 并发命名目标，复用 `ScreenshotHandle` 并直连 `tea.click`） |
 | 任务目录 | `mcp_server/src/run-dir.ts` | 创建本轮任务目录，保存全链路 `trace.jsonl`、`shots/` 实拍截图、`trees/` 界面树快照与 `logs/` 崩溃/ANR/Watchdog 日志（`landing` 与会话替换均永久留存） |
 | TEA Skill | `skills/tea/` | 整合开场测试方案确认门、5 工具 + `tea_run_code` 测试执行、统一 `tea.swipe` 主动探索、`tea.fastFindByImage` 4 类痛点定位与结果交付（档案维护直接引用 `tea-archive`） |
-| TEA 档案 Skill | `skills/tea-archive/` | 独立负责 Page/Feature 两层 App 档案建档、单页 `## 测试注意` 与 `notes/general.md` 作用域分流、离线整理（Dreaming）与 `check_notes.py` 自检 |
+| TEA 档案 Skill | `skills/tea-archive/` | 独立负责 Page/Feature 两层 App 档案建档、单页 `## 测试注意` 与 `notes/general.md` 作用域分流、整理与 `check_notes.py` 自检 |
 
 仅有一个 TypeScript / Node.js 22+ `tea-mcp` 服务（通过本地 `tea-mcp` CLI bin / `node mcp_server/dist/main.js` 启动），通过 npm workspaces 依赖 `jev_adapter/`。语义树与视觉两条路线共存，严格遵守诚实工程哲学（P0 最高优先级）；独立 `jev_mcp/` 与旧版 Rust 实现均已移除。
 
@@ -29,7 +29,7 @@ TEA（Test Engineer Anything）：面向 App 的自动化测试与操作框架�
 - helper 协议：HTTP over `adb forward`，18 条路由，见 `helper-protocol.md`
 - 工作目录与运行配置，见 `storage.md`
 - helper 侧已实现但未暴露到 MCP 的动作：`double_tap` / `drag` / `pinch`
-- 调用者文档：`skills/tea/` 负责测试执行、探索与结果交付，`skills/tea-archive/` 独立负责 App 档案建档、维护与离线整理。地图与探索方法平台中立，执行端的已支持范围仍见 MCP 工具说明。
+- 调用者文档：`skills/tea/` 负责测试执行、探索与结果交付，`skills/tea-archive/` 独立负责 App 档案建档、维护与整理。地图与探索方法平台中立，执行端的已支持范围仍见 MCP 工具说明。
 - 未实现：`app_state`（`openUrl` 已实现；退后台/切回通过 JS `pressKey("home") + setTimeout + openApp` 组合实现）
 
 ## 文件

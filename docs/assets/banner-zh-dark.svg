@@ -27,7 +27,6 @@
   <rect x="0.75" y="0.75" width="1078.5" height="226.5" rx="18" fill="url(#glow_bn_zhd)"/>
   <rect x="0.75" y="0.75" width="1078.5" height="226.5" rx="18" fill="none" stroke="#30363D" stroke-width="1.5"/>
 
-  <!-- Teacup Logo (114x114) -->
   <g transform="translate(46, 57)">
     <rect x="0" y="0" width="114" height="114" rx="25" fill="#0B2020" stroke="#10B981" stroke-opacity="0.55" stroke-width="2"/>
     <path d="M39 38.5 C39 32, 45 31, 45 24 C45 20.5, 43 18, 41.5 16.5" fill="none" stroke="url(#steam_bn_zhd)" stroke-width="3.2" stroke-linecap="round"/>
@@ -40,36 +39,30 @@
     <path d="M21.5 97 H82" stroke="#34D399" stroke-opacity="0.65" stroke-width="3.2" stroke-linecap="round"/>
   </g>
 
-  <!-- Title & Organic Value Prop -->
   <text x="188" y="92" fill="#F0F6FC" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="52" font-weight="800" letter-spacing="1.5">TEA</text>
   <rect x="316" y="57" width="2" height="36" rx="1" fill="#30363D"/>
   <text x="336" y="86" fill="#9CA3AF" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="24" font-weight="600">Test Engineer Anything</text>
 
   <text x="190" y="138" fill="#F0F6FC" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="23" font-weight="700">像真实测试工程师一样工作的移动端 AI 测试框架</text>
-  <text x="190" y="172" fill="#34D399" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" font-weight="600">测前查档 · 确认再动 · 单轮快测 · 留痕归档</text>
+  <text x="190" y="172" fill="#34D399" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" font-weight="600">查阅档案 · 确认方案 · 执行测试 · 输出与归档</text>
 
-  <!-- Right Graphic: Organic 3-Node Closed Loop Around Smartphone -->
   <g transform="translate(838, 22)">
-    <!-- Circular Orbit Loop -->
     <circle cx="96" cy="92" r="66" fill="none" stroke="#34D399" stroke-opacity="0.35" stroke-width="2" stroke-dasharray="6,5"/>
-    <!-- Directional loop arcs (3 clean curved segments) -->
     <path d="M 122 32 A 66 66 0 0 1 160 108" fill="none" stroke="#34D399" stroke-width="2.4" stroke-linecap="round"/>
     <path d="M 136 144 A 66 66 0 0 1 56 144" fill="none" stroke="#34D399" stroke-width="2.4" stroke-linecap="round"/>
     <path d="M 32 108 A 66 66 0 0 1 70 32" fill="none" stroke="#34D399" stroke-width="2.4" stroke-linecap="round"/>
 
-    <!-- Minimalist Phone in Center -->
     <rect x="75" y="54" width="42" height="76" rx="9" fill="#111827" stroke="#34D399" stroke-width="2"/>
     <rect x="89" y="60" width="14" height="3" rx="1.5" fill="#30363D"/>
     <rect x="81" y="70" width="30" height="22" rx="4" fill="#0A1B19" stroke="#10B981" stroke-width="1"/>
     <rect x="81" y="98" width="30" height="10" rx="3" fill="#10B981"/>
     <path d="M89 118 L94 122.5 L103 114" fill="none" stroke="#34D399" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
 
-    <!-- 3 Orbit Pills: Map / Run / Archive -->
     <rect x="60" y="10" width="72" height="28" rx="14" fill="#111827" stroke="#34D399" stroke-width="1.5"/>
     <text x="96" y="28.5" text-anchor="middle" fill="#F0F6FC" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">查档</text>
 
     <rect x="128" y="122" width="72" height="28" rx="14" fill="#06281E" stroke="#34D399" stroke-width="1.5"/>
-    <text x="164" y="140.5" text-anchor="middle" fill="#34D399" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">快测</text>
+    <text x="164" y="140.5" text-anchor="middle" fill="#34D399" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">测试</text>
 
     <rect x="-8" y="122" width="72" height="28" rx="14" fill="#111827" stroke="#38BDF8" stroke-width="1.5"/>
     <text x="28" y="140.5" text-anchor="middle" fill="#7DD3FC" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">归档</text>

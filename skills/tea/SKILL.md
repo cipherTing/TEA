@@ -1,6 +1,6 @@
 ---
 name: tea
-description: 使用 TEA 做应用自动化测试与探索并交付测试报告；新建、维护或离线整理 App 档案由独立 Skill `tea-archive` 承接。
+description: 使用 TEA 做应用自动化测试与探索并交付测试报告；新建、维护或整理 App 档案由独立 Skill `tea-archive` 承接。
 ---
 
 # TEA 自动化测试
