@@ -233,19 +233,27 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
                 }
             }
         }
-        val focused = findFocusedInput()
-        if (targetBox != null && command.target != null) {
-            val focusedBox = focused?.let(::nodeBoundsBox)
-            if (FocusTargetMatcher.isWrongFieldFocused(focusedBox, targetBox)) {
-                focused?.recycleCompat()
-                if (tryDirectRecoverySetText(command)) {
-                    return SimpleResponse(detail = "${if (command.append) "appended" else "set"} (${command.text.length} chars)")
-                }
-                throw HelperCommandException(
-                    ErrorCode.NO_FOCUS,
-                    "Tapped target did not acquire input focus; focus remains on a different field.",
-                )
-            }
+        val focused = if (command.target == null) {
+            awaitEditableFocus(
+                timeoutMs = command.timeoutMs ?: 1500L,
+                probe = { findFocusedInput() },
+                isEditable = { it.isEditable },
+                dispose = { it.recycleCompat() },
+            )
+        } else {
+            findFocusedInput()
+        }
+        if (command.target != null) {
+            return completeTargetedSetText(
+                focused = focused,
+                focusedBox = focused?.let(::nodeBoundsBox),
+                targetBox = targetBox,
+                text = command.text,
+                append = command.append,
+                tryDirectRecovery = { tryDirectRecoverySetText(command) },
+                applyOnFocused = { applySetText(wrapSetTextTarget(it), command.text, command.append) },
+                dispose = { it.recycleCompat() },
+            )
         }
         return try {
             applySetText(focused?.let(::wrapSetTextTarget), command.text, command.append)
@@ -478,6 +486,65 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
                     timedOut = true,
                     elapsedMs = elapsedMs,
                 )
+            }
+        }
+
+        internal suspend fun <T> awaitEditableFocus(
+            timeoutMs: Long,
+            pollIntervalMs: Long = 50L,
+            nowMs: () -> Long = { SystemClock.uptimeMillis() },
+            sleepMs: suspend (Long) -> Unit = { delay(it) },
+            probe: () -> T?,
+            isEditable: (T) -> Boolean,
+            dispose: (T) -> Unit = {},
+        ): T? {
+            val budgetMs = timeoutMs.coerceIn(0L, 2_500L)
+            val deadline = nowMs() + budgetMs
+            var latest = probe()
+            while ((latest == null || !isEditable(latest)) && nowMs() < deadline) {
+                val remaining = deadline - nowMs()
+                if (remaining <= 0L) break
+                latest?.let(dispose)
+                latest = null
+                sleepMs(minOf(pollIntervalMs, remaining))
+                latest = probe()
+            }
+            return latest
+        }
+
+        internal fun <T> completeTargetedSetText(
+            focused: T?,
+            focusedBox: BoundsBox?,
+            targetBox: BoundsBox?,
+            text: String,
+            append: Boolean,
+            tryDirectRecovery: () -> Boolean,
+            applyOnFocused: (T) -> CommandResult,
+            dispose: (T) -> Unit = {},
+        ): CommandResult {
+            if (focused == null) {
+                if (tryDirectRecovery()) {
+                    return SimpleResponse(detail = "${if (append) "appended" else "set"} (${text.length} chars)")
+                }
+                throw HelperCommandException(
+                    ErrorCode.NO_FOCUS,
+                    "Tapped target did not acquire input focus.",
+                )
+            }
+            if (targetBox != null && FocusTargetMatcher.isWrongFieldFocused(focusedBox, targetBox)) {
+                dispose(focused)
+                if (tryDirectRecovery()) {
+                    return SimpleResponse(detail = "${if (append) "appended" else "set"} (${text.length} chars)")
+                }
+                throw HelperCommandException(
+                    ErrorCode.NO_FOCUS,
+                    "Tapped target did not acquire input focus; focus remains on a different field.",
+                )
+            }
+            return try {
+                applyOnFocused(focused)
+            } finally {
+                dispose(focused)
             }
         }
 

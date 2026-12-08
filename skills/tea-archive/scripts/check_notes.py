@@ -46,7 +46,10 @@ DIV_OPEN_RE = re.compile(r"<div(?:\s|>|$)", re.IGNORECASE)
 DIV_CLOSE_RE = re.compile(r"</div\s*>", re.IGNORECASE)
 YAML_KEY_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*)\s*:(.*)$")
 ISO_TIMESTAMP_RE = re.compile(
-    r"^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-]\d{2}:\d{2})$"
+    r"^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?$"
+)
+TZ_SUFFIX_TIMESTAMP_RE = re.compile(
+    r"^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?\s*(?:[Zz]|[+-]\d{2}:?\d{2})$"
 )
 CREDENTIAL_REF_PREFIX = "credentials.yaml#/"
 HEX_LOWER_CHARS = set("0123456789abcdef")
@@ -71,17 +74,22 @@ def is_valid_iso_timestamp(value: str) -> bool:
     m = ISO_TIMESTAMP_RE.match(value)
     if not m:
         return False
-    date_part, hh, mm, ss, tz = m.groups()
+    date_part, hh, mm, ss = m.groups()
     if not is_valid_iso_date(date_part):
         return False
-    if not (0 <= int(hh) <= 23 and 0 <= int(mm) <= 59 and 0 <= int(ss) <= 59):
-        return False
-    if tz != "Z":
-        tz_h = int(tz[1:3])
-        tz_m = int(tz[4:6])
-        if not (0 <= tz_h <= 23 and 0 <= tz_m <= 59):
-            return False
-    return True
+    return 0 <= int(hh) <= 23 and 0 <= int(mm) <= 59 and 0 <= int(ss) <= 59
+
+
+def _timestamp_error_message(key: str, val_str: str) -> str:
+    if TZ_SUFFIX_TIMESTAMP_RE.match(val_str):
+        return (
+            f"{key} `{val_str}` 请直接写电脑本地时间（如 2026-12-03T12:00:00 或 2026-12-03 12:00:00），"
+            "不要带 UTC（Z）或时区偏移后缀"
+        )
+    return (
+        f"{key} `{val_str}` 须为合法的电脑本地时间戳"
+        "（如 2026-12-03T12:00:00 或 2026-12-03 12:00:00，不带时区后缀）"
+    )
 
 
 def is_valid_run_id(value: str) -> bool:
@@ -1222,7 +1230,7 @@ def _scan_run_result_md(
                         error(loc, f"run_id `{val_str}` 与所在运行目录 `{resolved_run.name}` 不一致")
                 elif req_key == "created_at":
                     if not is_valid_iso_timestamp(val_str):
-                        error(loc, f"created_at `{val_str}` 须为合法 ISO-8601 时间戳（如 2026-12-03T12:00:00+08:00 或 ...Z）")
+                        error(loc, _timestamp_error_message("created_at", val_str))
                 elif req_key == "status":
                     if val_str not in VALID_RESULT_STATUSES:
                         error(loc, f"status `{val_str}` 非法（仅允许：{' / '.join(sorted(VALID_RESULT_STATUSES))}）")
@@ -1247,7 +1255,7 @@ def _scan_run_result_md(
                         error(loc, f"`{opt_key}` 为空（不需要时直接省略）")
                     continue
                 if opt_key in ("started_at", "ended_at") and not is_valid_iso_timestamp(val_str):
-                    error(loc, f"{opt_key} `{val_str}` 须为合法 ISO-8601 时间戳（如 2026-12-03T12:00:00+08:00 或 ...Z）")
+                    error(loc, _timestamp_error_message(opt_key, val_str))
 
     # Body non-empty & relative Markdown link / image target existence check
     has_body = any(line.strip() for line in res_lines[body_start:])

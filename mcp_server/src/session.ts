@@ -94,8 +94,43 @@ export class Session {
     this.clockOffsetMs = opts.epochMs - Date.now();
   }
 
+  toDeviceEpochMs(hostEpochMs: number): number {
+    return Math.max(0, Math.round(hostEpochMs + this.clockOffsetMs));
+  }
+
   estimateDeviceEpochMs(): number {
-    return Math.max(0, Math.round(Date.now() + this.clockOffsetMs));
+    return this.toDeviceEpochMs(Date.now());
+  }
+
+  private drainProviderBufferedEvents(): TimelineEvent[] {
+    if (!this.provider.drainBufferedEvents) return [];
+    try {
+      return this.provider.drainBufferedEvents(this.connection, (hostMs) =>
+        this.toDeviceEpochMs(hostMs),
+      );
+    } catch {
+      return [];
+    }
+  }
+
+  drainPassiveEvents(runCodeId?: number | null): TimelineEvent[] {
+    if (this.closed) return [];
+    const events = this.drainProviderBufferedEvents();
+    if (events.length === 0) return [];
+    events.sort((a, b) => a.epochMs - b.epochMs);
+    this.timeline.pushAll(events);
+    const traceRunCodeId = runCodeId !== undefined ? runCodeId : this.activeRunCodeId;
+    for (const ev of events) {
+      this.runDir.appendTrace({
+        type: "event",
+        ...(traceRunCodeId !== null ? { run_code_id: traceRunCodeId } : {}),
+        kind: ev.kind,
+        pkg: ev.pkg,
+        component: ev.component,
+        detail: ev.detail.length > 300 ? `${ev.detail.slice(0, 300)}...` : ev.detail,
+      });
+    }
+    return events;
   }
 
   get closeSignal(): AbortSignal {
@@ -286,7 +321,8 @@ export class Session {
       collected.push(ev);
     }
 
-    collected.push(...sysBatch.events, ...signals.events);
+    const bufferedEvents = this.drainProviderBufferedEvents();
+    collected.push(...sysBatch.events, ...signals.events, ...bufferedEvents);
     collected.sort((a, b) => a.epochMs - b.epochMs);
 
     let lastKnownEventPage = prevBaseline;

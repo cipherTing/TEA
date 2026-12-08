@@ -2,6 +2,21 @@
 
 App 档案是面向后续测试的**知识备份与快速寻路地图**（而非实时测试的逐帧镜像），用于在开测前快速查明路径、页面布局与功能逻辑，并在后续测试发现界面或交互变化时**及时更新和维护**。以下页面与功能名称均为通用示例。
 
+## 目录
+
+1. [文件路径与链接基准](#文件路径与链接基准)
+2. [嵌套路由目录、五类路由与 `features/` 划分](#嵌套路由目录五类路由与-features-划分)
+3. [应用概览怎样写（`index.md`）](#应用概览怎样写indexmd)
+4. [YAML Frontmatter 契约](#yaml-frontmatter-契约)
+5. [Wikilink 与反毛线球连接规则](#wikilink-与反毛线球连接规则)
+6. [页面档案通用标准](#页面档案通用标准)
+7. [能力契约 vs 运行期观测（正反例）](#能力契约-vs-运行期观测正反例)
+8. [页面与功能完整示例（外链）](#页面与功能示例)
+9. [UI 示意的 HTML 写法细则](#ui-示意的-html-写法细则)
+10. [通用记忆与工作笔记（`notes/`）](#通用记忆与工作笔记notes)
+11. [后续测试发现页面变化时如何更新](#后续测试发现页面变化时如何更新)
+12. [初始化、维护与自检脚本命令速查](#初始化维护与自检脚本命令速查)
+
 ## 文件路径与链接基准
 
 所有项目目录统一采用 **`projects/<项目名>-<platform>/`** 命名（后缀必须为 `-android` 或 `-ios`，例如 `projects/示例应用-android/`、`projects/示例应用-ios/`，由 `check_notes.py` 强校验）；项目内文件和 Wikilink 路径都从所属项目根目录开始计算：
@@ -47,9 +62,9 @@ App 档案是面向后续测试的**知识备份与快速寻路地图**（而非
 │       └── 搜索页.md
 └── runs/<run_id>/
     ├── result.md                          # 测试结果报告（可直接引用 shots/、trees/ 与 logs/）
-    ├── trace.jsonl                        # preflight 至 landing 的全链路 MCP 留痕（不清理）
-    ├── shots/                             # 本轮调用 tea.screenshot() 留存的实拍截图（不清理）
-    ├── trees/                             # 本轮调用 tea.uiTree() 落盘的界面树快照（不清理）
+    ├── trace.jsonl                        # 本轮运行全链路日志（不清理）
+    ├── shots/                             # 本轮实拍截图（不清理）
+    ├── trees/                             # 本轮界面树快照（不清理）
     ├── logs/                              # 本轮捕获的诊断日志（如 crash / ANR / watchdog，不清理）
     └── journal.md                         # 长过程或交接记录（按需）
 ```
@@ -61,6 +76,7 @@ App 档案是面向后续测试的**知识备份与快速寻路地图**（而非
 1. **「同级文件 + 同名子目录」（物理树即逻辑树）**：
    - 从用户与业务视角发生明显界面切换时，对应 `pages/` 下的一份页面档案，不耦合底层实现类名。简单的页内状态或轻开关留在当前页 `## UI 示意` 与 `## 页面功能` 中（可分 `###` 小节），不必硬拆文件。
    - 节点路径为 `pages/<...>/<名称>.md`；需要拆出下级子路由时，直接在同级建立同名目录 `pages/<...>/<名称>/` 并放入 `<子页>.md`，支持**任意深度自然嵌套**（目录名支持含点号如 `pages/v1.0/`）。目录层级即父子归属，**无需且禁止在 YAML 中声明父节点**。
+   - **多入口共享的全局页面放顶层 `pages/`**：物理目录树表达的是**强从属归属**（`layout` 下的直属 `branch`、单入口直属子页、局部 `modal`）。凡是可从多个入口进入的全局共享页面（如搜索页、内容/视频/商品详情页、个人/作者主页、登录页），**应放在顶层 `pages/`**，由各来源页在 `## 页面跳转` 中显式链接，不要强挂在某一条临时路径的子目录下；且 `index.md` 的 `## 入口页` 必须从真实冷启动或主框架入口起头，不能跳过首页直接挂二级页。
    - **目录硬不变量**：`pages/` 下任意非空子目录 `pages/.../<X>/` 必须存在同级父文件 `pages/.../<X>.md`（缺失则报错，若目录名或结构不合规会给出迁移报错提示）；空子目录会收到清理或补充子文档警告；若 `pages/.../<X>.md` 与 `pages/.../<X>/<X>.md` 同时存在，会警告无需在目录内重复建同名文件。
 2. **五类互斥纯 UI 路由（`route` 字段，仅 `pages/` 允许声明）**：
    | `route` 值 | 定位与语义 | 嵌套与校验规则 |
@@ -75,14 +91,14 @@ App 档案是面向后续测试的**知识备份与快速寻路地图**（而非
    - `features/` 专门存放**依附于某宿主页面的局部复杂功能点**（如滑出抽屉、复合筛选面板 `panel`、复杂页内交互分区 `section`、局部交互浮层 `overlay`），**绝不用于串联两个页面的操作历程**（跨页流转永远由 `pages/` 各自的 `## 页面跳转` 串联，形成纯粹的 `Page -> Page` 主干路由网）。
    - **拓扑方向铁律**：由宿主页面在 `## 页面功能` 中**单向链接** `[[features/<功能名>]]`（`Page -> Feature`）；**严禁在 `## 页面跳转` 中挂载 `[[features/...]]`**（`## 页面跳转` 只放 `Page -> Page` 路由），也**严禁在 `features/*.md` 正文中写出指向 `pages/**` 的非嵌入 Wikilink**（两者均会阻断校验并报错，功能文档内可用纯文字写明所属页面）；未被任何 `pages/**` 链接的功能文件会触发 `orphan_features` 孤儿功能告警。
    - **与 `pages/` `route: modal` 的划分**：具备独立路由身份或全应用多处共用入口的弹窗（如全局活动弹窗、多入口支付弹窗）建在 `pages/` 并标注 `route: modal`；仅附着在单一页面内触发的面板/侧栏/组件规则，写入 `features/`（可标注 `kind: panel | section | overlay`、`trigger`、`dismiss`）。
-   - **严格单层平铺，禁止嵌套子目录**；**严禁声明 `route` 与 `back_action`**；**不参与 `map.route` 寻路**。需要交代外观与位置时，可自带 `## UI 示意`（粗略裸 HTML）与可选的 `## 参考截图`（建议 ≤ 3 张）。
-4. **`notes/` 的边界**：`notes/` 存放跨会话操作提醒、环境限制与复用组件块，不属于 UI 跳转节点，也不参与 `tea.map.route` 寻路。
+   - **严格单层平铺，禁止嵌套子目录**；**严禁声明 `route` 与 `back_action`**；**不参与页面主干寻路**。需要交代外观与位置时，可自带 `## UI 示意`（裸 HTML 线框）与可选的 `## 参考截图`（建议 ≤ 3 张）。
+4. **`notes/` 的边界**：`notes/` 存放跨会话操作提醒、环境限制与复用组件块，不属于 UI 跳转节点，也不参与页面主干路由。
 
 ## 应用概览怎样写（`index.md`）
 
-`index.md` 位于项目根目录，YAML 头部仅必填 `name` 与 `app_id`（用于标识应用，供测试会话自动定位当前项目）。
+`index.md` 位于项目根目录，YAML 头部仅必填 `name` 与 `app_id`（用于标识应用，供自动定位当前项目）。
 
-**极简入口定位**：`index.md` 只负责充当“项目身份证 + 启动入口”——正文简要说明应用用途、账号资料组引用（如有），以及 `## 入口页`（链接 1～2 个启动/登录或主框架入口页即可）。全库页面树与待探索前沿直接通过 `tea.map.overview` 自动汇总，无需在 `index.md` 手工维护全量页面清单或功能列表。
+**极简入口定位**：`index.md` 只负责充当“项目身份证 + 启动入口”——正文简要说明应用用途、账号资料组引用（如有），以及 `## 入口页`（链接 1～2 个真实冷启动/登录或主框架入口页即可，不要跳过首页直接挂二级页）。全库页面树与待探索前沿保存在各 `pages/` 文档中，无需在 `index.md` 手工维护全量页面清单或功能列表。
 
 ````markdown
 ---
@@ -119,13 +135,13 @@ example_qa:
 
 | 字段 | 是否必填 | 合法值与格式 | 作用 |
 |---|---|---|---|
-| `updated_at` | **`pages/` 与 `features/` 必填** | `YYYY-MM-DD` 合法公历日期（如 `2026-11-30`） | 标注档案最后实测或修订日期；缺失、列表、相对时间或非法公历日期均报错 |
+| `updated_at` | **`pages/` 与 `features/` 必填** | `YYYY-MM-DD` 合法公历日期（以电脑本地时区日期为准，如 `2026-11-30`） | 标注档案最后实测或修订日期；缺失、列表、相对时间或非法公历日期均报错 |
 | `source_run` | **`pages/` 与 `features/` 必填** | `runs/<run_id>`（格式 `runs/YYYY-MM-DD-<10位小写十六进制>`） | 追溯写入或修订该档案时所依据的测试运行目录；缺失或格式非法均报错 |
 | `route` | **仅 `pages/` 选填** | `layout` \| `branch` \| `modal` \| `external`（大小写敏感；常规 `page` **必须省略**） | 表达页面纯 UI 路由语义；显式写 `route: page`、列表、未知值或在 `features/`/`notes/`/`index.md` 中声明均报错 |
 | `kind` | **仅 `features/` 选填** | `panel` \| `section` \| `overlay`（可省略，禁列表与空引号 `""`） | 标注页面依附功能的交互形态：滑出/弹出面板 `panel`、页内固定分区 `section`、局部浮层 `overlay`；用于 `map.overview` 与 `map.inspect({ kind })` 筛选；写在 `features/` 之外报错 |
 | `trigger` | **仅 `features/` 选填** | 标量字符串（禁列表与空引号 `""`） | 说明如何从宿主页触发展开该功能（如 `"点击顶部筛选按钮"`）；写在 `features/` 之外报错 |
 | `dismiss` | **仅 `features/` 选填** | 标量字符串（禁列表与空引号 `""`） | 说明如何收起或退出该局部功能（如 `"点击空白遮罩或关闭按钮"`）；写在 `features/` 之外报错 |
-| `aliases` | 选填 | 字符串列表，如 `[我的, 个人中心]` | 记录界面别称/多语言原文，支持 `tea.map.inspect` 与 `tea.map.route` 快速反查 |
+| `aliases` | 选填 | 字符串列表，如 `[我的, 个人中心]` | 记录界面别称/多语言原文，便于按界面叫法快速反查定位 |
 | `tags` | 选填 | 多标签组合（按需 0～3 个，禁空白与 `#`，英文统一小写） | 用于**跨目录、跨页面的多维聚簇与筛选**（与路径、`route` 及标题/`aliases` 正交），主要承载三类横切维度（可组合）：① **业务域归属**（将分散在不同入口的同类业务页聚成簇）；② **测试约束与状态副作用**（如资金交易、写持久状态、高风险不可逆操作、强鉴权边界等）；③ **非典型载体与交互特性**（如内嵌网页、持续动态媒体、非标准自绘控件）。**反退化原则**：普通页无跨页聚簇价值时直接省略 `tags`；**严禁把页面标题本身或其翻译写成标签**（单页专属称呼应归入标题或 `aliases`） |
 | `back_action` | 选填（**`features/` 严禁声明**） | 纯文字动作说明（仅亲自实测可稳定返回或关闭时填写） | 在子目录内自动生成 `子页 -> 目录父页` 的 `back` 返回边；顶层 `pages/<页名>.md` 仅 `modal` 与 `external` 允许声明且零警告，顶层 `page`/`layout`/`branch` 声明会触发告警；在 `features/` 声明直接报错 |
 | `status` | 选填 | `verified`（默认）\| `stub` \| `broken`（禁列表与空引号 `""`/`''`） | 当主框架或已挂入跳转的页面尚未来得及补全内容时临时标 `stub` |
@@ -178,7 +194,7 @@ example_qa:
 - **页面锚点与语义槽位写法**：正文与 `## UI 示意` 写清稳定的控件定位锚点（`matchId`/`matchText`/`clipped=` 提示及局部容器滑动提示）与持久化业务规则，动态计数写成语义槽位（如“成员数量（当前/上限）”）。
 - **严禁将 `runs/<run_id>/` 运行期事实混入页面档案**：
   - ❌ **错例（运行期观测混入 Page）**：“今天测试房间里有 5 个麦位有人，弹出一个限时新年活动浮窗，顶部公告显示系统正在维护（+1.0s 界面仍在刷新）。”
-  - ✅ **正例（Page 永久契约）**：“房间顶部展示主播与当前麦位槽位；右下角工具入口打开更多面板（见 `[[features/房间工具面板]]`），右侧边缘存在可横向滑动的工具条（可用 `tea.swipe({ direction: "left", within })` 滑出隐藏项，留意 `clipped=right`）。”
+  - ✅ **正例（Page 永久契约）**：“房间顶部展示主播与当前麦位槽位；右下角工具入口打开更多面板（见 `[[features/房间工具面板]]`），右侧边缘存在可横向滑动的工具条（左滑可展开右侧隐藏项，留意 `clipped=right`）。”
   - 临时活动浮窗、当轮触发的具体提示语与失败现场快照，只留在 `runs/<run_id>/result.md` 或 `shots/` / `trees/` / `logs/`。
 
 - **`## 页面功能` 描述能力与规则，不复述界面摆件**：页面外观与区块排布已由截图与 `## UI 示意` 表达；`## 页面功能` 聚焦业务能力与生效规则，并将复杂局部面板/分区拆入 `features/`，在本节以 `[[features/<功能名>]]` 单向挂载。仅看到入口但未实测交互行为的能力，按上节原则 1 与原则 3 标“未实测”并归入 `unexplored`。
@@ -186,263 +202,15 @@ example_qa:
 
 ## 页面与功能示例
 
-### 1. 框架容器示例：`pages/主页.md`（`route: layout`）
-
-（注：「启动与登录 → 主页」属于前后流程跳转，写在 `pages/启动与登录.md` 的 `## 页面跳转` 中；`主页` 承载多个同级 `branch` 子路由，因此在 YAML 声明 `route: layout`。）
-
-````markdown
----
-route: layout
-updated_at: 2026-11-30
-source_run: runs/2026-11-30-a3f27c91bd
----
-
-# 主页
-
-登录后应用主框架，顶部展示全局搜索与状态，底部固定导航 Tab。
-
-## 参考截图
-
-![[screenshots/主页-发现.jpg]]
-
-仅供参考，展示主框架与底部分栏外观。
-
-## UI 示意
-
-<div style="max-width:420px;padding:16px;border:1px solid #777;border-radius:12px;background:#fff;color:#222;">
-  <!-- 顶部全局入口 -->
-  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
-    <strong>发现</strong>
-    <span style="padding:4px 10px;border:1px solid #777;border-radius:6px;">搜索</span>
-  </div>
-  <div style="padding:28px 12px;background:#f1f3f5;border-radius:8px;text-align:center;">主内容承载区（随选中 Tab 切换）</div>
-  <!-- 底部核心 Tab -->
-  <div style="display:flex;justify-content:space-around;margin-top:20px;padding-top:12px;border-top:1px solid #777;">
-    <strong>发现</strong>
-    <span>我的</span>
-  </div>
-</div>
-
-## 页面功能
-
-- 底部导航切换：点击底部标签在对应 `branch` 子路由间原位切换（引擎会沿 `layout` 自动合成 `branch` 间 1 跳 `lateral` 横向切换边）。
-
-## 页面跳转
-
-- [[pages/主页/发现]]：点击底部导航「发现」（`matchText: "发现", matchMode: "exact"`）。
-- [[pages/主页/我的]]：点击底部导航「我的」（`matchText: "我的", matchMode: "exact"`）。
-- [[pages/搜索页]]：点击顶栏「搜索」入口（`matchId: "com.example.app:id/btn_search"`）。
-- [[pages/全局弹窗]]：触发活动公告浮层。
-````
-
-### 2. 分支与局部模态示例：`pages/主页/我的.md`（`route: branch`）与 `pages/主页/我的/侧边菜单.md`（`route: modal`）
-
-（`pages/主页/我的.md` 直接位于 `route: layout` 的 `pages/主页/` 目录下，可继续建 `pages/主页/我的/` 挂下钻页或局部模态；`侧边菜单.md` 声明 `route: modal` 与 `back_action`，自动生成 `侧边菜单 -> 我的` 的 `back` 返回边。）
-
-````markdown
----
-route: branch
-aliases:
-  - 个人中心
-updated_at: 2026-11-30
-source_run: runs/2026-11-30-a3f27c91bd
----
-
-# 我的
-
-「主页」下的「我的」分支页，展示个人摘要与侧边菜单/设置入口。
-
-## 参考截图
-
-![[screenshots/我的.jpg]]
-
-仅供参考。
-
-## UI 示意
-
-<div style="max-width:420px;padding:16px;border:1px solid #777;border-radius:12px;background:#fff;color:#222;">
-  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
-    <strong>我的</strong><span>菜单</span>
-  </div>
-  <div style="padding:14px;background:#f1f3f5;border-radius:8px;margin-bottom:10px;">用户头像与昵称</div>
-  <div style="padding:10px;border:1px solid #ccc;border-radius:8px;">设置</div>
-</div>
-
-## 页面功能
-
-- **资料摘要与账号状态**：展示当前用户的资料概览及粉丝、关注等动态计数槽位（各字段随账号变化，不固化具体数值）；未填写签名时显示引导文案。
-- **业务入口分发**：通过顶部菜单入口唤出 [[pages/主页/我的/侧边菜单]]，或点击对应功能入口进入下级设置与账户服务页。
-
-## 页面跳转
-
-- [[pages/主页/我的/侧边菜单]]：点击右上角「菜单」图标。
-- [[pages/主页/我的/设置]]：点击「设置」（`matchText: "设置", matchMode: "exact"`）。
-````
-
-```markdown
----
-route: modal
-back_action: "点击左侧半透明遮罩或按系统返回键收起抽屉"
-aliases:
-  - 侧边栏
-unexplored:
-  - 帮助与反馈
-updated_at: 2026-11-30
-source_run: runs/2026-11-30-a3f27c91bd
----
-
-# 侧边菜单
-
-从「我的」右上角触发的右侧滑出抽屉（局部模态），聚合设置与快捷搜索入口。
-
-## 参考截图
-
-![[screenshots/侧边菜单.jpg]]
-
-仅供参考，用于快速了解抽屉布局。
-
-## UI 示意
-
-<div style="max-width:320px;padding:16px;border:1px solid #777;border-radius:12px;background:#fff;color:#222;">
-  <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid #eee;">
-    <span>账户与会员信息</span>
-    <span style="padding:2px 8px;border:1px solid #777;border-radius:6px;">搜索</span>
-  </div>
-  <div style="margin-top:12px;padding:10px;background:#f1f3f5;border-radius:8px;">设置</div>
-  <div style="margin-top:8px;padding:10px;background:#f1f3f5;border-radius:8px;">帮助与反馈</div>
-</div>
-
-## 页面功能
-
-- **抽屉生命周期**：覆盖在当前分支页之上展示当前账户摘要与快捷入口，关闭后原地恢复来源页状态。
-- **未测入口**：「帮助与反馈」仅见入口但尚未展开交互，归入 `unexplored`。
-
-## 页面跳转
-
-- [[pages/主页/我的/设置]]：点击「设置」（`matchText: "设置", matchMode: "exact"`）。
-- [[pages/搜索页]]：点击顶部全局搜索快捷按钮（`matchLabel: "搜索"`）。
-```
-
-### 3. 常规页面与外部边界示例：`pages/编辑资料.md`（省略 `route`）与 `pages/外部协议页.md`（`route: external`）
-
-```markdown
----
-tags:
-  - 账号设置
-  - 写状态
-updated_at: 2026-11-30
-source_run: runs/2026-11-30-a3f27c91bd
----
-
-# 编辑资料
-
-用于修改用户头像、昵称与个人简介。
-
-## 参考截图
-
-![[screenshots/编辑资料.jpg]]
-
-仅供参考。
-
-## UI 示意
-
-<div style="max-width:420px;padding:16px;border:1px solid #777;border-radius:12px;background:#fff;color:#222;">
-  <!-- 顶部栏 -->
-  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
-    <span>←</span><strong>编辑资料</strong><span>保存</span>
-  </div>
-  <div style="padding:12px;background:#f1f3f5;border-radius:8px;margin-bottom:10px;">头像（点击进入选图）</div>
-  <div style="padding:12px;border:1px solid #ccc;border-radius:8px;margin-bottom:10px;">昵称输入框</div>
-  <div style="padding:12px;border:1px solid #ccc;border-radius:8px;margin-bottom:10px;">个人简介输入框</div>
-  <div style="padding:12px;background:#f8f9fa;color:#666;border-radius:8px;">用户 ID（只读）</div>
-</div>
-
-## 页面功能
-
-- **可编辑字段与只读字段**：支持更换头像（交互规则见 [[features/更换头像]]）、修改昵称与个人简介；用户 ID 为系统固定只读标识，不可编辑。
-- **保存与放弃规则**：修改字段后必须点击右上角「保存」才提交生效；未保存直接返回则保留原值。
-
-## 页面跳转
-
-- （暂无新增下级路由页面。）
-```
-
-```markdown
----
-route: external
-tags:
-  - webview
-back_action: "点击外链页左上角关闭或按系统返回键回到应用"
-updated_at: 2026-11-30
-source_run: runs/2026-11-30-a3f27c91bd
----
-
-# 外部协议页
-
-从设置或登录页跳出的第三方/外部服务协议页面（外部边界终点，免报死胡同，豁免四必含小节、裸 HTML 示意与必含截图）。
-```
-
-### 4. 页面依附功能示例（`features/*.md` 单向挂载叶子）
-
-功能文档专门记录依附在某宿主页上的复杂面板、固定功能分区或局部浮层（必须声明 `updated_at` 与 `source_run`；可按需声明 `kind`、`trigger`、`dismiss`，严禁声明 `route` / `back_action`，**严禁反写指向 `pages/**` 的非嵌入 `[[pages/...]]` 链接**；跨页跳转一律写在宿主页 `pages/*.md` 的 `## 页面跳转`）：
-
-````markdown
----
-kind: panel
-trigger: 点击发现页顶部「筛选」按钮展开
-dismiss: 点击确认筛选或点击空白遮罩收起
-updated_at: 2026-11-30
-source_run: runs/2026-11-30-a3f27c91bd
----
-
-# 筛选面板
-
-所属页面：发现（由宿主页「## 页面功能」单向挂载）。
-
-## 参考截图
-
-![[screenshots/筛选面板.jpg]]
-
-## UI 示意
-
-<div style="max-width:420px;padding:14px;border:1px solid #777;border-radius:10px;background:#fff;color:#222;">
-  <div style="font-weight:bold;margin-bottom:10px;">筛选条件</div>
-  <div style="display:flex;gap:8px;margin-bottom:12px;">
-    <span style="padding:4px 10px;background:#f1f3f5;border-radius:6px;">时间范围</span>
-    <span style="padding:4px 10px;background:#f1f3f5;border-radius:6px;">内容类型</span>
-  </div>
-  <div style="display:flex;justify-content:flex-end;gap:10px;">
-    <span>重置</span><strong>确认筛选</strong>
-  </div>
-</div>
-
-## 功能规则
-
-- **重置 vs 确认筛选**：多条件组合选择后必须点击「确认筛选」才会刷新列表；点击「重置」只清空草稿条件，不立即关闭面板。
-````
-
-````markdown
----
-kind: overlay
-trigger: 点击我的页面顶栏「更多」或长按功能卡片触发
-dismiss: 点击右上角关闭或按系统返回收起
-updated_at: 2026-11-30
-source_run: runs/2026-11-30-a3f27c91bd
----
-
-# 快捷工具悬浮层
-
-所属页面：房主互动页（底部图标栏可横向滑动，可用 `tea.swipe({ direction: "left", within })` 展开右侧隐藏按钮，留意 `clipped=right` / `... off-screen right` 注解）。
-
-## 功能规则
-
-- **横向工具栏滚动**：工具按钮超过首屏宽度时，底部容器可横向左滑展开隐藏项；部分功能点击后直接切换本页状态，不触发跨页跳转。
-````
+各类页面（`layout`、`branch`、`modal`、常规 `page`、`external`）与页面依附功能（`features/*.md`：`panel` / `overlay`）的完整 Markdown 模板及合格 HTML 线框示范已拆至同级 [examples.md](examples.md)（首次建档或不确定写法与线框粒度时按需查阅）。
 
 ## UI 示意的 HTML 写法细则
 
-`## UI 示意` 表达页面或功能模块的**布局线框**（区块排布、文字标题、所有可交互控件位置与大致层次），方便后续测试快速识图，不追求像素级复刻；随界面改版持续修订维护。
+`## UI 示意` 表达页面或功能模块的**完整空间布局线框**（从上到下的分区排布、横向排列关系、文字标题、主要可交互控件位置与稳定定位特征），让没见过屏幕的读者一眼看清页面结构；随界面改版持续修订维护。
 
+- **硬性最低质量线（禁止敷衍）**：必须结合真实界面树（`trees/`）或截图还原顶栏左右控件、Tab/筛选条、列表或卡片内部元素排布、折叠/滚动区与底栏/浮层，用 `display:flex` 表现横向结构，并在主要可交互控件旁标出真实文案或稳定定位特征（`id`/属性）；
+  - ❌ **禁止写成 2～3 行泛化文字盒**：如 `<div style="padding:12px;border:1px solid #aaa;"><div>搜索框</div><div>分类标签</div><div>结果卡</div></div>`（信息密度极低，无法体现控件位置与结构，核查时必须重写补厚）；
+  - ✅ **合格写法**：参考 [examples.md](examples.md) 中各类页面的完整线框示范，按真实上下分层 + 左右 flex 排布还原核心控件与分区。
 - 非 `stub` 且非 `external` 的 `pages/` 页面均须结合真实画面在 `## UI 示意` 小节下**独立裸写一份**（`route: external` 豁免四必含小节、裸 `<div>` 与必含截图要求，但若仍写了 HTML 块、链接或截图仍按规则校验）；`features/` 需要直观呈现按钮/面板布局时同样在 `## UI 示意` 下直接裸写；
 - **严禁套 ```` ```html ```` 或任何代码围栏**；
 - **最外层 `<div ...>...</div>` 闭合前内部严禁出现空行**（空行会截断 Markdown 的 HTML 块渲染）；
@@ -466,7 +234,7 @@ source_run: runs/2026-11-30-a3f27c91bd
 
 ### 2. `notes/general.md` 推荐条目格式
 
-统一采用**“触发场景 → 易错现象 → 正确做法（YYYY-MM-DD · runs/<run_id>）”**紧凑写法，**严禁使用“昨天 / 最近 / 上次”等相对时间**，方便下一轮执行前快速扫读并判断时效：
+统一采用**“触发场景 → 易错现象 → 正确做法（YYYY-MM-DD · runs/<run_id>）”**紧凑写法（日期以电脑本地时区为准，不用 UTC），**严禁使用“昨天 / 最近 / 上次”等相对时间**，方便下一轮执行前快速扫读并判断时效：
 
 ```markdown
 # 应用级通用笔记
@@ -491,11 +259,11 @@ source_run: runs/2026-11-30-a3f27c91bd
 
 | 变化场景 | 标准更新步骤 | 是否用脚本辅助 |
 |---|---|---|
-| **1. 页面布局、文案或控件位置改版，或定位锚点失效** | 在对应 `pages/` 或 `features/` 文档中**就地修订 YAML 溯源（`updated_at`、`source_run`）、`## UI 示意` HTML、文字功能、实测定位锚点（`matchId`/`matchText`，列表/行内重复控件可记录 `anchorText`）**；若旧截图已严重失真，从 `tea.screenshot()` 自动保存的 `runs/<run_id>/shots/` 中复制新图至 `screenshots/` 并删除不再被引用的旧截图。 | 修改后运行自检脚本或 `tea.map.overview({ includeAudit: true })` |
-| **2. 原单页新增子路由，或页内某控件/面板变复杂** | - **拆出子路由**：直接在同级创建同名目录 `pages/<...>/<页名>/` 并在其中新建 `<子页>.md`（填写必填 `updated_at`/`source_run`，无需搬移或改名原父页文件，链接零变动；若子页声明 `route: branch`，同步为父页补充 `route: layout`），并在父页补全入口跳转；<br>- **拆出页面依附功能**：在 `features/<名称>.md` 新建功能文档（填写必填 `updated_at`/`source_run`，按需标注 `kind: panel \| section \| overlay`、`trigger`、`dismiss` 及粗略裸 HTML），仅在宿主页 `## 页面功能` 单向链接 `[[features/<名称>]]`，禁止从 `features/` 反向链接 `pages/`。 | 无需迁移原父页 |
+| **1. 页面布局、文案或控件位置改版，或定位锚点失效** | 在对应 `pages/` 或 `features/` 文档中**就地修订 YAML 溯源（`updated_at`、`source_run`）、`## UI 示意` HTML、文字功能、实测定位锚点（`matchId`/`matchText`，列表/行内重复控件可记录 `anchorText`）**；若旧截图已严重失真，从 `runs/<run_id>/shots/` 中复制新实拍图至 `screenshots/` 并删除不再被引用的旧截图。 | 修改后运行自检脚本 |
+| **2. 原单页新增子路由，或页内某控件/面板变复杂** | - **拆出子路由**：直接在同级创建同名目录 `pages/<...>/<页名>/` 并在其中新建 `<子页>.md`（填写必填 `updated_at`/`source_run`，无需搬移或改名原父页文件，链接零变动；若子页声明 `route: branch`，同步为父页补充 `route: layout`），并在父页补全入口跳转；<br>- **拆出页面依附功能**：在 `features/<名称>.md` 新建功能文档（填写必填 `updated_at`/`source_run`，按需标注 `kind: panel \| section \| overlay`、`trigger`、`dismiss` 及完整裸 HTML 线框），仅在宿主页 `## 页面功能` 单向链接 `[[features/<名称>]]`，禁止从 `features/` 反向链接 `pages/`。 | 无需迁移原父页 |
 | **3. 页面、子树或功能改名 / 跨层级迁移** | **严禁只靠手工 `mv` 或裸改文件名**（极易造成全库断链）。统一调用 `--move`，脚本会原子搬移文件或连带同级 `<旧名称>/` 整棵子树一起迁移、跳过代码块与行内代码全库重写所有后代 `[[...]]` 链接（含 `#标题`、`|别名`），并在 `branch` 脱离 `layout` 或常规页移至顶层仍带 `back_action` 时给出非阻断提示；如有专属截图同步改名，需手动更新对应的 `![[screenshots/...]]`。 | 改名/迁移必须用 `--move` |
 | **4. 点开了原 `unexplored` 入口，或页内跳转目标变化** | 建好目标页档案后，把已建档条目从来源页 YAML `unexplored` 中删去，刷新 `updated_at`/`source_run` 并在来源页 `## 页面跳转` 补入实测跳转行；若旧入口在新版本已移除或改走浮层，同步修订 `## UI 示意` 并删去失效跳转。 | 修改后运行自检 |
-| **5. 某页面、子页或功能已从应用中下线** | 先调用 `tea.map.inspect({ node: ..., direction: "in" })`（或全文检索）查明所有引用位置，删清来源页 `## 页面跳转`、`index.md`、`features/` 与 `notes/` 中的链接后，再删除对应 `.md` 与仅该节点使用的孤立截图；若 `pages/<X>/` 下所有子页均已删除，清理空目录 `pages/<X>/` 即可（`pages/<X>.md` 自动保持为叶子页），或按需用 `--move` 迁走。 | 清理后运行自检确认无断链 |
+| **5. 某页面、子页或功能已从应用中下线** | 先全文检索查明所有引用位置，删清来源页 `## 页面跳转`、`index.md`、`features/` 与 `notes/` 中的链接后，再删除对应 `.md` 与仅该节点使用的孤立截图；若 `pages/<X>/` 下所有子页均已删除，清理空目录 `pages/<X>/` 即可（`pages/<X>.md` 自动保持为叶子页），或按需用 `--move` 迁走。 | 清理后运行自检确认无断链 |
 | **6. `notes/` 经验因应用修复而失效，或出现更稳妥做法** | 直接在 `notes/general.md` 或 `notes/<主题>.md` 中就地修改或删除过期条目，同步刷新尾标日期与 `runs/<run_id>`，不保留已经失效的历史提醒。 | 自检字数上限与凭据反查 |
 
 ## 初始化、维护与自检脚本命令速查
@@ -515,7 +283,7 @@ source_run: runs/2026-11-30-a3f27c91bd
   - 单页迁入下级目录：`--move pages/编辑资料 pages/主页/我的/编辑资料 projects/示例应用-android`
   - 整棵容器子树改名：`--move pages/主页 pages/主框架 projects/示例应用-android`
   - 功能文档改名：`--move features/筛选面板 features/高级筛选 projects/示例应用-android`
-- **文档格式校验**（独立脚本，校验项目目录 `-android`/`-ios` 后缀、目录/路由结构、YAML 约束、必填 `updated_at`/`source_run`、模板与 HTML 规范、Wikilink/锚点/截图完整性、`notes/general.md` 字数、可选 `--run` 下 `result.md` 及明文凭据等格式错误；自动探测工作区 `credentials.yaml` 或通过 `--credentials` 指定凭据文件，命中明文以警告返回 `文件:行号：可能存在明文凭据泄露`；也可单独传 `--run runs/<run_id>` 仅校验 `result.md`，或调用 `tea.map.overview({ workspaceRoot, includeAudit: true })`）：
+- **文档格式校验**（独立脚本，校验项目目录 `-android`/`-ios` 后缀、目录/路由结构、YAML 约束、必填 `updated_at`/`source_run`、模板与 HTML 规范、Wikilink/锚点/截图完整性、`notes/general.md` 字数、可选 `--run` 下 `result.md` 及明文凭据等格式错误；自动探测工作区 `credentials.yaml` 或通过 `--credentials` 指定凭据文件，命中明文以警告返回 `文件:行号：可能存在明文凭据泄露`；也可单独传 `--run runs/<run_id>` 仅校验 `result.md`）：
   ```bash
   python3 <tea-archive_dir>/scripts/check_notes.py projects/<项目名>-<platform> --limit 3000 --run runs/<run_id>
   python3 <tea-archive_dir>/scripts/check_notes.py --run runs/<run_id>

@@ -21,11 +21,12 @@
 <p align="center">
   <a href="#tea-如何工作">工作流程</a> ·
   <a href="#为什么-tea-这么快">为什么这么快</a> ·
+  <a href="#越测越懂你的-app-档案">App 档案</a> ·
   <a href="#安装与上手">安装与上手</a> ·
-  <a href="#使用手册">使用手册</a>
+  <a href="#日常使用与工作区">日常使用</a>
 </p>
 
-**TEA（Test Engineer Anything）** 让任意支持 MCP 的 AI Agent（Claude Code、Cursor、Codex、Antigravity、VS Code、OpenCode）像真实移动端测试工程师一样工作——开测前先查阅已有应用文档，和你确认测试方案后再动手，真机跑完测试流程后输出带证据的测试报告，并同步沉淀应用档案供后续复用。
+**TEA（Test Engineer Anything）** 让任意支持 MCP 的 AI Agent（Claude Code、Cursor、Codex、Antigravity、VS Code、OpenCode）像真实移动端测试工程师一样工作——开测前先查阅已有应用档案、与你对齐测试方案后再动手，执行中遇阻主动暂停沟通，测完后输出带实证的测试报告并把新认识持续沉淀成可视化 App 档案。
 
 ---
 
@@ -39,7 +40,9 @@
   </picture>
 </p>
 
-测试执行与文档沉淀是同一套闭环：动手前先查已有应用档案、对齐测试范围与禁区；测试结束后留存过程记录并把新页面和注意点更新进档案，让下一次测试不再从头摸索。
+- **先查档案，确认才动手**：动手前先查已有页面地图与避坑笔记，按统一 5 要素格式输出本轮测试方案（目标、涉及页面与入口、执行与核对、完成标准、范围与禁区），获得你明确确认前绝不操作设备。
+- **遇阻暂停，不盲试不擅停**：运行中碰到权限、账号、环境、动态验证码或未放行的敏感操作，立即停下来同步现场，由你决定补充接管继续还是终止本轮，不死循环盲试也不擅自判阻塞收场。
+- **实证交付，顺手沉淀档案**：全程保留时间线、截图、界面树与崩溃日志，交付基于实测事实的报告，并把本轮新页面、路由变化与注意点同步更新进应用档案。
 
 ---
 
@@ -99,9 +102,23 @@ timeline:
 
 ---
 
+## 越测越懂你的 App 档案
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/archive-zh-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/archive-zh-light.svg" />
+    <img src="docs/assets/archive-zh-light.svg" alt="越测越懂你的 App 档案（App Map）原理与理念" width="100%" />
+  </picture>
+</p>
+
+App 档案以纯 Markdown 与 Wikilink 保存，可直接用 Obsidian 打开成可交互的知识图谱，零私有格式锁定。页面路由主干（`pages/`）与局部功能叶子（`features/`）两层正交，每页自带可渲染的 HTML 空间线框、定位锚点与未探索前沿；单页坑留在页内、全应用规律归入通用笔记，并与单次运行的动态记录（`runs/`）严格隔离，让每一轮测试都成为下一轮的起点。
+
+---
+
 ## 安装与上手
 
-**环境要求**：Node.js `>= 22` · Android `adb` *（可选：Python 3，用于校验档案格式；无需安装 JDK 或 Android SDK）*
+**环境要求**：Node.js `>= 22` · Android `adb` *（可选：Python 3，用于运行档案校验脚本；无需安装 JDK 或 Android SDK）*
 
 > [!NOTE]
 > `tea-mcp` 已内置签名后的 Android Helper APK；执行 `preflight` 时会自动安装并按版本覆盖升级设备端 Helper。
@@ -113,7 +130,7 @@ timeline:
   "mcpServers": {
     "tea": {
       "command": "npx",
-      "args": ["-y", "tea-mcp"],
+      "args": ["-y", "tea-mcp@0.1.1"],
       "env": {
         "TEA_ADB": "/path/to/adb",
         "JEV_PROVIDER": "typesafe",
@@ -139,18 +156,18 @@ timeline:
 
 - **Claude Code**：
   ```bash
-  claude mcp add tea -e TEA_ADB=/path/to/adb -- npx -y tea-mcp
+  claude mcp add tea -e TEA_ADB=/path/to/adb -- npx -y tea-mcp@0.1.1
   ```
   *（可选：如需启用视觉定位，追加 `-e JEV_PROVIDER=typesafe -e JEV_API_KEY=your-api-key -e JEV_BASE_URL=https://api.typesafe.ai -e JEV_MODEL=jev-latest`）*
 - **VS Code**：
   ```bash
-  code --add-mcp '{"name":"tea","command":"npx","args":["-y","tea-mcp"],"env":{"TEA_ADB":"/path/to/adb"}}'
+  code --add-mcp '{"name":"tea","command":"npx","args":["-y","tea-mcp@0.1.1"],"env":{"TEA_ADB":"/path/to/adb"}}'
   ```
 - **Codex CLI**（`~/.codex/config.toml`）：
   ```toml
   [mcp_servers.tea]
   command = "npx"
-  args = ["-y", "tea-mcp"]
+  args = ["-y", "tea-mcp@0.1.1"]
 
   [mcp_servers.tea.env]
   TEA_ADB = "/path/to/adb"
@@ -166,7 +183,7 @@ timeline:
     "mcp": {
       "tea": {
         "type": "local",
-        "command": ["npx", "-y", "tea-mcp"],
+        "command": ["npx", "-y", "tea-mcp@0.1.1"],
         "environment": {
           "TEA_ADB": "/path/to/adb"
         }
@@ -177,12 +194,12 @@ timeline:
 
 </details>
 
-**2. 安装配套工作流 Skills**（开启方案确认门、测试报告模板与应用档案维护）：
+**2. 安装同版本配套 Skills**（开启方案确认门、遇阻暂停协商、测试报告模板与 App 档案维护）：
 
-前往 [GitHub Releases](https://github.com/cipherTing/TEA/releases) 下载 `tea-skills-v*.zip`，解压其中的 `tea/` 与 `tea-archive/` 到你的 Agent Skills 目录（例如 `~/.claude/skills/`）：
+前往 [GitHub Releases](https://github.com/cipherTing/TEA/releases) 下载对应版本的 `tea-skills-v0.1.1.zip`，解压其中的 `tea/` 与 `tea-archive/` 到你的 Agent Skills 目录（例如 `~/.claude/skills/`）：
 
 ```bash
-unzip tea-skills-v*.zip -d ~/.claude/skills/
+unzip tea-skills-v0.1.1.zip -d ~/.claude/skills/
 ```
 
 <details>
@@ -208,54 +225,62 @@ cp -R skills/tea skills/tea-archive ~/.claude/skills/
 帮我测一下手机系统设置里的「关于手机」页面，确认能正常打开并显示设备信息。
 ```
 
+如果是已有项目档案想集中整理路由、补厚线框或归类笔记，直接用自然语言让 Agent 调用 `tea-archive` 整理即可：
+
+```text
+帮我巡检并整理当前工作区的 App 档案，修正错挂路由、归类笔记并跑完格式校验。
+```
+
 ---
 
-## 使用手册
+## 日常使用与工作区
 
-### 常见使用场景
+### 配套 Skills 分工
 
-| 你想做什么 | TEA 会怎么配合你 | 配套 Skill |
-|---|---|---|
-| **执行测试用例 / 复现问题** | 先查已有应用档案 → 输出方案等你确认 → 执行测试流程 → 交付 `runs/<id>/result.md` 报告 | [`skills/tea`](skills/tea/SKILL.md) |
-| **探索应用并建立档案** | 逐模块探索页面与交互，把页面结构、入口与注意点增量沉淀进 `projects/<app>-<platform>/` | [`skills/tea`](skills/tea/SKILL.md) + [`skills/tea-archive`](skills/tea-archive/SKILL.md) |
-| **整理与校验已有档案** | 归类散落笔记、清理未引用截图、修复失效链接并用 `check_notes.py` 校验（无需连设备） | [`skills/tea-archive`](skills/tea-archive/SKILL.md) |
+| Skill | 职责 |
+|---|---|
+| [`skills/tea`](skills/tea/SKILL.md) | 驱动设备执行测试、复现问题与界面探索：先查图谱并输出固定 5 字段方案等你确认、执行中遇阻先停下询问、关键节点零成本留证，收尾交付实测报告并触发档案复盘 |
+| [`skills/tea-archive`](skills/tea-archive/SKILL.md) | 维护与整理 App 档案：两层路由拓扑、HTML 空间线框示范、单页 `## 测试注意` 与 `notes/general.md` 作用域分流，以及 `check_notes.py` 原子迁移（`--move`）与格式校验 |
 
-### 工作区产出说明
+### 工作区产出与凭据边界
 
 <table>
 <tr>
 <td width="50%" valign="top">
 
-**`runs/<run_id>/`** — *单次测试过程记录*
-- `trace.jsonl` — 完整操作与设备事件记录
-- `shots/` 与 `trees/` — 原始截图与界面树快照
-- `logs/` — Crash / ANR 诊断日志
-- `result.md` — 结构化测试报告
+**`runs/<run_id>/`** — *单次测试事实与证据*
+- `trace.jsonl` — 全链路操作、节流与设备事件日志
+- `shots/` 与 `trees/` — 实拍截图与界面树快照
+- `logs/` — Crash / ANR / Watchdog 诊断日志
+- `result.md` — 带 YAML 元数据的结构化测试报告
 
 </td>
 <td width="50%" valign="top">
 
-**`projects/<app>-<platform>/`** — *可复用应用档案*
-- `index.md` — 应用总览与主入口
-- `pages/**` — 页面层级、跳转路径与单页注意点
-- `features/*.md` — 弹窗、抽屉与子面板说明
-- `notes/general.md` 与 `screenshots/` — 全局规律与参考图
+**`projects/<app>-<platform>/`** — *长期复用的 App 档案*
+- `index.md` — 应用身份与真实启动入口
+- `pages/**` — 页面路由树、HTML 空间线框与单页 `## 测试注意`
+- `features/*.md` — 依附宿主页的局部面板、分区与浮层
+- `notes/general.md` 与 `screenshots/` — 全应用规律与脱敏参考图
 
 </td>
 </tr>
 </table>
 
+> [!NOTE]
+> 测试账号与密码统一存放在工作区根目录的 `credentials.yaml` 中；档案、笔记与报告里只写 `credentials.yaml#/...` 字段引用，截图含敏感信息须先遮盖，并由 `check_notes.py` 自动反查明文凭据防线。
+
 ### 平台支持
 
 | 平台 | 状态 | 说明 |
 |---|---|---|
-| **Android** | ![已可用](https://img.shields.io/badge/已可用-10B981?style=flat-square) | API 26+，`preflight` 时自动安装设备端 Helper APK |
-| **iOS** | ![开发中](https://img.shields.io/badge/开发中-F59E0B?style=flat-square) | 开发中（`apps/ios-helper/`） |
+| **Android** | ![已可用](https://img.shields.io/badge/已可用-10B981?style=flat-square) | API 26+，`preflight` 时自动安装并按版本升级设备端 Helper APK |
+| **iOS** | ![开发中](https://img.shields.io/badge/开发中-F59E0B?style=flat-square) | 开发中（`apps/ios-helper/`，支持 iOS Simulator XCTest 驱动） |
 
 <details>
 <summary>速查手册：5 个 MCP 工具与 <code>tea.*</code> 脚本 API</summary>
 
-**MCP 工具**：`preflight`（连接设备并准备 Helper）· `tea_get_api_reference`（获取平台 API 手册）· `tea_run_code`（运行 TS/JS 测试脚本）· `tea_reset`（重置脚本环境）· `landing`（结束会话并保留 `runs/`）
+**MCP 工具**：`preflight`（连接设备并准备 Helper）· `tea_get_api_reference`（获取平台 API 手册与通用编排模式）· `tea_run_code`（运行 TS/JS 测试脚本）· `tea_reset`（重置脚本环境）· `landing`（结束会话并完整保留 `runs/`）
 
 | 分类 | `tea_run_code` 内部可用方法 |
 |---|---|

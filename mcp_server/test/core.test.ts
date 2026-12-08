@@ -97,7 +97,8 @@ describe("core stateless utilities", () => {
         .map((l) => JSON.parse(l) as Record<string, unknown>);
       expect(lines).toHaveLength(2);
       expect(lines[0]).toMatchObject({ seq: 1, type: "session_start", session_id: "s-1" });
-      expect(typeof lines[0]?.ts).toBe("string");
+      expect(run.startedAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/);
+      expect(lines[0]?.ts).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}$/);
       expect(typeof lines[0]?.elapsed_ms).toBe("number");
       expect(lines[1]).toMatchObject({ seq: 2, type: "tool", op: "tea_reset", ok: true });
 

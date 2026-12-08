@@ -42,6 +42,29 @@ export function handleMapOverview(
         },
       };
     }
+    if (loaded.kind === "multiple") {
+      const projectLines = loaded.projects.map((item) =>
+        item.app_id
+          ? `- ${item.project} (${item.app_id}) [${item.project_dir}]`
+          : `- ${item.project} [${item.project_dir}]`,
+      );
+      const report = [
+        `Multiple App Map projects found under ${loaded.workspaceRoot}/projects/ (${loaded.projects.length}):`,
+        ...projectLines,
+        'Pass { project: "<name-or-app-id>" } to tea.map.overview() / tea.map.inspect() / tea.map.route() to select one.',
+      ].join("\n");
+      return {
+        ok: true,
+        report,
+        data: {
+          initialized: true,
+          multiple: true,
+          workspace_root: loaded.workspaceRoot,
+          projects: loaded.projects,
+          report,
+        },
+      };
+    }
     const report = loaded.graph.renderOverview(
       p.root ?? null,
       p.max_depth ?? 3,

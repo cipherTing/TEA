@@ -37,16 +37,15 @@ function localDateString(date: Date): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
-export function formatLocalIsoTimestamp(date: Date = new Date()): string {
-  const pad = (n: number) => String(n).padStart(2, "0");
-  const offsetMin = -date.getTimezoneOffset();
-  const sign = offsetMin >= 0 ? "+" : "-";
-  const absMin = Math.abs(offsetMin);
-  const tzH = pad(Math.floor(absMin / 60));
-  const tzM = pad(absMin % 60);
+export function formatLocalIsoTimestamp(
+  date: Date = new Date(),
+  includeMs = false,
+): string {
+  const pad = (n: number, len = 2) => String(n).padStart(len, "0");
+  const msPart = includeMs ? `.${pad(date.getMilliseconds(), 3)}` : "";
   return (
     `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` +
-    `T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}${sign}${tzH}:${tzM}`
+    `T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}${msPart}`
   );
 }
 
@@ -263,7 +262,7 @@ export class RunDir {
     const elapsedMs = Math.max(0, now - this.startedAtMs);
     const record = {
       seq: this.traceSeq,
-      ts: new Date(now).toISOString(),
+      ts: formatLocalIsoTimestamp(new Date(now), true),
       elapsed_ms: elapsedMs,
       ...entry,
     };

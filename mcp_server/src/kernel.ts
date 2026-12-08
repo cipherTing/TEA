@@ -93,6 +93,10 @@ export class KernelRunScope {
   readonly crashes: string[] = [];
   readonly anrs: string[] = [];
   readonly watchdogs: string[] = [];
+  userInteractionCount = 0;
+  uiTreeThrottleCount = 0;
+  uiTreeThrottleTotalMs = 0;
+  uiTreeThrottleMinIntervalMs = 0;
   readonly runStartHostMs: number;
   readonly runCodeId: number | null;
   readonly session: Session | null;
@@ -141,6 +145,12 @@ export class KernelRunScope {
     }
   }
 
+  recordUiTreeThrottle(delayedMs: number, minIntervalMs: number): void {
+    this.uiTreeThrottleCount += 1;
+    this.uiTreeThrottleTotalMs += delayedMs;
+    this.uiTreeThrottleMinIntervalMs = minIntervalMs;
+  }
+
   collectCriticalFrom(events: readonly TimelineEvent[]): void {
     for (const ev of events) {
       if (ev.kind === "crash") {
@@ -155,6 +165,8 @@ export class KernelRunScope {
         if (!this.watchdogs.includes(ev.detail)) {
           this.watchdogs.push(ev.detail);
         }
+      } else if (ev.kind === "user_interaction") {
+        this.userInteractionCount += 1;
       }
     }
   }
@@ -200,11 +212,15 @@ const ACTION_METHODS = new Set([
   "pressKey",
 ]);
 
-export const DEFAULT_UI_TREE_MIN_INTERVAL_MS = 1000;
+export const DEFAULT_UI_TREE_MIN_INTERVAL_MS = 500;
 
 export function formatDelaySec(delayMs: number): string {
   const tenths = Math.max(1, Math.round(delayMs / 100));
   return `${(tenths / 10).toFixed(1)}s`;
+}
+
+export function formatUiTreeThrottleDelay(delayMs: number): string {
+  return `delayed ${formatDelaySec(delayMs)} by uiTree throttle`;
 }
 
 function buildFallbackActionLabel(method: string, args: readonly unknown[]): string {
@@ -564,6 +580,8 @@ function summarizeMapResult(
   if (op === "map.overview") {
     return {
       ...(sc.initialized !== undefined ? { initialized: sc.initialized } : {}),
+      ...(sc.multiple !== undefined ? { multiple: sc.multiple } : {}),
+      ...(Array.isArray(sc.projects) ? { project_count: sc.projects.length } : {}),
       ...(sc.project !== undefined ? { project: sc.project } : {}),
       ...(sc.page_count !== undefined ? { page_count: sc.page_count } : {}),
       ...(sc.feature_count !== undefined ? { feature_count: sc.feature_count } : {}),
@@ -676,7 +694,6 @@ export class TeaKernel {
     scope: KernelRunScope,
     opts?: { timedOut?: boolean; cancelled?: boolean },
   ): Promise<void> {
-    if (!scope.touchedDevice) return;
     const session = scope.session;
     if (!session || session.closed) return;
 
@@ -686,6 +703,14 @@ export class TeaKernel {
       scope.collectCriticalFrom(events);
       scope.deviceEvents = events;
     };
+
+    if (!scope.touchedDevice) {
+      if (!opts?.cancelled && !scope.externalCancelSignal?.aborted) {
+        session.drainPassiveEvents(scope.runCodeId);
+      }
+      collect();
+      return;
+    }
 
     if (opts?.cancelled || scope.externalCancelSignal?.aborted) {
       collect();
@@ -769,7 +794,7 @@ export class TeaKernel {
         } else {
           const delaySuffix =
             rec.traceCtx.delayedMs && rec.traceCtx.delayedMs > 0
-              ? ` (delayed ${formatDelaySec(rec.traceCtx.delayedMs)})`
+              ? ` (${formatUiTreeThrottleDelay(rec.traceCtx.delayedMs)})`
               : "";
           scope.calls.push({
             kind: "call",
@@ -885,7 +910,7 @@ export class TeaKernel {
         } else {
           const delaySuffix =
             traceCtx.delayedMs && traceCtx.delayedMs > 0
-              ? ` (delayed ${formatDelaySec(traceCtx.delayedMs)})`
+              ? ` (${formatUiTreeThrottleDelay(traceCtx.delayedMs)})`
               : "";
           scope.calls.push({
             kind: "call",
@@ -1158,6 +1183,7 @@ export class TeaKernel {
             if (traceCtx) {
               traceCtx.delayedMs = delayedMs;
             }
+            this.activeScope?.recordUiTreeThrottle(delayedMs, this.uiTreeMinIntervalMs);
           }
         }
         const page = await session.provider.page(session.connection);
@@ -1176,7 +1202,7 @@ export class TeaKernel {
           traceCtx.result = {
             tree_lines: treeLines,
           };
-          const delaySuffix = delayedMs > 0 ? `, delayed ${formatDelaySec(delayedMs)}` : "";
+          const delaySuffix = delayedMs > 0 ? `, ${formatUiTreeThrottleDelay(delayedMs)}` : "";
           traceCtx.callSummary = `${saved.relPath} (${treeLines} lines${delaySuffix})`;
         }
         return {

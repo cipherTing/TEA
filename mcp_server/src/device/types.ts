@@ -212,6 +212,10 @@ export interface DeviceProvider {
   capabilities(): PlatformCapabilities;
   prepare(requested?: string | null): Promise<PrepareResult>;
   dispose?(c: Connection): Promise<void>;
+  drainBufferedEvents?(
+    c: Connection,
+    toDeviceEpochMs: (hostEpochMs: number) => number,
+  ): TimelineEvent[];
   deviceEpochMs(c: Connection): Promise<number | null>;
   page(c: Connection): Promise<string | null>;
   tree(c: Connection, system?: boolean): Promise<string>;

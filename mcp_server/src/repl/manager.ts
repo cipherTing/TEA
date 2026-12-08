@@ -2,7 +2,7 @@ import { ChildProcess, spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { isAbortLikeError, raceWithAbort } from "../abort.js";
 import { DeviceError } from "../device/types.js";
-import { TeaKernel, KernelRunScope } from "../kernel.js";
+import { TeaKernel, KernelRunScope, formatDelaySec } from "../kernel.js";
 import { ImageContent, ToolCallResult, ToolContentBlock } from "../reply.js";
 import { TeaServer } from "../server.js";
 import {
@@ -939,6 +939,25 @@ export class ReplManager {
     }
     for (const w of scope.watchdogs) {
       reminders.push(`Watchdog termination detected during run: ${w}`);
+    }
+
+    if (scope.userInteractionCount > 0) {
+      reminders.push(
+        "Manual user interaction was detected on the device; the UI or app state may have changed — verify the current state before relying on earlier observations.",
+      );
+    }
+
+    if (scope.uiTreeThrottleCount > 0) {
+      const minMs = scope.uiTreeThrottleMinIntervalMs;
+      if (scope.uiTreeThrottleCount === 1) {
+        reminders.push(
+          `uiTree() was throttled (minimum interval ${minMs}ms, waited ${scope.uiTreeThrottleTotalMs}ms); avoid back-to-back uiTree() calls.`,
+        );
+      } else {
+        reminders.push(
+          `uiTree() was throttled ${scope.uiTreeThrottleCount} times (minimum interval ${minMs}ms, waited ${formatDelaySec(scope.uiTreeThrottleTotalMs)} total); avoid tight-polling uiTree().`,
+        );
+      }
     }
 
     if (replState === "cleared" || priorStateCleared) {

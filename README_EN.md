@@ -21,11 +21,12 @@
 <p align="center">
   <a href="#how-tea-works">How It Works</a> ·
   <a href="#why-tea-is-fast">Why TEA Is Fast</a> ·
+  <a href="#living-app-map">App Map</a> ·
   <a href="#quick-start">Quick Start</a> ·
-  <a href="#user-guide">User Guide</a>
+  <a href="#usage-and-workspace">Usage</a>
 </p>
 
-**TEA (Test Engineer Anything)** turns any MCP-compatible AI agent (Claude Code, Cursor, Codex, Antigravity, VS Code, OpenCode) into a mobile test engineer — reading existing app docs before starting, confirming the plan with you, executing test flows on real devices or emulators, and saving both test reports and updated app documentation for future runs.
+**TEA (Test Engineer Anything)** turns any MCP-compatible AI agent (Claude Code, Cursor, Codex, Antigravity, VS Code, OpenCode) into a disciplined mobile test engineer — consulting your existing App Map first, confirming a structured test plan before touching a device, pausing to ask when blocked, delivering evidence-backed reports, and compounding every run's discoveries into a living visual App Map.
 
 ---
 
@@ -39,7 +40,9 @@
   </picture>
 </p>
 
-Testing and documentation work together as one loop: before touching a device, TEA checks your saved App Map and aligns on scope; after running the test flow, it saves full run evidence and updates the App Map so the next task starts from real knowledge instead of exploring from scratch.
+- **Recall first, confirm before touching a device**: Before running anything, TEA checks existing App Map docs and presents a fixed 5-section test plan (goal, screens &amp; entry paths, execution &amp; checks, completion criteria, scope &amp; boundaries) and waits for your explicit approval.
+- **Pause and ask on blockers**: When hitting missing permissions, wrong environment/login, dynamic OTP/CAPTCHA, or unapproved sensitive actions, TEA stops to report the exact state and asks whether you want to supplement/take over and continue or stop the run — never spinning blindly or unilaterally aborting.
+- **Evidence-first delivery &amp; archive sync**: Full timelines, screenshots, UI trees, and crash logs stay preserved in `runs/`, while verified pages, routes, and lessons are synced into your reusable App Map.
 
 ---
 
@@ -99,6 +102,20 @@ timeline:
 
 ---
 
+## Living App Map
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/archive-en-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/archive-en-light.svg" />
+    <img src="docs/assets/archive-en-light.svg" alt="TEA Living App Map — Principles and Architecture" width="100%" />
+  </picture>
+</p>
+
+Every App Map is stored as plain Markdown and Wikilinks that open directly in Obsidian's graph view with zero vendor lock-in. Screen routing (`pages/`) and attached local feature panels (`features/`) stay cleanly orthogonal; each page carries a visual HTML spatial wireframe, verified anchors, and an unexplored frontier, while per-page tips, app-wide notes, and per-run evidence (`runs/`) each stay in their own scope so knowledge compounds without bloat.
+
+---
+
 ## Quick Start
 
 **Prerequisites**: Node.js `>= 22` · Android `adb` *(optional: Python 3 for doc checks — no JDK or Android SDK needed)*
@@ -113,7 +130,7 @@ timeline:
   "mcpServers": {
     "tea": {
       "command": "npx",
-      "args": ["-y", "tea-mcp"],
+      "args": ["-y", "tea-mcp@0.1.1"],
       "env": {
         "TEA_ADB": "/path/to/adb",
         "JEV_PROVIDER": "typesafe",
@@ -139,18 +156,18 @@ timeline:
 
 - **Claude Code**:
   ```bash
-  claude mcp add tea -e TEA_ADB=/path/to/adb -- npx -y tea-mcp
+  claude mcp add tea -e TEA_ADB=/path/to/adb -- npx -y tea-mcp@0.1.1
   ```
   *(Optional: to enable visual locate, append `-e JEV_PROVIDER=typesafe -e JEV_API_KEY=your-api-key -e JEV_BASE_URL=https://api.typesafe.ai -e JEV_MODEL=jev-latest`)*
 - **VS Code**:
   ```bash
-  code --add-mcp '{"name":"tea","command":"npx","args":["-y","tea-mcp"],"env":{"TEA_ADB":"/path/to/adb"}}'
+  code --add-mcp '{"name":"tea","command":"npx","args":["-y","tea-mcp@0.1.1"],"env":{"TEA_ADB":"/path/to/adb"}}'
   ```
 - **Codex CLI** (`~/.codex/config.toml`):
   ```toml
   [mcp_servers.tea]
   command = "npx"
-  args = ["-y", "tea-mcp"]
+  args = ["-y", "tea-mcp@0.1.1"]
 
   [mcp_servers.tea.env]
   TEA_ADB = "/path/to/adb"
@@ -166,7 +183,7 @@ timeline:
     "mcp": {
       "tea": {
         "type": "local",
-        "command": ["npx", "-y", "tea-mcp"],
+        "command": ["npx", "-y", "tea-mcp@0.1.1"],
         "environment": {
           "TEA_ADB": "/path/to/adb"
         }
@@ -177,12 +194,12 @@ timeline:
 
 </details>
 
-**2. Install the companion skills** (plan confirmation gate, test reports &amp; App Map maintenance):
+**2. Install the matching companion skills** (plan confirmation gate, blocker handoff, test reports &amp; App Map maintenance):
 
-Download `tea-skills-v*.zip` from [GitHub Releases](https://github.com/cipherTing/TEA/releases) and extract `tea/` and `tea-archive/` into your agent's skills directory (for example `~/.claude/skills/`):
+Download the matching `tea-skills-v0.1.1.zip` from [GitHub Releases](https://github.com/cipherTing/TEA/releases) and extract `tea/` and `tea-archive/` into your agent's skills directory (for example `~/.claude/skills/`):
 
 ```bash
-unzip tea-skills-v*.zip -d ~/.claude/skills/
+unzip tea-skills-v0.1.1.zip -d ~/.claude/skills/
 ```
 
 <details>
@@ -208,54 +225,62 @@ Once linked, set `"command": "tea-mcp"` (and omit `"args"`) in your MCP config t
 Test the Settings app on my Android phone: open "About phone" and verify that device information loads properly.
 ```
 
+To audit or tidy an existing App Map directly, just ask in plain language:
+
+```text
+Audit and organize the App Map in this workspace: fix misplaced routes, group notes by scope, and run validation.
+```
+
 ---
 
-## User Guide
+## Usage and Workspace
 
-### Common Tasks
+### Companion Skills
 
-| What you want to do | How TEA handles it | Companion Skill |
-|---|---|---|
-| **Run test cases / reproduce bugs** | Checks existing App Map → proposes plan for approval → executes flows → delivers `runs/<id>/result.md` | [`skills/tea`](skills/tea/SKILL.md) |
-| **Explore an app &amp; build docs** | Navigates modules systematically, records screens &amp; tips incrementally into `projects/<app>-<platform>/` | [`skills/tea`](skills/tea/SKILL.md) + [`skills/tea-archive`](skills/tea-archive/SKILL.md) |
-| **Organize &amp; validate App Map** | Cleans up scattered notes, removes unused reference images, fixes broken links, validates via `check_notes.py` (no device needed) | [`skills/tea-archive`](skills/tea-archive/SKILL.md) |
+| Skill | Responsibility |
+|---|---|
+| [`skills/tea`](skills/tea/SKILL.md) | Drives devices for test execution, bug reproduction, and exploration: queries the App Map first, confirms a fixed 5-section plan, pauses to ask on blockers, captures zero-cost milestone shots, delivers factual reports, and triggers post-run archive updates |
+| [`skills/tea-archive`](skills/tea-archive/SKILL.md) | Builds and maintains the App Map: two-layer routing, visual HTML wireframes, per-page vs app-wide note scoping, atomic `--move` refactors, and `check_notes.py` validation |
 
-### Workspace Outputs
+### Workspace Outputs &amp; Credential Safety
 
 <table>
 <tr>
 <td width="50%" valign="top">
 
 **`runs/<run_id>/`** — *Per-run test records*
-- `trace.jsonl` — complete action &amp; event timeline
+- `trace.jsonl` — complete action, throttle &amp; event timeline
 - `shots/` &amp; `trees/` — raw screenshots &amp; UI tree snapshots
-- `logs/` — Crash / ANR diagnostic logs
-- `result.md` — structured test report
+- `logs/` — Crash / ANR / Watchdog diagnostic logs
+- `result.md` — structured test report with YAML metadata
 
 </td>
 <td width="50%" valign="top">
 
 **`projects/<app>-<platform>/`** — *Reusable App Map*
-- `index.md` — app overview &amp; entry points
-- `pages/**` — screen hierarchy, transitions &amp; per-page tips
-- `features/*.md` — dialogs, sheets &amp; side panels
-- `notes/general.md` &amp; `screenshots/` — app-wide rules &amp; reference shots
+- `index.md` — app identity &amp; real launch entry points
+- `pages/**` — route hierarchy, HTML wireframes &amp; per-page tips
+- `features/*.md` — attached local panels, sections &amp; overlays
+- `notes/general.md` &amp; `screenshots/` — app-wide rules &amp; masked shots
 
 </td>
 </tr>
 </table>
 
+> [!NOTE]
+> Keep test accounts in workspace-root `credentials.yaml`. Archives, notes, and reports only cite field paths (`credentials.yaml#/...`), mask sensitive regions in reference shots, and are checked automatically by `check_notes.py` for accidental plaintext leaks.
+
 ### Platform Support
 
 | Platform | Status | Notes |
 |---|---|---|
-| **Android** | ![Ready](https://img.shields.io/badge/Ready-10B981?style=flat-square) | API 26+, helper APK auto-installed during `preflight` |
-| **iOS** | ![In Development](https://img.shields.io/badge/In_Development-F59E0B?style=flat-square) | In development (`apps/ios-helper/`) |
+| **Android** | ![Ready](https://img.shields.io/badge/Ready-10B981?style=flat-square) | API 26+, helper APK auto-installed and version-upgraded during `preflight` |
+| **iOS** | ![In Development](https://img.shields.io/badge/In_Development-F59E0B?style=flat-square) | In development (`apps/ios-helper/`, iOS Simulator XCTest driver) |
 
 <details>
 <summary>Reference: 5 MCP tools &amp; <code>tea.*</code> script APIs</summary>
 
-**MCP Tools**: `preflight` (connect device &amp; prepare helper) · `tea_get_api_reference` (platform API reference) · `tea_run_code` (run TS/JS test flow) · `tea_reset` (reset script session) · `landing` (end session &amp; keep `runs/`)
+**MCP Tools**: `preflight` (connect device &amp; prepare helper) · `tea_get_api_reference` (platform API signatures &amp; idiomatic orchestration patterns) · `tea_run_code` (run TS/JS test flow) · `tea_reset` (reset script session) · `landing` (end session &amp; preserve `runs/`)
 
 | Category | Available inside `tea_run_code` |
 |---|---|

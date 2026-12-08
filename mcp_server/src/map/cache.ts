@@ -19,9 +19,16 @@ interface CachedFile {
   doc: ParsedDoc;
 }
 
+export interface MapProjectSummary {
+  project: string;
+  project_dir: string;
+  app_id?: string;
+}
+
 export type MapOverviewLoad =
   | { kind: "graph"; graph: ProjectGraph }
-  | { kind: "uninitialized"; workspaceRoot: string };
+  | { kind: "uninitialized"; workspaceRoot: string }
+  | { kind: "multiple"; workspaceRoot: string; projects: MapProjectSummary[] };
 
 export function decodeFileUri(uri: string): string | null {
   if (!uri.startsWith("file://")) return null;
@@ -112,6 +119,38 @@ function verifyInsideWorkspace(workspaceRoot: string, projectDir: string): strin
   return canonical;
 }
 
+function matchProjectByCurrentPage(
+  candidates: readonly string[],
+  currentPageId?: string | null,
+): string | null {
+  if (!currentPageId) return null;
+  const appPrefix = currentPageId.split("/")[0] ?? currentPageId;
+  const byApp: string[] = [];
+  for (const dir of candidates) {
+    const appId = readIndexAppId(dir);
+    if (appId && (appId === appPrefix || currentPageId.startsWith(appId))) {
+      byApp.push(dir);
+    }
+  }
+  return byApp.length === 1 ? byApp[0]! : null;
+}
+
+function summarizeProjects(
+  workspaceRoot: string,
+  candidates: readonly string[],
+): MapProjectSummary[] {
+  return candidates.map((dir) => {
+    const canonical = verifyInsideWorkspace(workspaceRoot, dir);
+    const name = path.basename(canonical).normalize("NFC");
+    const appId = readIndexAppId(canonical);
+    return {
+      project: name,
+      project_dir: `projects/${name}`,
+      ...(appId ? { app_id: appId } : {}),
+    };
+  });
+}
+
 function resolveProjectDir(
   workspaceRoot: string,
   projectArg?: string | null,
@@ -142,18 +181,9 @@ function resolveProjectDir(
     );
   }
 
-  if (currentPageId) {
-    const appPrefix = currentPageId.split("/")[0] ?? currentPageId;
-    const byApp: string[] = [];
-    for (const dir of candidates) {
-      const appId = readIndexAppId(dir);
-      if (appId && (appId === appPrefix || currentPageId.startsWith(appId))) {
-        byApp.push(dir);
-      }
-    }
-    if (byApp.length === 1) {
-      return verifyInsideWorkspace(workspaceRoot, byApp[0]!);
-    }
+  const matched = matchProjectByCurrentPage(candidates, currentPageId);
+  if (matched) {
+    return verifyInsideWorkspace(workspaceRoot, matched);
   }
 
   if (candidates.length === 1) {
@@ -297,12 +327,19 @@ export class MapCache {
     );
     if (!projectArg?.trim()) {
       const projectsDir = path.join(workspaceRoot, "projects");
-      if (
-        !existsSync(projectsDir) ||
-        !statSync(projectsDir).isDirectory() ||
-        listProjectCandidates(projectsDir).length === 0
-      ) {
+      if (!existsSync(projectsDir) || !statSync(projectsDir).isDirectory()) {
         return { kind: "uninitialized", workspaceRoot };
+      }
+      const candidates = listProjectCandidates(projectsDir);
+      if (candidates.length === 0) {
+        return { kind: "uninitialized", workspaceRoot };
+      }
+      if (candidates.length > 1 && !matchProjectByCurrentPage(candidates, currentPageId)) {
+        return {
+          kind: "multiple",
+          workspaceRoot,
+          projects: summarizeProjects(workspaceRoot, candidates),
+        };
       }
     }
     return {

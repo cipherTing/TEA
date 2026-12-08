@@ -14,6 +14,7 @@ import {
   TeaGetApiReferenceParamsSchema,
   TeaRunCodeParams,
   TeaRunCodeParamsSchema,
+  toPortableMcpSchema,
 } from "./params.js";
 import { formatSystemReminder } from "./repl/manager.js";
 import { ToolCallResult, errorReply, okReply } from "./reply.js";
@@ -305,7 +306,7 @@ export function registerTeaTools(
       title: "Start Test Session",
       description:
         "Start a device testing session and workspace run directory (call after confirming the test plan with the user). Pass the caller's current workspace path as `workspace_root` (or a user-specified directory created first; never scan parent or home folders) plus a verifiable `goal`. Replaces any unclosed prior session (preserving the prior run directory and resetting runtime REPL variables if one was replaced), binds the session until `landing`, and returns the session metadata (`run_id`, `started_at`, device, page), run paths, warnings, and any environment reminders. Call `tea_get_api_reference` separately whenever you need the `tea.*` runtime API reference.",
-      inputSchema: PreflightParamsSchema,
+      inputSchema: toPortableMcpSchema(PreflightParamsSchema),
       annotations: {
         title: "Start Test Session",
         readOnlyHint: false,
@@ -323,7 +324,7 @@ export function registerTeaTools(
       title: "End Test Session",
       description:
         "Close the active device testing session once testing or exploration is completed or blocked. Preserves `runs/<run_id>/` (`trace.jsonl`, `shots/`, `trees/`, `logs/`), ends the session, resets REPL memory, and returns `run_id`, timestamps (`started_at`, `ended_at`, `duration_s`), `goal`, run paths, and a closing `<system-reminder>`.",
-      inputSchema: LandingParamsSchema,
+      inputSchema: toPortableMcpSchema(LandingParamsSchema),
       annotations: {
         title: "End Test Session",
         readOnlyHint: false,
@@ -340,8 +341,8 @@ export function registerTeaTools(
     {
       title: "Get TEA Runtime API Reference",
       description:
-        "Return the complete `tea.*` runtime API reference for `tea_run_code`: signatures, return types, parameter bounds, runtime invariants (auto-waiting, `waitTransient`, `parseTree`, visual localization, `inspect`), and error-code recovery rules for the active session's platform (or the requested `platform` when offline). Call before your first `tea_run_code` program and whenever it is no longer in context.",
-      inputSchema: TeaGetApiReferenceParamsSchema,
+        "Return the complete `tea.*` runtime API reference for `tea_run_code`: signatures, return types, parameter bounds, runtime invariants (auto-waiting, `waitTransient`, `parseTree`, visual localization, `inspect`), idiomatic orchestration patterns, and error-code recovery rules for the active session's platform (or the requested `platform` when offline). Call before your first `tea_run_code` program and whenever it is no longer in context.",
+      inputSchema: toPortableMcpSchema(TeaGetApiReferenceParamsSchema),
       annotations: {
         title: "Get TEA Runtime API Reference",
         readOnlyHint: true,
@@ -359,7 +360,7 @@ export function registerTeaTools(
       title: "Run TEA Orchestration Code",
       description:
         "Execute persistent async TypeScript/JavaScript orchestration code using pre-injected `tea.*`, synchronous `parseTree(...)`, `setTimeout`, and `inspect(...values)`. Use `inspect(...values)` to display selected text and images. Call `tea_get_api_reference` before your first program for exact signatures, return types, and runtime rules. Top-level bindings persist across calls; `tea.map.*` and `tea.getCapabilities()` also work before `preflight`.",
-      inputSchema: TeaRunCodeParamsSchema,
+      inputSchema: toPortableMcpSchema(TeaRunCodeParamsSchema),
       annotations: {
         title: "Run TEA Orchestration Code",
         readOnlyHint: false,

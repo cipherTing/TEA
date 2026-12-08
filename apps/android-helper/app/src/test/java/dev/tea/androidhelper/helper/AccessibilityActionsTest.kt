@@ -87,6 +87,42 @@ class AccessibilityActionsTest {
     }
 
     @Test
+    fun `FieldMatcher matchesClassName matches both full and short Android widget class names`() {
+        // Exact short class name matches the last segment without matching superstrings.
+        val exactShort = FieldMatcher("Button", MatchMode.EXACT, "element_type")
+        assertTrue(exactShort.matchesClassName("android.widget.Button"))
+        assertTrue(exactShort.matchesClassName("com.example.ui.button"))
+        assertTrue(exactShort.matchesClassName("Button"))
+        assertFalse(exactShort.matchesClassName("android.widget.ImageButton"))
+        assertFalse(exactShort.matchesClassName("android.widget."))
+        assertFalse(exactShort.matchesClassName(null))
+
+        // Exact fully-qualified class name requires exact package + class match.
+        val exactFull = FieldMatcher("android.widget.Button", MatchMode.EXACT, "element_type")
+        assertTrue(exactFull.matchesClassName("android.widget.Button"))
+        assertFalse(exactFull.matchesClassName("com.example.ui.Button"))
+        assertFalse(exactFull.matchesClassName("Button"))
+
+        // Anchored regex matches short class name as well as full class name.
+        val regexAnchoredShort = FieldMatcher("^FrameLayout$", MatchMode.REGEX, "element_type")
+        assertTrue(regexAnchoredShort.matchesClassName("android.widget.FrameLayout"))
+        assertFalse(regexAnchoredShort.matchesClassName("androidx.core.CustomFrameLayout"))
+
+        val regexFullPkg = FieldMatcher("^android\\.widget\\.", MatchMode.REGEX, "element_type")
+        assertTrue(regexFullPkg.matchesClassName("android.widget.FrameLayout"))
+        assertFalse(regexFullPkg.matchesClassName("com.example.FrameLayout"))
+
+        // Contains and blank wildcard remain consistent.
+        val contains = FieldMatcher("Frame", MatchMode.CONTAINS, "element_type")
+        assertTrue(contains.matchesClassName("android.widget.FrameLayout"))
+        assertFalse(contains.matchesClassName("android.widget.Button"))
+
+        val wildcard = FieldMatcher(null, MatchMode.EXACT, "element_type")
+        assertTrue(wildcard.matchesClassName(null))
+        assertTrue(wildcard.matchesClassName("android.widget.Button"))
+    }
+
+    @Test
     fun `ElementSelector describe and describeWithoutAnchor format selector fields consistently`() {
         assertEquals("an empty selector", ElementSelector().describe())
         assertEquals("an empty selector", ElementSelector().describeWithoutAnchor())

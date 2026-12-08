@@ -12,6 +12,10 @@ import { AppInfo } from "../reply.js";
 import { truncateChars } from "../text.js";
 import { TimelineEvent, formatPageTransition, simpleTimelineEvent } from "../timeline.js";
 import {
+  AndroidUserInputMonitor,
+  type InputProcessSpawner,
+} from "./android-input-monitor.js";
+import {
   parseTransientWaitResult,
   requestError,
   responseError,
@@ -35,9 +39,17 @@ import {
 } from "./types.js";
 
 export { parseTransientWaitResult, responseError } from "./helper-http.js";
+export {
+  AndroidUserInputMonitor,
+  parseGeteventLine,
+  type BufferedUserInteraction,
+  type InputProcessSpawner,
+  type SpawnedInputProcess,
+} from "./android-input-monitor.js";
 
 export interface AndroidConnection extends Connection {
   sdkInt?: number | null;
+  inputMonitor?: AndroidUserInputMonitor;
 }
 
 export interface AndroidPrepareResult extends PrepareResult {
@@ -124,12 +136,49 @@ interface ExecResult {
   stderr: string;
 }
 
+export interface AndroidProviderOptions {
+  spawnInputProcess?: InputProcessSpawner;
+}
+
 export class AndroidProvider implements DeviceProvider {
   readonly platform = "android" as const;
   readonly adb: string;
+  private readonly spawnInputProcess?: InputProcessSpawner;
 
-  constructor(adb?: string) {
+  constructor(adb?: string, opts?: AndroidProviderOptions) {
     this.adb = adb ?? resolveAdb();
+    this.spawnInputProcess = opts?.spawnInputProcess;
+  }
+
+  private startUserInputMonitor(serial: string): AndroidUserInputMonitor {
+    return new AndroidUserInputMonitor({
+      adb: this.adb,
+      serial,
+      ...(this.spawnInputProcess ? { spawn: this.spawnInputProcess } : {}),
+    });
+  }
+
+  async dispose(c: Connection): Promise<void> {
+    if (!c || typeof c !== "object") return;
+    const conn = c as AndroidConnection;
+    if (conn.inputMonitor) {
+      conn.inputMonitor.stop();
+      conn.inputMonitor = undefined;
+    }
+  }
+
+  drainBufferedEvents(
+    c: Connection,
+    toDeviceEpochMs: (hostEpochMs: number) => number,
+  ): TimelineEvent[] {
+    if (!c || typeof c !== "object") return [];
+    const monitor = (c as AndroidConnection).inputMonitor;
+    if (!monitor) return [];
+    return monitor
+      .drain()
+      .map((ev) =>
+        simpleTimelineEvent(toDeviceEpochMs(ev.hostEpochMs), "user_interaction", ev.detail),
+      );
   }
 
   capabilities(): PlatformCapabilities {
@@ -941,6 +990,10 @@ export class AndroidProvider implements DeviceProvider {
     connection.sdkInt = sdkInt;
     const warnings: string[] = [];
     await this.ensureAppListPermission(connection, warnings);
+    if (extSignal?.aborted) {
+      throw DeviceError.timeout("Device preparation cancelled.");
+    }
+    connection.inputMonitor = this.startUserInputMonitor(serial);
     return { connection, warnings };
   }
 

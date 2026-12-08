@@ -1,12 +1,16 @@
+import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import { runWithAbortSignal } from "../src/abort.js";
 import type { ApkVersionInfo } from "../src/config.js";
 import {
   AndroidConnection,
   AndroidProvider,
+  AndroidUserInputMonitor,
+  type SpawnedInputProcess,
   hasAppListPermission,
   hasXiaomiAppListPermission,
   installedApps,
@@ -15,6 +19,7 @@ import {
   parseEventLogcat,
   parseExitInfo,
   parseFocusedActivity,
+  parseGeteventLine,
   parsePngDimensions,
   parseQueriedLaunchers,
   parseTransientWaitResult,
@@ -33,6 +38,33 @@ import {
 } from "../src/device/types.js";
 import { errorDetail } from "../src/failure.js";
 import { makeAppList } from "../src/reply.js";
+
+function makeFakeInputProc(): SpawnedInputProcess {
+  const ee = new EventEmitter();
+  const stdout = new PassThrough();
+  const proc: SpawnedInputProcess = {
+    exitCode: null,
+    signalCode: null,
+    killed: false,
+    stdout,
+    kill: vi.fn((signal?: NodeJS.Signals | number) => {
+      proc.killed = true;
+      proc.signalCode = typeof signal === "string" ? signal : "SIGTERM";
+      ee.emit("exit", null, proc.signalCode);
+      return true;
+    }),
+    unref: vi.fn(),
+    on: (event, listener) => {
+      ee.on(event, listener);
+      return proc;
+    },
+    once: (event, listener) => {
+      ee.once(event, listener);
+      return proc;
+    },
+  };
+  return proc;
+}
 
 describe("Android adapter parsers and guards", () => {
   it("app_list_permission_requires_the_xiaomi_provider", () => {
@@ -626,7 +658,7 @@ describe("Android adapter parsers and guards", () => {
 
   it("prepare_reads_sdk_int_from_ping_or_falls_back_to_getprop", async () => {
     const setupProvider = (pingJson: string, getpropOut: string) => {
-      const provider = new AndroidProvider("adb");
+      const provider = new AndroidProvider("adb", { spawnInputProcess: () => makeFakeInputProc() });
       vi.spyOn(
         provider as unknown as { listDevices: () => Promise<string[]> },
         "listDevices",
@@ -666,6 +698,7 @@ describe("Android adapter parsers and guards", () => {
     expect(prepPing.warnings).toEqual([]);
     expect(prepPing.connection.sdkInt).toBe(34);
     expect(withPingSdk.shellSpy).not.toHaveBeenCalledWith("SER1", "getprop ro.build.version.sdk");
+    await withPingSdk.provider.dispose(prepPing.connection);
 
     const withFallbackSdk = setupProvider(
       JSON.stringify({ ok: true, tokenSet: true }),
@@ -675,6 +708,7 @@ describe("Android adapter parsers and guards", () => {
     expect(prepFallback.warnings).toEqual([]);
     expect(prepFallback.connection.sdkInt).toBe(28);
     expect(withFallbackSdk.shellSpy).toHaveBeenCalledWith("SER1", "getprop ro.build.version.sdk");
+    await withFallbackSdk.provider.dispose(prepFallback.connection);
     expect(hasAppListPermission("+ permission:com.android.permission.GET_INSTALLED_APPS\n  package:other")).toBe(true);
     expect(hasAppListPermission("+ permission:android.permission.CAMERA\n  package:android")).toBe(false);
   });
@@ -765,7 +799,7 @@ describe("Android adapter parsers and guards", () => {
       permDump: string,
       shellHandler?: (cmd: string) => Promise<string>,
     ) => {
-      const provider = new AndroidProvider("adb");
+      const provider = new AndroidProvider("adb", { spawnInputProcess: () => makeFakeInputProc() });
       const shellCalls: string[] = [];
       vi.spyOn(
         provider as unknown as { listDevices: () => Promise<string[]> },
@@ -800,6 +834,7 @@ describe("Android adapter parsers and guards", () => {
         return "";
       });
       const res = await provider.prepare("SER1");
+      await provider.dispose(res.connection);
       return { res, shellCalls };
     };
 
@@ -882,7 +917,7 @@ describe("Android adapter parsers and guards", () => {
   it("prepare re-broadcasts token on tokenSet:false cadence, tolerates non-abort errors, and stops on tokenSet:true", async () => {
     vi.useFakeTimers();
     try {
-      const provider = new AndroidProvider("adb");
+      const provider = new AndroidProvider("adb", { spawnInputProcess: () => makeFakeInputProc() });
       vi.spyOn(
         provider as unknown as { listDevices: () => Promise<string[]> },
         "listDevices",
@@ -939,6 +974,7 @@ describe("Android adapter parsers and guards", () => {
       // 1 initial + 2 re-broadcasts (at tokenSetFalseCount = 1 and 5), all using the same token
       expect(tokenCalls).toHaveLength(3);
       expect(new Set(tokenCalls)).toEqual(new Set([prep.connection.token]));
+      await provider.dispose(prep.connection);
     } finally {
       vi.useRealTimers();
     }
@@ -993,7 +1029,7 @@ describe("Android adapter parsers and guards", () => {
 
     // ensureAppListPermission degrades internal timeout to warning instead of aborting prepare()
     const runPrepWithTimeout = async (mode: "outer" | "inner") => {
-      const provider = new AndroidProvider("adb");
+      const provider = new AndroidProvider("adb", { spawnInputProcess: () => makeFakeInputProc() });
       vi.spyOn(
         provider as unknown as { listDevices: () => Promise<string[]> },
         "listDevices",
@@ -1035,7 +1071,9 @@ describe("Android adapter parsers and guards", () => {
         }
         return "";
       });
-      return provider.prepare("SER1");
+      const res = await provider.prepare("SER1");
+      await provider.dispose(res.connection);
+      return res;
     };
 
     const outerRes = await runPrepWithTimeout("outer");
@@ -1245,7 +1283,14 @@ describe("Android adapter parsers and guards", () => {
         installed: ApkVersionInfo,
         installResult: { success: boolean; stdout: string; stderr: string },
       ) => {
-        const provider = new AndroidProvider("adb");
+        const spawnedProcs: SpawnedInputProcess[] = [];
+        const provider = new AndroidProvider("adb", {
+          spawnInputProcess: () => {
+            const proc = makeFakeInputProc();
+            spawnedProcs.push(proc);
+            return proc;
+          },
+        });
         vi.spyOn(
           provider as unknown as { listDevices: () => Promise<string[]> },
           "listDevices",
@@ -1277,23 +1322,28 @@ describe("Android adapter parsers and guards", () => {
         vi.spyOn(provider, "getText").mockResolvedValue(
           JSON.stringify({ ok: true, tokenSet: true, sdk_int: 34 }),
         );
-        return { provider, adbCmdSpy };
+        return { provider, adbCmdSpy, spawnedProcs };
       };
 
-      const { provider: pUpgrade, adbCmdSpy: upgradeSpy } = makePrepareProvider(
-        { versionCode: 1, versionName: "0.1.0" },
-        { success: true, stdout: "Success\n", stderr: "" },
-      );
-      await pUpgrade.prepare("SER1");
+      const { provider: pUpgrade, adbCmdSpy: upgradeSpy, spawnedProcs: upgradeProcs } =
+        makePrepareProvider(
+          { versionCode: 1, versionName: "0.1.0" },
+          { success: true, stdout: "Success\n", stderr: "" },
+        );
+      const upRes = await pUpgrade.prepare("SER1");
       expect(upgradeSpy).toHaveBeenCalledWith(["-s", "SER1", "install", "-r", "-t", "-g", apkPath]);
+      expect(upgradeProcs).toHaveLength(1);
+      await pUpgrade.dispose(upRes.connection);
+      expect(upgradeProcs[0]!.kill).toHaveBeenCalledWith("SIGTERM");
 
       // 3. Matching versionCode AND versionName skips reinstall
       const { provider: pSame, adbCmdSpy: sameSpy } = makePrepareProvider(
         { versionCode: 100, versionName: "0.1.0" },
         { success: true, stdout: "Success\n", stderr: "" },
       );
-      await pSame.prepare("SER1");
+      const sameRes = await pSame.prepare("SER1");
       expect(sameSpy).not.toHaveBeenCalledWith(expect.arrayContaining(["install"]));
+      await pSame.dispose(sameRes.connection);
 
       // 4. INSTALL_FAILED_UPDATE_INCOMPATIBLE surfaces actionable uninstall-once instruction
       const { provider: pSig } = makePrepareProvider(
@@ -1324,6 +1374,243 @@ describe("Android adapter parsers and guards", () => {
       if (prevApk === undefined) delete process.env.TEA_HELPER_APK;
       else process.env.TEA_HELPER_APK = prevApk;
       fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("parseGeteventLine, AndroidUserInputMonitor, and AndroidProvider drain/dispose passive manual input cleanly", async () => {
+    // 1. Positive touch & physical key parses across getevent -l formats
+    expect(parseGeteventLine("/dev/input/event5: EV_KEY       BTN_TOUCH            DOWN")).toBe("touch");
+    expect(
+      parseGeteventLine("[  1234.567890] /dev/input/event5: EV_KEY       BTN_TOUCH            DOWN"),
+    ).toBe("touch");
+    expect(parseGeteventLine("EV_KEY       BTN_TOUCH            00000001")).toBe("touch");
+    expect(parseGeteventLine("/dev/input/event5: EV_ABS       ABS_MT_TRACKING_ID   00000005")).toBe(
+      "touch",
+    );
+    expect(parseGeteventLine("/dev/input/event6: EV_KEY       BTN_LEFT             DOWN")).toBe("touch");
+    expect(parseGeteventLine("/dev/input/event6: EV_KEY       BTN_STYLUS           DOWN")).toBe("touch");
+    expect(parseGeteventLine("/dev/input/event1: EV_KEY       KEY_BACK             DOWN")).toBe(
+      "key (back)",
+    );
+    expect(parseGeteventLine("/dev/input/event1: EV_KEY       KEY_HOMEPAGE         DOWN")).toBe(
+      "key (home)",
+    );
+    expect(parseGeteventLine("/dev/input/event1: EV_KEY       KEY_APPSELECT        DOWN")).toBe(
+      "key (recents)",
+    );
+    expect(parseGeteventLine("/dev/input/event0: EV_KEY       KEY_VOLUMEUP         DOWN")).toBe(
+      "key (volume_up)",
+    );
+    expect(parseGeteventLine("/dev/input/event0: EV_KEY       KEY_VOLUMEDOWN       DOWN")).toBe(
+      "key (volume_down)",
+    );
+    expect(parseGeteventLine("/dev/input/event0: EV_KEY       KEY_POWER            DOWN")).toBe(
+      "key (power)",
+    );
+    expect(parseGeteventLine("/dev/input/event7: EV_KEY       KEY_A                DOWN")).toBe(
+      "key (a)",
+    );
+
+    // 2. Ignores release/move/sync/switch/haptics/headers/unknown vendor keys
+    const ignored = [
+      "add device 1: /dev/input/event5",
+      '  name:     "VirtualTouchScreen"',
+      "/dev/input/event5: EV_KEY       BTN_TOUCH            UP",
+      "/dev/input/event5: EV_ABS       ABS_MT_TRACKING_ID   ffffffff",
+      "/dev/input/event5: EV_ABS       ABS_MT_TRACKING_ID   -1",
+      "/dev/input/event5: EV_ABS       ABS_MT_POSITION_X    00000210",
+      "/dev/input/event5: EV_SYN       SYN_REPORT           00000000",
+      "/dev/input/event5: EV_KEY       BTN_TOOL_FINGER      DOWN",
+      "/dev/input/event1: EV_KEY       KEY_BACK             UP",
+      "/dev/input/event1: EV_KEY       KEY_BACK             REPEAT",
+      "/dev/input/event2: EV_SW        SW_HEADPHONE_INSERT  00000001",
+      "/dev/input/event4: EV_FF        FF_RUMBLE            00000001",
+      "/dev/input/event2: EV_KEY       KEY_MEDIA            DOWN",
+      "/dev/input/event9: EV_KEY       KEY_F12              DOWN",
+      "",
+    ];
+    for (const line of ignored) {
+      expect(parseGeteventLine(line)).toBeNull();
+    }
+
+    // 3. Monitor handles split chunks, coalescing, buffer cap, clock alignment, and clean stop
+    let fakeNow = 10_000;
+    const ee = new EventEmitter();
+    const stdout = new PassThrough();
+    const killFn = vi.fn(() => {
+      fakeProc.killed = true;
+      fakeProc.exitCode = 0;
+      ee.emit("exit", 0, "SIGTERM");
+      return true;
+    });
+    const fakeProc: SpawnedInputProcess = {
+      exitCode: null,
+      killed: false,
+      stdout,
+      kill: killFn,
+      unref: vi.fn(),
+      on: (event, listener) => {
+        ee.on(event, listener);
+        return fakeProc;
+      },
+      once: (event, listener) => {
+        ee.once(event, listener);
+        return fakeProc;
+      },
+    };
+    const spawnCalls: Array<{ cmd: string; args: readonly string[] }> = [];
+    const monitor = new AndroidUserInputMonitor({
+      adb: "adb",
+      serial: "SER1",
+      nowMs: () => fakeNow,
+      debounceMs: 1000,
+      maxBuffered: 3,
+      spawn: (cmd, args) => {
+        spawnCalls.push({ cmd, args });
+        return fakeProc;
+      },
+    });
+    expect(spawnCalls).toEqual([{ cmd: "adb", args: ["-s", "SER1", "shell", "getevent", "-l"] }]);
+    expect(fakeProc.unref).toHaveBeenCalledTimes(1);
+
+    // Split chunk across line boundary + same-frame ABS_MT_TRACKING_ID & BTN_TOUCH coalesce into 1 touch
+    stdout.write("/dev/input/event5: EV_ABS ABS_MT_TRACKING_ID 00000001\n/dev/input/event5: EV_KEY BTN_");
+    fakeNow = 10_005;
+    stdout.write("TOUCH DOWN\n/dev/input/event5: EV_ABS ABS_MT_POSITION_X 00000123\n");
+    // Distinct key within debounce window still records
+    fakeNow = 10_300;
+    stdout.write("/dev/input/event1: EV_KEY KEY_BACK DOWN\n");
+    // Repeated same key within 1000ms is coalesced
+    fakeNow = 10_700;
+    stdout.write("/dev/input/event1: EV_KEY KEY_BACK DOWN\n");
+    // New touch after debounce window records; 4th event evicts oldest when maxBuffered=3
+    fakeNow = 12_000;
+    stdout.write("/dev/input/event5: EV_KEY BTN_TOUCH DOWN\n");
+    fakeNow = 13_500;
+    stdout.write("/dev/input/event0: EV_KEY KEY_POWER DOWN\n");
+
+    const provider = new AndroidProvider("adb");
+    const conn: AndroidConnection = { serial: "SER1", token: "TOK", inputMonitor: monitor };
+    const drained = provider.drainBufferedEvents(conn, (hostMs) => hostMs + 5000);
+    expect(drained).toEqual([
+      {
+        epochMs: 15_300,
+        kind: "user_interaction",
+        pkg: null,
+        component: null,
+        pid: null,
+        detail: "key (back)",
+      },
+      {
+        epochMs: 17_000,
+        kind: "user_interaction",
+        pkg: null,
+        component: null,
+        pid: null,
+        detail: "touch",
+      },
+      {
+        epochMs: 18_500,
+        kind: "user_interaction",
+        pkg: null,
+        component: null,
+        pid: null,
+        detail: "key (power)",
+      },
+    ]);
+    // Second drain is empty
+    expect(provider.drainBufferedEvents(conn, (hostMs) => hostMs + 5000)).toEqual([]);
+
+    // Dispose terminates process idempotently and ignores subsequent chunks
+    await provider.dispose(conn);
+    expect(killFn).toHaveBeenCalledTimes(1);
+    expect(killFn).toHaveBeenCalledWith("SIGTERM");
+    expect(conn.inputMonitor).toBeUndefined();
+    stdout.write("/dev/input/event5: EV_KEY BTN_TOUCH DOWN\n");
+    expect(monitor.drain()).toEqual([]);
+    await provider.dispose(conn);
+    expect(killFn).toHaveBeenCalledTimes(1);
+
+    // 4. Spawn failure & async "error" event degrade gracefully without calling kill on stop
+    const degraded = new AndroidUserInputMonitor({
+      adb: "adb",
+      serial: "SER1",
+      spawn: () => {
+        throw new Error("ENOENT");
+      },
+    });
+    expect(degraded.drain()).toEqual([]);
+    degraded.stop();
+
+    const errEe = new EventEmitter();
+    const errKill = vi.fn(() => true);
+    const errStdout = Object.assign(new PassThrough(), { unref: vi.fn() });
+    const errProc: SpawnedInputProcess = {
+      exitCode: null,
+      signalCode: null,
+      stdout: errStdout,
+      kill: errKill,
+      unref: vi.fn(),
+      on: (event, listener) => {
+        errEe.on(event, listener);
+        return errProc;
+      },
+      once: (event, listener) => {
+        errEe.once(event, listener);
+        return errProc;
+      },
+    };
+    const asyncErrMonitor = new AndroidUserInputMonitor({
+      adb: "adb",
+      serial: "SER1",
+      spawn: () => errProc,
+    });
+    expect(errStdout.unref).toHaveBeenCalledTimes(1);
+    errEe.emit("error", new Error("spawn ENOENT"));
+    asyncErrMonitor.stop();
+    expect(errKill).not.toHaveBeenCalled();
+
+    // 5. Stubborn child that ignores SIGTERM receives SIGKILL after grace timeout
+    vi.useFakeTimers();
+    try {
+      const stubbornEe = new EventEmitter();
+      const stubbornSignals: Array<NodeJS.Signals | number | undefined> = [];
+      const stubbornStdout = new PassThrough();
+      const stubbornDestroy = vi.spyOn(stubbornStdout, "destroy");
+      const stubbornProc: SpawnedInputProcess = {
+        exitCode: null,
+        signalCode: null,
+        stdout: stubbornStdout,
+        kill: vi.fn((sig?: NodeJS.Signals | number) => {
+          stubbornSignals.push(sig);
+          if (sig === "SIGKILL") {
+            stubbornProc.signalCode = "SIGKILL";
+            stubbornEe.emit("exit", null, "SIGKILL");
+          }
+          return true;
+        }),
+        unref: vi.fn(),
+        on: (event, listener) => {
+          stubbornEe.on(event, listener);
+          return stubbornProc;
+        },
+        once: (event, listener) => {
+          stubbornEe.once(event, listener);
+          return stubbornProc;
+        },
+      };
+      const stubbornMonitor = new AndroidUserInputMonitor({
+        adb: "adb",
+        serial: "SER1",
+        spawn: () => stubbornProc,
+      });
+      stubbornMonitor.stop();
+      expect(stubbornDestroy).toHaveBeenCalledTimes(1);
+      expect(stubbornSignals).toEqual(["SIGTERM"]);
+      await vi.advanceTimersByTimeAsync(600);
+      expect(stubbornSignals).toEqual(["SIGTERM", "SIGKILL"]);
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

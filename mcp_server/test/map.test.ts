@@ -658,4 +658,80 @@ ${PROV}
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it("lists available projects cleanly in handleMapOverview when multiple projects exist without disambiguation", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-map-multi-"));
+    try {
+      const alphaDir = path.join(tmp, "projects/alpha-android");
+      const betaDir = path.join(tmp, "projects/beta-android");
+      const bareDir = path.join(tmp, "projects/gamma-android");
+      fs.mkdirSync(path.join(alphaDir, "pages"), { recursive: true });
+      fs.mkdirSync(path.join(betaDir, "pages"), { recursive: true });
+      fs.mkdirSync(bareDir, { recursive: true });
+
+      fs.writeFileSync(
+        path.join(alphaDir, "index.md"),
+        "---\nname: Alpha\napp_id: com.alpha\n---\n# Alpha\n- [[pages/home]]\n",
+      );
+      fs.writeFileSync(
+        path.join(alphaDir, "pages/home.md"),
+        `---\n${PROV}\n---\n# Home\n## UI 示意\n<div>a</div>\n## 页面功能\n- a\n## 页面跳转\n- 无\n`,
+      );
+      fs.writeFileSync(
+        path.join(betaDir, "index.md"),
+        "---\nname: Beta\napp_id: com.beta\n---\n# Beta\n- [[pages/main]]\n",
+      );
+      fs.writeFileSync(
+        path.join(betaDir, "pages/main.md"),
+        `---\n${PROV}\n---\n# Main\n## UI 示意\n<div>b</div>\n## 页面功能\n- b\n## 页面跳转\n- 无\n`,
+      );
+
+      const cache = new MapCache();
+
+      // 1. Multiple projects, no project arg, no matching currentPage -> returns project list instead of throwing
+      const multiOv = handleMapOverview(cache, { workspace_root: tmp }, {});
+      expect(multiOv.ok).toBe(true);
+      if (multiOv.ok) {
+        expect(multiOv.data).toMatchObject({
+          initialized: true,
+          multiple: true,
+          projects: [
+            { project: "alpha-android", project_dir: "projects/alpha-android", app_id: "com.alpha" },
+            { project: "beta-android", project_dir: "projects/beta-android", app_id: "com.beta" },
+            { project: "gamma-android", project_dir: "projects/gamma-android" },
+          ],
+        });
+        expect(multiOv.report).toContain("alpha-android (com.alpha) [projects/alpha-android]");
+        expect(multiOv.report).toContain("beta-android (com.beta) [projects/beta-android]");
+        expect(multiOv.report).toContain("gamma-android [projects/gamma-android]");
+      }
+
+      // 2. Active session currentPage matching one project's app_id still auto-selects it
+      const matchedOv = handleMapOverview(
+        cache,
+        { workspace_root: tmp },
+        { currentPage: "com.alpha/.HomeActivity" },
+      );
+      expect(matchedOv.ok).toBe(true);
+      if (matchedOv.ok) {
+        expect(matchedOv.data.multiple).toBeUndefined();
+        expect(matchedOv.data.project).toBe("Alpha");
+        expect(matchedOv.data.app_id).toBe("com.alpha");
+      }
+
+      // 3. Explicit project selects normally
+      const explicitOv = handleMapOverview(cache, { workspace_root: tmp, project: "beta-android" }, {});
+      expect(explicitOv.ok).toBe(true);
+      if (explicitOv.ok) {
+        expect(explicitOv.data.multiple).toBeUndefined();
+        expect(explicitOv.data.project).toBe("Beta");
+      }
+
+      // 4. map.inspect without project still requires disambiguation
+      const ambInspect = handleMapInspect(cache, { workspace_root: tmp, query: "Home" }, {});
+      expect(ambInspect.ok).toBe(false);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

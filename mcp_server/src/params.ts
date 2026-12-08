@@ -1,3 +1,4 @@
+import type { StandardSchemaWithJSON } from "@modelcontextprotocol/server";
 import { z } from "zod/v4";
 import { DeviceError } from "./device/types.js";
 import { portablePattern } from "./text.js";
@@ -160,6 +161,85 @@ export function describeCriteria(c: MatchCriteria): string {
   return parts.join(", ");
 }
 
+const PORTABLE_JSON_SCHEMA_KEYWORDS = new Set([
+  "type",
+  "oneOf",
+  "properties",
+  "required",
+  "additionalProperties",
+  "items",
+  "enum",
+  "const",
+  "description",
+  "title",
+  "default",
+  "examples",
+]);
+
+function stripToPortableJsonSchema(node: unknown): Record<string, unknown> {
+  if (typeof node !== "object" || node === null || Array.isArray(node)) {
+    return {};
+  }
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
+    if (!PORTABLE_JSON_SCHEMA_KEYWORDS.has(key)) continue;
+    if (
+      key === "properties" &&
+      typeof value === "object" &&
+      value !== null &&
+      !Array.isArray(value)
+    ) {
+      const props: Record<string, unknown> = {};
+      for (const [propKey, propSchema] of Object.entries(value as Record<string, unknown>)) {
+        props[propKey] = stripToPortableJsonSchema(propSchema);
+      }
+      out.properties = props;
+    } else if (
+      key === "items" &&
+      typeof value === "object" &&
+      value !== null &&
+      !Array.isArray(value)
+    ) {
+      out.items = stripToPortableJsonSchema(value);
+    } else if (key === "oneOf" && Array.isArray(value)) {
+      out.oneOf = value.map((branch) => stripToPortableJsonSchema(branch));
+    } else if (
+      key === "additionalProperties" &&
+      typeof value === "object" &&
+      value !== null &&
+      !Array.isArray(value)
+    ) {
+      out.additionalProperties = stripToPortableJsonSchema(value);
+    } else {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
+/**
+ * Wraps a Standard Schema (e.g. Zod v4) so `tools/list` advertises only the
+ * portable core JSON Schema subset (omitting `$schema` and scalar bound
+ * modifiers such as `minLength`/`minimum`/`maximum` that strict LLM/PTC schema
+ * compilers reject), while `tools/call` still runs the full runtime validator.
+ */
+export function toPortableMcpSchema<Input, Output>(
+  schema: StandardSchemaWithJSON<Input, Output>,
+): StandardSchemaWithJSON<Input, Output> {
+  const std = schema["~standard"];
+  return {
+    "~standard": {
+      version: 1,
+      vendor: std.vendor,
+      validate: (value) => std.validate(value),
+      jsonSchema: {
+        input: (options) => stripToPortableJsonSchema(std.jsonSchema.input(options)),
+        output: (options) => stripToPortableJsonSchema(std.jsonSchema.output(options)),
+      },
+    },
+  };
+}
+
 export const PreflightParamsSchema = z.object({
   platform: PlatformSchema.describe("Target platform for device automation."),
   device: z
@@ -169,11 +249,11 @@ export const PreflightParamsSchema = z.object({
   goal: z
     .string()
     .min(1)
-    .describe("Brief statement of the test or inspection goal for this session."),
+    .describe("Non-empty brief statement of the test or inspection goal for this session."),
   workspace_root: z
     .string()
     .min(1)
-    .describe("Absolute path to the caller's workspace root directory."),
+    .describe("Non-empty absolute path to the caller's workspace root directory."),
 });
 export type PreflightParams = z.infer<typeof PreflightParamsSchema>;
 
@@ -185,7 +265,7 @@ export const LandingParamsSchema = z.object({
     .string()
     .min(1)
     .describe(
-      "Findings and conclusion: what was verified, whether the goal was met, and what remains open. Returned in the closing reply.",
+      "Non-empty findings and conclusion: what was verified, whether the goal was met, and what remains open. Returned in the closing reply.",
     ),
 });
 export type LandingParams = z.infer<typeof LandingParamsSchema>;
@@ -202,13 +282,13 @@ export const TeaRunCodeParamsSchema = z.object({
     .string()
     .min(1)
     .describe(
-      "TypeScript/JavaScript statements to execute in the persistent tea runtime. All `tea.*` methods are async; use `inspect(...values)` to display selected text and images and `parseTree(tree)` for structured UI tree queries. Top-level `return`, `enum`, and `namespace` are rejected.",
+      "Non-empty TypeScript/JavaScript statements to execute in the persistent tea runtime. All `tea.*` methods are async; use `inspect(...values)` to display selected text and images and `parseTree(tree)` for structured UI tree queries. Top-level `return`, `enum`, and `namespace` are rejected.",
     ),
   description: z
     .string()
     .min(1)
     .describe(
-      'Short active-voice summary (5-10 words) of what this program does (e.g. "Launch app and inspect login form").',
+      'Non-empty short active-voice summary (5-10 words) of what this program does (e.g. "Launch app and inspect login form").',
     ),
   timeout_ms: z
     .number()
@@ -216,7 +296,7 @@ export const TeaRunCodeParamsSchema = z.object({
     .min(100)
     .max(600_000)
     .optional()
-    .describe("Elapsed execution budget in milliseconds (default: 120000, max: 600000)."),
+    .describe("Elapsed execution budget in milliseconds (integer 100..600000, default: 120000)."),
 });
 export type TeaRunCodeParams = z.infer<typeof TeaRunCodeParamsSchema>;
 

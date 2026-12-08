@@ -440,17 +440,36 @@ internal final class XCTestDriver {
             }
             focusedElement = verifiedTarget
         } else {
-            ctx = captureSnapshotContext(includeSystem: false)
-            switch resolveFocusedInputTarget(in: ctx) {
-            case .focused(let el):
-                focusedElement = el
-            case .notEditable(let elementType):
+            let focusTimeoutMs = max(0, min(2500, req.timeout_ms ?? 1500))
+            let deadline = Date().addingTimeInterval(Double(focusTimeoutMs) / 1000.0)
+            var lastNotEditableType: String?
+            while true {
+                ctx = captureSnapshotContext(includeSystem: false)
+                switch resolveFocusedInputTarget(in: ctx) {
+                case .focused(let el):
+                    focusedElement = el
+                    lastNotEditableType = nil
+                case .notEditable(let elementType):
+                    focusedElement = nil
+                    lastNotEditableType = elementType
+                case .none:
+                    focusedElement = nil
+                    lastNotEditableType = nil
+                }
+                if focusedElement != nil || Date() >= deadline {
+                    break
+                }
+                let remainingNs = UInt64(max(0.0, deadline.timeIntervalSinceNow) * 1_000_000_000)
+                if remainingNs == 0 {
+                    break
+                }
+                try await Task.sleep(nanoseconds: min(50_000_000, remainingNs))
+            }
+            if focusedElement == nil, let elementType = lastNotEditableType {
                 throw HelperCommandError(
                     code: .notEditable,
                     message: "The focused element (\(elementType)) is not editable; tap an input field or use paste instead."
                 )
-            case .none:
-                focusedElement = nil
             }
         }
 

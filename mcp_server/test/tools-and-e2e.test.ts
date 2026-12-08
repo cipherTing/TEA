@@ -90,8 +90,7 @@ const FORBIDDEN_CONTRACT_TERMS = [
   "iOS",
 ];
 
-const ALLOWED_V2_JSON_SCHEMA_KEYWORDS = new Set([
-  "$schema",
+const ALLOWED_PORTABLE_JSON_SCHEMA_KEYWORDS = new Set([
   "type",
   "properties",
   "required",
@@ -103,10 +102,6 @@ const ALLOWED_V2_JSON_SCHEMA_KEYWORDS = new Set([
   "title",
   "default",
   "examples",
-  "minLength",
-  "maxLength",
-  "minimum",
-  "maximum",
 ]);
 
 function assertCleanV2JsonSchema(schemaPath: string, node: unknown): void {
@@ -115,7 +110,7 @@ function assertCleanV2JsonSchema(schemaPath: string, node: unknown): void {
 
   for (const key of Object.keys(obj)) {
     expect(
-      ALLOWED_V2_JSON_SCHEMA_KEYWORDS.has(key),
+      ALLOWED_PORTABLE_JSON_SCHEMA_KEYWORDS.has(key),
       `${schemaPath}: unexpected keyword "${key}"`,
     ).toBe(true);
     expect(key, `${schemaPath}: inputSchema must not use oneOf/anyOf`).not.toBe("oneOf");
@@ -225,38 +220,84 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       expect(byName.get("tea_run_code")?.annotations?.idempotentHint).toBe(false);
       expect(byName.get("tea_reset")?.annotations?.idempotentHint).toBe(true);
 
-      // Verify Zod v4 JSON Schema constraints are advertised directly in tools/list
+      // Verify portable core JSON Schema in tools/list (no $schema or scalar bound keywords)
+      // while documenting non-empty / range constraints in descriptions and keeping Zod runtime checks.
       const preProps = byName.get("preflight")?.inputSchema.properties as Record<
         string,
         Record<string, unknown>
       >;
+      expect(byName.get("preflight")?.inputSchema).not.toHaveProperty("$schema");
       expect(preProps.platform?.enum).toEqual(["android"]);
-      expect(preProps.goal?.minLength).toBe(1);
-      expect(preProps.workspace_root?.minLength).toBe(1);
+      expect(preProps.goal).toMatchObject({ type: "string" });
+      expect(preProps.goal).not.toHaveProperty("minLength");
+      expect(String(preProps.goal?.description ?? "")).toMatch(/non-empty/i);
+      expect(preProps.workspace_root).toMatchObject({ type: "string" });
+      expect(preProps.workspace_root).not.toHaveProperty("minLength");
+      expect(String(preProps.workspace_root?.description ?? "")).toMatch(/non-empty/i);
 
       const landProps = byName.get("landing")?.inputSchema.properties as Record<
         string,
         Record<string, unknown>
       >;
+      expect(byName.get("landing")?.inputSchema).not.toHaveProperty("$schema");
       expect(landProps.reason?.enum).toEqual(["completed", "blocked"]);
-      expect(landProps.note?.minLength).toBe(1);
+      expect(landProps.note).toMatchObject({ type: "string" });
+      expect(landProps.note).not.toHaveProperty("minLength");
+      expect(String(landProps.note?.description ?? "")).toMatch(/non-empty/i);
 
       const runProps = byName.get("tea_run_code")?.inputSchema.properties as Record<
         string,
         Record<string, unknown>
       >;
-      expect(runProps.code?.minLength).toBe(1);
-      expect(runProps.description?.minLength).toBe(1);
+      expect(byName.get("tea_run_code")?.inputSchema).not.toHaveProperty("$schema");
+      expect(runProps.code).toMatchObject({ type: "string" });
+      expect(runProps.code).not.toHaveProperty("minLength");
+      expect(String(runProps.code?.description ?? "")).toMatch(/non-empty/i);
+      expect(runProps.description).toMatchObject({ type: "string" });
+      expect(runProps.description).not.toHaveProperty("minLength");
+      expect(String(runProps.description?.description ?? "")).toMatch(/non-empty/i);
       expect(runProps.timeout_ms).toMatchObject({
         type: "integer",
-        minimum: 100,
-        maximum: 600_000,
       });
+      expect(runProps.timeout_ms).not.toHaveProperty("minimum");
+      expect(runProps.timeout_ms).not.toHaveProperty("maximum");
+      expect(String(runProps.timeout_ms?.description ?? "")).toContain("100..600000");
 
       expect(byName.get("tea_reset")?.inputSchema).toEqual({
         type: "object",
         properties: {},
       });
+
+      // Runtime validation must still enforce Zod min(1) / int / 100..600000 constraints via tools/call
+      const emptyGoal = await conn.client.callTool({
+        name: "preflight",
+        arguments: { platform: "android", goal: "", workspace_root: "/tmp" },
+      });
+      expect(emptyGoal.isError).toBe(true);
+
+      const emptyNote = await conn.client.callTool({
+        name: "landing",
+        arguments: { reason: "completed", note: "" },
+      });
+      expect(emptyNote.isError).toBe(true);
+
+      const badTimeoutLow = await conn.client.callTool({
+        name: "tea_run_code",
+        arguments: { code: "inspect(1);", description: "test", timeout_ms: 50 },
+      });
+      expect(badTimeoutLow.isError).toBe(true);
+
+      const badTimeoutHigh = await conn.client.callTool({
+        name: "tea_run_code",
+        arguments: { code: "inspect(1);", description: "test", timeout_ms: 600_001 },
+      });
+      expect(badTimeoutHigh.isError).toBe(true);
+
+      const badTimeoutFloat = await conn.client.callTool({
+        name: "tea_run_code",
+        arguments: { code: "inspect(1);", description: "test", timeout_ms: 123.5 },
+      });
+      expect(badTimeoutFloat.isError).toBe(true);
     } finally {
       await conn.close();
     }
@@ -274,6 +315,7 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       expect(ref).toContain("vision_not_configured");
       expect(ref).not.toContain("FastFindResult");
       expect(ref).not.toContain("vision_target_not_found");
+      expect(ref).not.toContain("visual-handoff");
       expect(ref).toContain("Observation calls (`uiTree`, `findElements`, `waitTransient`, `screenshot`, `map.*`)");
       const recoveryIdx = ref.indexOf("## Error-Code Recovery Quick Table");
       expect(recoveryIdx).toBeGreaterThan(-1);
@@ -289,6 +331,8 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       expect(ref).toContain("tea.fastFindByImage(");
       expect(ref).toContain("FastFindResult");
       expect(ref).toContain("vision_target_not_found");
+      expect(ref).toContain("visual-handoff");
+      expect(ref).toContain("tea.fastFindByImage(shot,");
       expect(ref).toContain("Observation calls (`uiTree`, `findElements`, `waitTransient`, `screenshot`, `fastFindByImage`, `map.*`)");
       expect(ref.toLowerCase()).toContain("sub-second");
       expect(ref).toContain("20–60s");
@@ -309,7 +353,12 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       expect(ref).toContain("setTimeout");
       expect(ref).toContain("unfocused system bars");
       expect(ref).toContain("status bar");
-      expect(ref).toContain("1s apart");
+      expect(ref).toContain("500ms apart");
+      expect(ref).toContain("wait >= 200ms before uiTree()");
+      expect(ref).toContain("## Idiomatic Orchestration Patterns");
+      expect(ref).toContain("const settle = (ms = 200)");
+      expect(ref).toContain('inspect("handoff"');
+      expect(ref).toContain("let prevSig = \"\";");
       expect(ref).toContain("matchLabel");
       expect(ref).toContain("matchType");
       expect(ref).toContain("unsupported_key");
@@ -336,7 +385,6 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
         "tea.readTimeline",
         "attached_images",
         "do not use console",
-        "200ms",
         ".transients",
         "focused overlay",
         "executionPath",

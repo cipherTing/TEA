@@ -1,4 +1,5 @@
 export type EventKind =
+  | "user_interaction"
   | "page_changed"
   | "window_changed"
   | "toast"
@@ -189,6 +190,8 @@ function windowMatchesKnownPage(
 
 function eventTieOrder(kind: EventKind): number {
   switch (kind) {
+    case "user_interaction":
+      return 0;
     case "process_started":
       return 1;
     case "page_changed":

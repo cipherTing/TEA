@@ -17,7 +17,7 @@ TEA（Test Engineer Anything）：面向 App 的自动化测试与操作框架�
 | iOS Helper | `apps/ios-helper/` | iOS Simulator 原生 XCTest 执行层（`Packages/TeaIosCore`、`Host/`、`Runner/`、`TeaIosHelper.xcodeproj` 与 `scripts/build-simulator.sh`）：环回 HTTP 协议、物理像素坐标、`SpringBoard` 窗口归并、安全区滑动裁剪与 `.ips` Crash/Watchdog 诊断（待 live Simulator E2E 后开放 MCP `"ios"`） |
 | Jev 集成与兼容层 | `mcp_server/src/jev/`、`vision.ts` | 内置 `adapter/` 统一适配官方 `@typesafe-ai/sdk`（`typesafe`）与 `@openrouter/sdk`（`openrouter`），负责图片缩放校验、预览头注入与 `tea.fastFindByImage` 亚秒级纯视觉元素定位（单目标快捷或 1..8 并发命名目标，复用 `ScreenshotHandle` 并直连 `tea.click`） |
 | 任务目录 | `mcp_server/src/run-dir.ts` | 创建本轮任务目录，保存全链路 `trace.jsonl`、`shots/` 实拍截图、`trees/` 界面树快照与 `logs/` 崩溃/ANR/Watchdog 日志（`landing` 与会话替换均永久留存） |
-| TEA Skill | `skills/tea/` | 整合开场测试方案确认门、5 工具 + `tea_run_code` 测试执行、统一 `tea.swipe` 主动探索、`tea.fastFindByImage` 4 类痛点定位与结果交付（档案维护直接引用 `tea-archive`） |
+| TEA Skill | `skills/tea/` | 整合开场测试方案确认门、5 工具 + `tea_run_code` 测试执行、三层观察与遇阻询问流程及结果交付（档案维护直接引用 `tea-archive`，`tea.*` 签名与编排模式由 `tea_get_api_reference` 提供单一真源） |
 | TEA 档案 Skill | `skills/tea-archive/` | 独立负责 Page/Feature 两层 App 档案建档、单页 `## 测试注意` 与 `notes/general.md` 作用域分流、整理与 `check_notes.py` 自检 |
 
 仅有一个 TypeScript / Node.js 22+ `tea-mcp` 服务（通过 `npx -y tea-mcp` / `node mcp_server/dist/main.js` 启动），Jev 视觉兼容层已内聚至 `mcp_server/src/jev/adapter/`。语义树与视觉两条路线共存，严格遵守诚实工程哲学（P0 最高优先级）；独立 `jev_mcp/` 与旧版 Rust 实现均已移除。
@@ -58,6 +58,6 @@ TEA（Test Engineer Anything）：面向 App 的自动化测试与操作框架�
 
 ## 调用者 Skill
 
-面向 TEA 使用者的交付 Skill 保存在 `skills/`，分为 [TEA 自动化测试 Skill](../../skills/tea/SKILL.md)（测试流程、三层观察阶梯、脚本编排、应用探索与 [测试结果交付](../../skills/tea/references/test-results.md)）与独立的 [TEA App 档案建档与整理 Skill（`tea-archive`）](../../skills/tea-archive/SKILL.md)（附带 [App 地图节点、连接与维护](../../skills/tea-archive/references/app-map.md) 和 [笔记自检脚本](../../skills/tea-archive/scripts/check_notes.py)，可随时离线独立唤起整理文档）。仓库维护用的通用 `wikilink` Skill 保留在 `.agents/skills/`，不作为交付依赖。
+面向 TEA 使用者的交付 Skill 保存在 `skills/`，分为 [TEA 自动化测试 Skill](../../skills/tea/SKILL.md)（开场确认门、测试执行与 [测试结果交付](../../skills/tea/references/test-results.md)）与独立的 [TEA App 档案建档与整理 Skill（`tea-archive`）](../../skills/tea-archive/SKILL.md)（附带 [App 地图节点、连接与维护](../../skills/tea-archive/references/app-map.md)、[页面与功能档案完整示例](../../skills/tea-archive/references/examples.md) 和 [笔记自检脚本](../../skills/tea-archive/scripts/check_notes.py)）。仓库维护用的通用 `wikilink` Skill 保留在 `.agents/skills/`，不作为交付依赖。
 
 测试前先查当前 App 的存档，利用已有页面与路径减少重复寻找和准备。首次建档后集中确认尚缺的账号资料与初始探索范围，有明确测试目标时先补通向该目标的页面。每次测试和探索继续更新地图，测试要求与结果随运行保存。调研来源见 [调研记录](../research/tea-skill-sources.md)。

@@ -1181,7 +1181,7 @@ class ValidationRulesTests(unittest.TestCase):
                 (
                     "---\n"
                     "run_id: 2026-11-30-a3f27c91bd\n"
-                    "created_at: 2026-11-30T12:00:00+08:00\n"
+                    "created_at: 2026-11-30T12:00:00\n"
                     "status: passed\n"
                     "project: DemoApp\n"
                     "platform: android\n"
@@ -1539,7 +1539,7 @@ class MoveTests(unittest.TestCase):
                 (
                     "---\n"
                     f"run_id: {run_id}\n"
-                    "created_at: 2026-12-03T12:30:00+08:00\n"
+                    "created_at: 2026-12-03T12:30:00\n"
                     "status: passed\n"
                     "project: DemoApp\n"
                     "platform: android\n"
@@ -1547,8 +1547,8 @@ class MoveTests(unittest.TestCase):
                     "app_id: com.example.demo\n"
                     "app_version: 1.0.0\n"
                     "device: SERIAL_01\n"
-                    "started_at: 2026-12-03T12:25:00+08:00\n"
-                    "ended_at: 2026-12-03T12:29:45+08:00\n"
+                    "started_at: 2026-12-03T12:25:00\n"
+                    "ended_at: 2026-12-03 12:29:45\n"
                     "---\n\n"
                     "# 首页测试结果\n\n"
                     "截图：[首页](shots/0001-home.jpg)，界面树：[首页树](trees/0001-uitree.txt)，日志：[崩溃](logs/crash-0001.log)，"
@@ -1602,7 +1602,7 @@ class MoveTests(unittest.TestCase):
                 (
                     "---\n"
                     f"run_id: {run_id}\n"
-                    "created_at: 2026-12-03T12:30:00Z\n"
+                    "created_at: 2026-12-03T12:30:00\n"
                     "status: failed\n"
                     "project: DemoApp\n"
                     "platform: android\n"
@@ -1621,6 +1621,71 @@ class MoveTests(unittest.TestCase):
             self.assertIn("trees/...", links_err.stderr)
             self.assertIn("不要写绝对路径：/tmp/a.jpg", links_err.stderr)
             self.assertIn("相对链接越出工作区范围", links_err.stderr)
+
+            # 5. UTC 'Z' and timezone offset (+08:00 / -05:00) suffixes are rejected across created_at / started_at / ended_at
+            write_text(
+                run_dir / "result.md",
+                (
+                    "---\n"
+                    f"run_id: {run_id}\n"
+                    "created_at: 2026-12-03T04:30:00Z\n"
+                    "status: passed\n"
+                    "project: DemoApp\n"
+                    "platform: android\n"
+                    "goal: 拒绝 UTC 和时区后缀\n"
+                    "started_at: 2026-12-03T12:25:00+08:00\n"
+                    "ended_at: 2026-12-03T12:29:45-05:00\n"
+                    "---\n\n"
+                    "# 时区后缀拒绝测试\n\n正文。\n"
+                ),
+            )
+            tz_err = run_cli("--run", str(run_dir))
+            self.assertNotEqual(tz_err.returncode, 0)
+            self.assertIn("不要带 UTC（Z）或时区偏移后缀", tz_err.stderr)
+            self.assertIn("created_at", tz_err.stderr)
+            self.assertIn("started_at", tz_err.stderr)
+            self.assertIn("ended_at", tz_err.stderr)
+
+            # 6. Lowercase z and invalid clock bounds are rejected; space-separated & millisecond local timestamps pass
+            write_text(
+                run_dir / "result.md",
+                (
+                    "---\n"
+                    f"run_id: {run_id}\n"
+                    "created_at: 2026-12-03T04:30:00z\n"
+                    "status: passed\n"
+                    "project: DemoApp\n"
+                    "platform: android\n"
+                    "goal: 边界时间校验\n"
+                    "started_at: 2026-12-03T25:00:00\n"
+                    "ended_at: 2026-02-30T12:00:00\n"
+                    "---\n\n"
+                    "# 边界拒绝\n\n正文。\n"
+                ),
+            )
+            tz_bounds = run_cli("--run", str(run_dir))
+            self.assertNotEqual(tz_bounds.returncode, 0)
+            self.assertIn("不要带 UTC（Z）或时区偏移后缀", tz_bounds.stderr)
+            self.assertIn("started_at", tz_bounds.stderr)
+            self.assertIn("ended_at", tz_bounds.stderr)
+
+            for sample_ts in ("2026-12-03T12:30:00", "2026-12-03 12:30:00", "2026-12-03T12:30:00.123"):
+                write_text(
+                    run_dir / "result.md",
+                    (
+                        "---\n"
+                        f"run_id: {run_id}\n"
+                        f"created_at: {sample_ts}\n"
+                        "status: passed\n"
+                        "project: DemoApp\n"
+                        "platform: android\n"
+                        f"goal: 合法本地时间 {sample_ts}\n"
+                        "---\n\n"
+                        "# 合法本地时间\n\n正文。\n"
+                    ),
+                )
+                ts_ok = run_cli("--run", str(run_dir))
+                self.assertEqual(ts_ok.returncode, 0, f"{sample_ts}: {ts_ok.stderr}")
 
     def test_project_platform_suffix_enforced_in_init_and_validate(self):
         with tempfile.TemporaryDirectory() as td:
@@ -1674,7 +1739,7 @@ class MoveTests(unittest.TestCase):
                 (
                     "---\n"
                     f"run_id: {run_id}\n"
-                    "created_at: 2026-12-03T12:30:00Z\n"
+                    "created_at: 2026-12-03T12:30:00\n"
                     "status:\n"
                     "project:\n"
                     "platform:\n"

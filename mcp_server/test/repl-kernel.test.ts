@@ -20,7 +20,7 @@ import { AppInfo } from "../src/reply.js";
 import { TeaServer } from "../src/server.js";
 import { SessionManager } from "../src/session.js";
 import { createDirectToolHandlers, connectInMemoryMcpClient } from "./helpers/tea-tools.js";
-import { TimelineEvent } from "../src/timeline.js";
+import { simpleTimelineEvent, TimelineEvent } from "../src/timeline.js";
 import { createSolidPng } from "./png-fixture.js";
 
 async function makePngBytes(shade = 90): Promise<Buffer> {
@@ -54,6 +54,7 @@ interface MockDeviceHarness {
   pendingAnrs: AnrReport[];
   pendingWatchdogs: WatchdogReport[];
   pendingEvents: TimelineEvent[];
+  pendingBufferedEvents: Array<{ hostEpochMs: number; detail: string }>;
   deviceNowOffsetMs: number;
   inputDetail: string;
   treeDelayMs: number;
@@ -95,6 +96,7 @@ function createMockHarness(): MockDeviceHarness {
     pendingAnrs: [],
     pendingWatchdogs: [],
     pendingEvents: [],
+    pendingBufferedEvents: [],
     deviceNowOffsetMs: 0,
     inputDetail: "set",
     treeDelayMs: 0,
@@ -248,6 +250,12 @@ function createMockHarness(): MockDeviceHarness {
         updatedEnv: envBaseline,
         discoveredPackages: [],
       };
+    },
+    drainBufferedEvents(_c: Connection, toDeviceEpochMs: (hostEpochMs: number) => number) {
+      const items = state.pendingBufferedEvents.splice(0, state.pendingBufferedEvents.length);
+      return items.map((item) =>
+        simpleTimelineEvent(toDeviceEpochMs(item.hostEpochMs), "user_interaction", item.detail),
+      );
     },
     async uiSignals(): Promise<UiSignals> {
       return {
@@ -555,7 +563,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(textOf(treesOnly)).not.toContain("delayed");
 
       // 1. Direct AND nested inspect(shot) attach interleaved pixels with per-run dedupe & full runs/ paths;
-      //    consecutive uiTree calls auto-delay >= 1s and record delayed in timeline!
+      //    consecutive uiTree calls auto-delay >= 500ms, label uiTree throttle in timeline, and emit reminder!
       const shotRes = await tools.get("tea_run_code")!({
         description: "Take screenshots and test direct + nested inspect + dedupe + uiTree auto-delay",
         code: `
@@ -571,16 +579,18 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect("structuredContent" in shotRes).toBe(false);
       expect(fs.readdirSync(mainShotsDir)).toHaveLength(2);
       expect(fs.readdirSync(mainTreesDir)).toHaveLength(3);
-      // Both `live` (image 1) and `saved` (image 2) attached once each, interleaved at their inspect lines!
+      // Both `live` (image 1) and `saved` (image 2) attached once each, interleaved at their inspect lines,
+      // followed by the trailing <system-reminder> text block for uiTree throttling!
       const imageBlocks1 = shotRes.content.filter((c) => c.type === "image");
       expect(imageBlocks1).toHaveLength(2);
-      // Content blocks should interleave: [text(...direct [image 1]...), image1, text(...nested [image 2]...), image2]
-      expect(shotRes.content.map((c) => c.type)).toEqual(["text", "image", "text", "image"]);
+      expect(shotRes.content.map((c) => c.type)).toEqual(["text", "image", "text", "image", "text"]);
       const shotText1 = textOf(shotRes);
       expect(shotText1).toContain(`[image 1: ${mainRunRel}/shots/0002-screenshot.png]`);
       expect(shotText1).toContain(`[image 2: ${mainRunRel}/shots/0001-screenshot.png]`);
       expect(shotText1).toContain(`${mainRunRel}/trees/0003-uitree.txt`);
-      expect(shotText1).toContain("delayed ");
+      expect(shotText1).toMatch(/delayed \d+\.\ds by uiTree throttle/);
+      expect(shotText1).toContain("<system-reminder>");
+      expect(shotText1).toContain("minimum interval 500ms");
       expect(shotText1).toContain(`screenshot            ${mainRunRel}/shots/0001-screenshot.png (1080x2400)`);
       expect(shotText1).not.toContain("attached_images:");
       expect(shotText1).not.toContain("inspected:");
@@ -781,7 +791,8 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(swipeCalls[3]?.body).toEqual({ x1: 100, y1: 500, x2: 100, y2: 300, duration: 350 });
       expect(swipeCalls[4]?.body).toEqual({ x1: 540, y1: 1920, x2: 540, y2: 480, duration: 1200 });
 
-      // 3b. Objective multi-window headers parse without overlay reminder
+      // 3b. Objective multi-window headers parse without overlay or throttle reminder when unthrottled
+      server.sessions.getActive()!.lastUiTreeFinishedAtMs = Date.now() - 1000;
       harness.trees = [
         '[1080x2400 rotation=0]\n[window type=app layer=7 bounds=[120,1400][960,2100] focused]\n- FrameLayout [120,1400][960,2100]\n  - TextView text="Share" clickable [160,1500][400,1600]\n[window type=app layer=1 bounds=[0,0][1080,2400]]\n- FrameLayout [0,0][1080,2400]\n  - TextView text="Behind" [0,0][200,100]',
       ];
@@ -872,7 +883,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       const mainRunId = path.posix.basename(mainRunRel);
       const preMainText = textOf(preMain);
       expect(preMainText).toContain(`run_id: ${mainRunId}`);
-      expect(preMainText).toMatch(/started_at: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})/);
+      expect(preMainText).toMatch(/started_at: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\r?\n|$)/);
 
       const refMid = await tools.get("tea_get_api_reference")!({});
       expect(refMid.isError).not.toBe(true);
@@ -930,8 +941,8 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       const landText = textOf(okLand);
       expect(landText).toContain("status: closed");
       expect(landText).toContain(`run_id: ${mainRunId}`);
-      expect(landText).toMatch(/started_at: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})/);
-      expect(landText).toMatch(/ended_at: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})/);
+      expect(landText).toMatch(/started_at: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\r?\n|$)/);
+      expect(landText).toMatch(/ended_at: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\r?\n|$)/);
       expect(landText).toMatch(/duration_s: \d+(?:\.\d+)?/);
       expect(landText).toContain("goal: Full kernel checks");
       expect(landText).toContain(`run_dir: ${mainRunRel}`);
@@ -1101,7 +1112,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(harness.pageCalls).toBe(pageCallsBeforeNoopOps);
       expect(textOf(noPageRes)).toContain("fePage: 'com.demo/.MainActivity'");
 
-      // 3. Multi-read condition loop with uiTree() auto-spaces >= 1s and never pollutes event baseline
+      // 3. Multi-read condition loop with uiTree() auto-spaces >= 500ms and never pollutes event baseline
       harness.trees = [
         '[1080x2400 rotation=0]\n- TextView text="Loading" [0,0][100,100]',
         '[1080x2400 rotation=0]\n- TextView text="Done" [0,0][100,100]',
@@ -1120,7 +1131,9 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       });
       expect(loopRes.isError).toBe(false);
       expect(textOf(loopRes)).toContain("found: true");
-      expect(textOf(loopRes)).toContain("delayed ");
+      expect(textOf(loopRes)).toMatch(/delayed \d+\.\ds by uiTree throttle/);
+      expect(textOf(loopRes)).toContain("<system-reminder>");
+      expect(textOf(loopRes)).toContain("minimum interval 500ms");
 
       // 4. Verify removed methods are no longer exposed on tea.*
       const capsRes = await tools.get("tea_run_code")!({
@@ -1568,7 +1581,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
     }
   }, 30_000);
 
-  it("formats util.inspect objects (undefined/Map/Set/multi-line), interleaves nested Map/Set images, records uiTree 1s delay in trace, and filters page window_changed while keeping dialogs and notifications", async () => {
+  it("formats util.inspect objects (undefined/Map/Set/multi-line), interleaves nested Map/Set images, records uiTree 500ms delay in trace, and filters page window_changed while keeping dialogs and notifications", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-repl-cua-align-"));
     const harness = createMockHarness();
     const server = new TeaServer({
@@ -1632,10 +1645,10 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       });
       const elapsedMs = Date.now() - tStart;
       expect(res.isError, textOf(res)).toBe(false);
-      // Real 1s spacing enforced between t1 return and t2 start
-      expect(elapsedMs).toBeGreaterThanOrEqual(900);
+      // Real 500ms spacing enforced between t1 return and t2 start
+      expect(elapsedMs).toBeGreaterThanOrEqual(450);
 
-      // Interleaved blocks: [text(up to inspect), image1, image2, text(click + device events)]
+      // Interleaved blocks: [text(up to inspect), image1, image2, text(click + device events + reminder)]
       expect(res.content.map((c) => c.type)).toEqual(["text", "image", "image", "text"]);
       const fullText = textOf(res);
       expect(fullText).toMatch(/^status: ok \(\d+\.\ds\)\n\ntimeline:/);
@@ -1647,7 +1660,9 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(fullText).toContain(`[image 2: ${runDir}/shots/0002-screenshot.png]`);
       expect(fullText).toContain(`${runDir}/trees/0001-uitree.txt`);
       expect(fullText).toContain(`${runDir}/trees/0002-uitree.txt`);
-      expect(fullText).toContain("delayed ");
+      expect(fullText).toMatch(/delayed \d+\.\ds by uiTree throttle/);
+      expect(fullText).toContain("<system-reminder>");
+      expect(fullText).toMatch(/uiTree\(\) was throttled \(minimum interval 500ms, waited \d+ms\)/);
       expect(fullText).not.toContain('com.demo.MainActivity ("DemoApp")');
       expect(fullText).toContain('com.demo.views.ConfirmDialog ("Confirm?")');
       expect(fullText).toContain('[com.third.vpn] "Updated"');
@@ -1677,7 +1692,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
     }
   }, 30_000);
 
-  it("covers all 8 actions, all 5 observation errors, JS error names, idle worker crash reminder, ANR reminder, CUA util.inspect unlimited depth/array/string/circular, cross-page observedPages, cross-turn uiTree 1s guard, and in-flight call preservation on timeout", async () => {
+  it("covers all 8 actions, all 5 observation errors, JS error names, idle worker crash reminder, ANR reminder, CUA util.inspect unlimited depth/array/string/circular, cross-page observedPages, cross-turn uiTree 500ms guard, and in-flight call preservation on timeout", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-repl-audit-"));
     const harness = createMockHarness();
     const server = new TeaServer({
@@ -1891,18 +1906,34 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       );
       const tCrossTurn = Date.now();
       const crossTurnTreeRes = await tools.get("tea_run_code")!({
-        description: "Verify cross-turn 1s uiTree delay and observedPages filtering",
+        description: "Verify cross-turn 500ms uiTree delay and observedPages filtering",
         code: `
           const s = await tea.uiTree();
           inspect(s.page);
         `,
       });
       expect(crossTurnTreeRes.isError, textOf(crossTurnTreeRes)).toBe(false);
-      expect(Date.now() - tCrossTurn).toBeGreaterThanOrEqual(700);
+      expect(Date.now() - tCrossTurn).toBeGreaterThanOrEqual(350);
       const crossTurnTreeText = textOf(crossTurnTreeRes);
-      expect(crossTurnTreeText).toContain("delayed ");
+      expect(crossTurnTreeText).toMatch(/delayed \d+\.\ds by uiTree throttle/);
+      expect(crossTurnTreeText).toContain("<system-reminder>");
+      expect(crossTurnTreeText).toContain("minimum interval 500ms");
       expect(crossTurnTreeText).not.toContain('com.demo.MainActivity ("Demo")');
       expect(crossTurnTreeText).toContain("com.demo.dialog.MainActivity");
+
+      // 5b. Actions between uiTree calls do NOT reset the 500ms throttle timer, and multiple throttles summarize cleanly
+      server.sessions.getActive()!.lastUiTreeFinishedAtMs = Date.now();
+      const multiThrottleRes = await tools.get("tea_run_code")!({
+        description: "Verify action does not reset uiTree throttle and multiple hits summarize in reminder",
+        code: `
+          await tea.click({ matchText: "Welcome" });
+          await tea.uiTree();
+          await tea.uiTree();
+        `,
+      });
+      expect(multiThrottleRes.isError, textOf(multiThrottleRes)).toBe(false);
+      const multiThrottleText = textOf(multiThrottleRes);
+      expect(multiThrottleText).toMatch(/uiTree\(\) was throttled 2 times \(minimum interval 500ms, waited \d+\.\ds total\)/);
 
       // 6. Idle worker unexpected exit between runs triggers REPL-cleared <system-reminder> on next run
       const childProc = (server.repl as unknown as { child: { kill: (sig: string) => void } | null }).child;
@@ -1919,7 +1950,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(idleCrashText).toContain("<system-reminder>");
       expect(idleCrashText).toContain("REPL runtime state was cleared");
 
-      // 7. uiTree 1s guard: return-to-start timing (slow first uiTree) AND cancellation during 1s auto-wait sleep
+      // 7. uiTree 500ms guard: return-to-start timing (slow first uiTree) AND cancellation during 500ms auto-wait sleep
       harness.treeDelayMs = 300;
       const tSlowStart = Date.now();
       const slowSpacingRes = await tools.get("tea_run_code")!({
@@ -1932,21 +1963,21 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       const slowSpacingElapsed = Date.now() - tSlowStart;
       harness.treeDelayMs = 0;
       expect(slowSpacingRes.isError, textOf(slowSpacingRes)).toBe(false);
-      // 300ms (tree1) + 1000ms (wait) + 300ms (tree2) >= 1450ms (start-to-start would only be ~1300ms)
-      expect(slowSpacingElapsed).toBeGreaterThanOrEqual(1450);
+      // 300ms (tree1) + 500ms (wait) + 300ms (tree2) >= 1000ms (start-to-start would only be ~800ms)
+      expect(slowSpacingElapsed).toBeGreaterThanOrEqual(1000);
 
-      // Immediately cancel next uiTree while it is inside the 1000ms auto-wait sleep
+      // Immediately cancel next uiTree while it is inside the 500ms auto-wait sleep
       const acSleep = new AbortController();
       const cancelSleepStart = Date.now();
-      setTimeout(() => acSleep.abort(), 350);
+      setTimeout(() => acSleep.abort(), 180);
       const cancelSleepRes = await tools.get("tea_run_code")!(
         {
-          description: "Cancel uiTree during 1s auto-wait sleep",
+          description: "Cancel uiTree during 500ms auto-wait sleep",
           code: `await tea.uiTree();`,
         },
         acSleep.signal,
       );
-      expect(Date.now() - cancelSleepStart).toBeLessThan(900);
+      expect(Date.now() - cancelSleepStart).toBeLessThan(450);
       expect(cancelSleepRes.isError).toBe(true);
       const cancelSleepText = textOf(cancelSleepRes);
       expect(cancelSleepText).toMatch(/^status: error \(\d+\.\ds\)\nerror: \[timeout\]/);
@@ -2290,6 +2321,94 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
         if (v === undefined) delete process.env[k];
         else process.env[k] = v;
       }
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it("collects passive manual user_interaction events into timeline, trace.jsonl, and a single <system-reminder> on both device and pure-JS turns", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-user-interaction-"));
+    const harness = createMockHarness();
+    // Simulate a 60s device clock skew to verify hostEpochMs -> deviceEpochMs alignment
+    harness.deviceNowOffsetMs = 60_000;
+    const server = new TeaServer({ sessions: new SessionManager(() => harness.provider) });
+    const tools = createDirectToolHandlers(server);
+
+    try {
+      const pre = await tools.get("preflight")!({
+        platform: "android",
+        goal: "Verify manual user interaction reminder pipeline",
+        workspace_root: tmp,
+      });
+      expect(pre.isError).toBeFalsy();
+      const runDir = server.sessions.getActive()!.runDir;
+
+      // 1. Multiple manual interactions buffered before a device-touching turn ->
+      //    timeline shows user_interaction aligned near 0.0s, trace.jsonl logs events, and 1 concise <system-reminder> fires.
+      const tBefore = Date.now() - 2000;
+      harness.pendingBufferedEvents.push(
+        { hostEpochMs: tBefore, detail: "touch" },
+        { hostEpochMs: tBefore + 1200, detail: "key (back)" },
+      );
+      const turn1 = await tools.get("tea_run_code")!({
+        description: "Observe after manual user interactions",
+        code: `const snap = await tea.uiTree(); inspect(snap.page);`,
+      });
+      expect(turn1.isError).toBe(false);
+      const text1 = textOf(turn1);
+      expect(text1).toContain("user_interaction      touch");
+      expect(text1).toContain("user_interaction      key (back)");
+      // Clock alignment check: must be around -2.0s / -0.8s, NOT -62.0s
+      expect(text1).not.toMatch(/-\d{2}\.\ds\s+user_interaction/);
+      expect(text1).toContain("<system-reminder>");
+      const reminderMatches1 = text1.match(/Manual user interaction was detected on the device/g) ?? [];
+      expect(reminderMatches1).toHaveLength(1);
+
+      // 2. Next turn with NO new manual interaction does NOT repeat the reminder
+      server.sessions.getActive()!.lastUiTreeFinishedAtMs = Date.now() - 1000;
+      const turn2 = await tools.get("tea_run_code")!({
+        description: "Untouched turn stays quiet",
+        code: `const snap2 = await tea.uiTree(); inspect(snap2.page);`,
+      });
+      expect(turn2.isError).toBe(false);
+      const text2 = textOf(turn2);
+      expect(text2).not.toContain("user_interaction");
+      expect(text2).not.toContain("<system-reminder>");
+
+      // 3. Pure JS turn (no tea.* device call) still drains passive user interactions with zero pollSystemEvents I/O
+      const pollCallsBefore = harness.pollSystemCalls.length;
+      harness.pendingBufferedEvents.push({ hostEpochMs: Date.now() - 500, detail: "touch" });
+      const turn3 = await tools.get("tea_run_code")!({
+        description: "Pure JS inspection after manual touch",
+        code: `inspect("reusing-cached-snap");`,
+      });
+      expect(turn3.isError).toBe(false);
+      expect(harness.pollSystemCalls.length).toBe(pollCallsBefore);
+      const text3 = textOf(turn3);
+      expect(text3).toContain("user_interaction      touch");
+      expect(text3).toContain("inspect               reusing-cached-snap");
+      expect(text3).toContain("<system-reminder>");
+      expect(text3).toContain("Manual user interaction was detected on the device");
+
+      // 4. Trace records all 3 user_interaction events
+      const traceLines = fs
+        .readFileSync(runDir.tracePath(), "utf8")
+        .trim()
+        .split(/\r?\n/)
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+      const uiTraceEvents = traceLines.filter(
+        (entry) => entry.type === "event" && entry.kind === "user_interaction",
+      );
+      expect(uiTraceEvents).toHaveLength(3);
+      expect(uiTraceEvents.map((e) => e.detail)).toEqual(["touch", "key (back)", "touch"]);
+
+      // 5. Platform-scoped API reference: Android documents user_interaction, iOS does not
+      const androidRef = textOf(await tools.get("tea_get_api_reference")!({}));
+      expect(androidRef).toContain("user_interaction");
+      await tools.get("landing")!({ note: "done" });
+      const iosRef = textOf(await tools.get("tea_get_api_reference")!({ platform: "ios" }));
+      expect(iosRef).not.toContain("user_interaction");
+    } finally {
+      await server.dispose();
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   }, 30_000);

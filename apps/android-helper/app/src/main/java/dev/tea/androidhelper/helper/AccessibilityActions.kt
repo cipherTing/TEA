@@ -776,7 +776,7 @@ private class SelectorMatcher(selector: ElementSelector) {
         id.matches(node.viewIdResourceName) &&
             text.matches(node.text) &&
             label.matches(node.contentDescription) &&
-            elementType.matches(node.className)
+            elementType.matchesClassName(node.className)
 }
 
 /** One selector field, pre-normalised for its match mode. */
@@ -807,6 +807,20 @@ internal class FieldMatcher(raw: String?, private val mode: MatchMode, private v
             MatchMode.CONTAINS -> value.lowercase().contains(lowered ?: query)
             MatchMode.REGEX -> regex?.containsMatchIn(value) ?: false
         }
+    }
+
+    /**
+     * Matches an Android widget class name against either its full qualified name
+     * (e.g. "android.widget.Button") or its unambiguous short class name ("Button"),
+     * aligning `matchType` under exact/regex modes with the short tags emitted by `uiTree`.
+     */
+    fun matchesClassName(actual: CharSequence?): Boolean {
+        if (needle == null) return true
+        if (actual == null) return false
+        val full = actual.toString().trim()
+        if (matches(full)) return true
+        val short = full.substringAfterLast('.')
+        return short != full && short.isNotEmpty() && matches(short)
     }
 }
 
