@@ -1,3 +1,4 @@
+import type { TargetPlatform } from "../device/types.js";
 import { MapCache } from "./cache.js";
 import { MapInspectParams, MapOverviewParams, MapRouteParams } from "./params.js";
 
@@ -10,7 +11,9 @@ export * from "./graph.js";
 export interface MapRuntimeContext {
   activeWorkspace?: string | null;
   clientRoot?: string | null;
+  activePlatform?: TargetPlatform | null;
   currentPage?: string | null;
+  currentApp?: string | null;
 }
 
 export type MapHandlerResult =
@@ -28,7 +31,8 @@ export function handleMapOverview(
       p.project,
       ctx.activeWorkspace,
       ctx.clientRoot,
-      ctx.currentPage,
+      ctx.currentApp ?? ctx.currentPage,
+      ctx.activePlatform,
     );
     if (loaded.kind === "uninitialized") {
       const report = `App Map is not initialized under ${loaded.workspaceRoot}/projects/.\nCreate projects/<project>-<platform>/index.md and pages/*.md following the App Map guide before running tea.map.overview().`;
@@ -108,7 +112,8 @@ export function handleMapInspect(
       p.project,
       ctx.activeWorkspace,
       ctx.clientRoot,
-      ctx.currentPage,
+      ctx.currentApp ?? ctx.currentPage,
+      ctx.activePlatform,
     );
     const report = graph.renderInspect(
       p.node ?? null,
@@ -148,7 +153,8 @@ export function handleMapRoute(
       p.project,
       ctx.activeWorkspace,
       ctx.clientRoot,
-      ctx.currentPage,
+      ctx.currentApp ?? ctx.currentPage,
+      ctx.activePlatform,
     );
     const res = graph.routeResult(
       p.from,

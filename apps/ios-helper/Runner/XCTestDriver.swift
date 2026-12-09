@@ -1,4 +1,5 @@
 import Foundation
+import ObjectiveC.runtime
 import TeaIosCore
 import UIKit
 import XCTest
@@ -6,20 +7,22 @@ import XCTest
 @MainActor
 internal final class XCTestDriver {
     private static let springboardBundleId = "com.apple.springboard"
+    private static let contactsLimitedAccessBundleId = "com.apple.ContactsUI.LimitedAccessPromptView"
     private static let maxTreeDepth = 50
     private static let maxTreeNodes = 4000
-    private static let snapshotBudgetSeconds: TimeInterval = 3.0
+    private static let springboardSnapshotBudgetSeconds: TimeInterval = 1.2
+    private static let activeAppSnapshotBudgetSeconds: TimeInterval = 3.0
     private static let transientTtlSeconds: TimeInterval = 30.0
     private static let transientDedupeWindowSeconds: TimeInterval = 6.0
     private static let transientLookbackSeconds: TimeInterval = 2.0
     private static let maxBufferedEvents = 80
+    private static let textInputTypingSpeed: UInt64 = 30
 
     struct ScreenMetrics {
         let widthPt: Double
         let heightPt: Double
         let scale: Double
-        let rotation: Int
-        let safeArea: SafeAreaInsetsPx
+        let rotation: Int?
 
         var widthPx: Int {
             max(0, Int((widthPt * scale).rounded()))
@@ -47,11 +50,29 @@ internal final class XCTestDriver {
         let windows: [IosWindowSnapshot]
         let keyboardVisible: Bool
         let bannerTexts: [String]
+        let truncation: TreeTruncationInfo?
     }
 
+    private struct LightStateObservation {
+        let activeBundleId: String?
+        let keyboardVisible: Bool
+        let bannerTexts: [String]
+    }
+
+    private struct SnapshotConversionState {
+        var nodeCount: Int = 0
+        var truncation: TreeTruncationInfo? = nil
+
+        mutating func recordTruncation(reason: String) {
+            if truncation == nil {
+                truncation = TreeTruncationInfo(reason: reason, nodeCount: nodeCount)
+            }
+        }
+    }
+
+    private let issueCollector: XCTIssueCollector
+    private let serialGate = AsyncSerialGate()
     private let springboard = XCUIApplication(bundleIdentifier: springboardBundleId)
-    private var cachedScale: Double?
-    private var cachedStatusBarHeightPt: Double?
 
     private var eventBuffer: [BufferedEvent] = []
     private var nextEventSeq: Int64 = 1
@@ -62,6 +83,10 @@ internal final class XCTestDriver {
 
     private var onLandingCallback: (@Sendable () -> Void)?
 
+    init(issueCollector: XCTIssueCollector = XCTIssueCollector()) {
+        self.issueCollector = issueCollector
+    }
+
     func setLandingHandler(_ callback: @escaping @Sendable () -> Void) {
         self.onLandingCallback = callback
     }
@@ -69,9 +94,8 @@ internal final class XCTestDriver {
     // MARK: - HTTP Router
 
     func handle(_ request: HttpRequest, server: LoopbackHttpServer) async throws -> HttpResponse {
-        switch (request.method, request.path) {
-        case ("GET", "/ping"):
-            let metrics = readScreenMetrics(statusBarHeightPt: cachedStatusBarHeightPt)
+        if request.method == "GET" && request.path == "/ping" {
+            let metrics = try readScreenMetrics(allowSpringboardFallback: !serialGate.isBusy)
             let ping = PingResponse(
                 ok: true,
                 service: "tea-ios-helper",
@@ -79,25 +103,35 @@ internal final class XCTestDriver {
                 width_pt: metrics.widthPt,
                 height_pt: metrics.heightPt,
                 scale: metrics.scale,
-                rotation: metrics.rotation,
-                safe_area: metrics.safeArea
+                rotation: metrics.rotation
             )
             return try HttpResponse.json(ping)
+        }
 
+        return try await serialGate.withPermit {
+            try await handleSerialized(request, server: server)
+        }
+    }
+
+    private func handleSerialized(_ request: HttpRequest, server: LoopbackHttpServer) async throws -> HttpResponse {
+        switch (request.method, request.path) {
         case ("GET", "/tree"):
             let systemFlag = request.query("system").map {
                 $0 == "1" || $0.caseInsensitiveCompare("true") == .orderedSame
             } ?? false
-            let ctx = captureSnapshotContext(includeSystem: systemFlag)
-            let selected = CompactTreeFormatter.selectWindows(ctx.windows, includeSystem: systemFlag)
-            let text = CompactTreeFormatter.format(
-                windows: selected,
-                screenWidthPt: ctx.metrics.widthPt,
-                screenHeightPt: ctx.metrics.heightPt,
-                scale: ctx.metrics.scale,
-                rotation: ctx.metrics.rotation,
-                collapseOffscreen: true
-            )
+            let text = try withIssueCapture("tree") {
+                let ctx = try captureSnapshotContext(includeSystem: systemFlag)
+                let selected = CompactTreeFormatter.selectWindows(ctx.windows, includeSystem: systemFlag)
+                return CompactTreeFormatter.format(
+                    windows: selected,
+                    screenWidthPt: ctx.metrics.widthPt,
+                    screenHeightPt: ctx.metrics.heightPt,
+                    scale: ctx.metrics.scale,
+                    rotation: ctx.metrics.rotation,
+                    collapseOffscreen: true,
+                    truncation: ctx.truncation
+                )
+            }
             return HttpResponse.plainText(text)
 
         case ("POST", "/find_elements"):
@@ -105,77 +139,95 @@ internal final class XCTestDriver {
             var effectiveSelector = req.selector
             effectiveSelector.include_system_ui = req.include_system_ui || req.selector.include_system_ui
             let limit = min(100, max(1, req.limit ?? 20))
-            let ctx = captureSnapshotContext(includeSystem: effectiveSelector.include_system_ui)
-            let outcome = SelectorMatcher.match(
-                selector: effectiveSelector,
-                windows: ctx.windows,
-                scale: ctx.metrics.scale,
-                screenWidthPx: ctx.metrics.widthPx,
-                screenHeightPx: ctx.metrics.heightPx
-            )
-            let matches: [MatchedNode]
-            switch outcome {
-            case .matched(let single):
-                matches = [single]
-            case .ambiguous(let all, _):
-                matches = Array(all.prefix(limit))
-            case .indexOutOfRange(_, _, _, let message):
-                throw HelperCommandError(code: .elementIndexOutOfRange, message: message)
-            case .notFound:
-                return HttpResponse.plainText("")
-            case .invalidSelector(let message):
-                throw HelperCommandError(code: .invalidSelector, message: message)
+            let text = try withIssueCapture("find_elements") {
+                let ctx = try captureSnapshotContext(includeSystem: effectiveSelector.include_system_ui)
+                let outcome = SelectorMatcher.match(
+                    selector: effectiveSelector,
+                    windows: ctx.windows,
+                    scale: ctx.metrics.scale,
+                    screenWidthPx: ctx.metrics.widthPx,
+                    screenHeightPx: ctx.metrics.heightPx
+                )
+                let matches: [MatchedNode]
+                switch outcome {
+                case .matched(let single):
+                    matches = [single]
+                case .ambiguous(let all, _):
+                    matches = Array(all.prefix(limit))
+                case .indexOutOfRange(_, _, _, let message):
+                    throw HelperCommandError(code: .elementIndexOutOfRange, message: message)
+                case .notFound:
+                    return ""
+                case .invalidSelector(let message):
+                    throw HelperCommandError(code: .invalidSelector, message: message)
+                }
+                return CompactTreeFormatter.formatMatches(
+                    matches,
+                    screenWidthPx: ctx.metrics.widthPx,
+                    screenHeightPx: ctx.metrics.heightPx,
+                    rotation: ctx.metrics.rotation
+                )
             }
-            let text = CompactTreeFormatter.formatMatches(
-                matches,
-                screenWidthPx: ctx.metrics.widthPx,
-                screenHeightPx: ctx.metrics.heightPx,
-                rotation: ctx.metrics.rotation
-            )
             return HttpResponse.plainText(text)
 
         case ("POST", "/click_element"):
             let req = try decodeBody(ClickElementRequest.self, from: request.body)
-            let response = try await clickElement(selector: req.selector, timeoutMs: req.timeout_ms, durationMs: nil)
+            let response = try await withIssueCapture("click_element") {
+                try await clickElement(selector: req.selector, timeoutMs: req.timeout_ms, durationMs: nil)
+            }
             return try HttpResponse.json(response)
 
         case ("POST", "/long_press_element"):
             let req = try decodeBody(LongPressElementRequest.self, from: request.body)
             let durationMs = min(10_000, max(200, req.duration_ms ?? 700))
-            let response = try await clickElement(
-                selector: req.selector,
-                timeoutMs: req.timeout_ms,
-                durationMs: durationMs
-            )
+            let response = try await withIssueCapture("long_press_element") {
+                try await clickElement(
+                    selector: req.selector,
+                    timeoutMs: req.timeout_ms,
+                    durationMs: durationMs
+                )
+            }
             return try HttpResponse.json(response)
 
         case ("POST", "/click_screen"):
             let req = try decodeBody(ClickScreenRequest.self, from: request.body)
-            let response = try clickScreen(req)
+            let response = try withIssueCapture("click_screen") {
+                try clickScreen(req)
+            }
             return try HttpResponse.json(response)
 
         case ("POST", "/swipe"):
             let req = try decodeBody(SwipeRequest.self, from: request.body)
-            let response = try swipe(req)
+            let response = try withIssueCapture("swipe") {
+                try swipe(req)
+            }
             return try HttpResponse.json(response)
 
         case ("POST", "/text"):
             let req = try decodeBody(SetTextRequest.self, from: request.body)
-            let response = try await setText(req)
+            let response = try await withIssueCapture("text") {
+                try await setText(req)
+            }
             return try HttpResponse.json(response)
 
         case ("POST", "/key"):
             let req = try decodeBody(KeyPressRequest.self, from: request.body)
-            let response = try pressKey(req)
+            let response = try await withIssueCapture("key") {
+                try await pressKey(req)
+            }
             return try HttpResponse.json(response)
 
         case ("GET", "/state"):
-            let state = pollState()
+            let state = try withIssueCapture("state") {
+                try pollState()
+            }
             return try HttpResponse.json(state)
 
         case ("POST", "/wait_transient"):
             let req = try decodeBody(WaitTransientRequest.self, from: request.body)
-            let result = try await waitTransient(req)
+            let result = try await withIssueCapture("wait_transient") {
+                try await waitTransient(req)
+            }
             return try HttpResponse.json(result)
 
         case ("POST", "/landing"):
@@ -196,6 +248,44 @@ internal final class XCTestDriver {
         }
     }
 
+    // MARK: - Request-Scoped XCTIssue Guard
+
+    private func withIssueCapture<T>(_ operation: String, body: () throws -> T) throws -> T {
+        let token = issueCollector.beginScope()
+        do {
+            let result = try body()
+            let issues = issueCollector.endScope(token)
+            if !issues.isEmpty {
+                throw HelperCommandError(
+                    code: .internalError,
+                    message: "\(operation) failed: \(issues.joined(separator: "; "))"
+                )
+            }
+            return result
+        } catch {
+            _ = issueCollector.endScope(token)
+            throw error
+        }
+    }
+
+    private func withIssueCapture<T>(_ operation: String, body: () async throws -> T) async throws -> T {
+        let token = issueCollector.beginScope()
+        do {
+            let result = try await body()
+            let issues = issueCollector.endScope(token)
+            if !issues.isEmpty {
+                throw HelperCommandError(
+                    code: .internalError,
+                    message: "\(operation) failed: \(issues.joined(separator: "; "))"
+                )
+            }
+            return result
+        } catch {
+            _ = issueCollector.endScope(token)
+            throw error
+        }
+    }
+
     // MARK: - Actions
 
     private func clickElement(
@@ -212,7 +302,7 @@ internal final class XCTestDriver {
         }
 
         let (tapPxX, tapPxY) = clampedCenterPx(of: match.boundsPx)
-        try checkOcclusion(match: match, tapPxX: tapPxX, tapPxY: tapPxY, context: ctx)
+        try checkCrossWindowOcclusion(match: match, tapPxX: tapPxX, tapPxY: tapPxY, context: ctx)
 
         let tapPt = CGPoint(
             x: SafeAreaGeometry.pxToPt(tapPxX, scale: ctx.metrics.scale),
@@ -220,7 +310,7 @@ internal final class XCTestDriver {
         )
         recordTransientObservations(from: ctx, epochMs: currentEpochMs())
         markActionBoundary()
-        let coord = screenCoordinate(atPt: tapPt)
+        let coord = screenCoordinate(atPt: tapPt, metrics: ctx.metrics)
         if let durationMs {
             coord.press(forDuration: Double(durationMs) / 1000.0)
             return SimpleResponse(
@@ -251,7 +341,7 @@ internal final class XCTestDriver {
             )
         }
 
-        let metrics = readScreenMetrics(statusBarHeightPt: cachedStatusBarHeightPt)
+        let metrics = try readScreenMetrics()
         guard metrics.widthPx > 0, metrics.heightPx > 0 else {
             throw HelperCommandError(
                 code: .displayMetricsUnavailable,
@@ -298,7 +388,7 @@ internal final class XCTestDriver {
         let xPt = pxX / metrics.scale
         let yPt = pxY / metrics.scale
         markActionBoundary()
-        let coord = screenCoordinate(atPt: CGPoint(x: xPt, y: yPt))
+        let coord = screenCoordinate(atPt: CGPoint(x: xPt, y: yPt), metrics: metrics)
         if let rawDuration = req.duration_ms {
             let clamped = min(10_000, max(40, rawDuration))
             coord.press(forDuration: Double(clamped) / 1000.0)
@@ -315,7 +405,7 @@ internal final class XCTestDriver {
         guard req.x1.isFinite, req.y1.isFinite, req.x2.isFinite, req.y2.isFinite else {
             throw HelperCommandError(code: .badRequest, message: "Swipe coordinates must be finite numbers.")
         }
-        let metrics = readScreenMetrics(statusBarHeightPt: cachedStatusBarHeightPt)
+        let metrics = try readScreenMetrics()
         guard metrics.widthPx > 0, metrics.heightPx > 0 else {
             throw HelperCommandError(
                 code: .displayMetricsUnavailable,
@@ -323,31 +413,26 @@ internal final class XCTestDriver {
             )
         }
 
-        let clamped = SafeAreaGeometry.clampSwipe(
-            x1: Int(req.x1.rounded()),
-            y1: Int(req.y1.rounded()),
-            x2: Int(req.x2.rounded()),
-            y2: Int(req.y2.rounded()),
-            screenWidthPx: metrics.widthPx,
-            screenHeightPx: metrics.heightPx,
-            insets: metrics.safeArea
-        )
+        let x1 = Int(req.x1.rounded())
+        let y1 = Int(req.y1.rounded())
+        let x2 = Int(req.x2.rounded())
+        let y2 = Int(req.y2.rounded())
 
         let startPt = CGPoint(
-            x: SafeAreaGeometry.pxToPt(clamped.x1, scale: metrics.scale),
-            y: SafeAreaGeometry.pxToPt(clamped.y1, scale: metrics.scale)
+            x: SafeAreaGeometry.pxToPt(x1, scale: metrics.scale),
+            y: SafeAreaGeometry.pxToPt(y1, scale: metrics.scale)
         )
         let endPt = CGPoint(
-            x: SafeAreaGeometry.pxToPt(clamped.x2, scale: metrics.scale),
-            y: SafeAreaGeometry.pxToPt(clamped.y2, scale: metrics.scale)
+            x: SafeAreaGeometry.pxToPt(x2, scale: metrics.scale),
+            y: SafeAreaGeometry.pxToPt(y2, scale: metrics.scale)
         )
 
         let durationMs = min(5000, max(50, req.duration ?? 400))
         let distancePt = hypot(endPt.x - startPt.x, endPt.y - startPt.y)
 
         markActionBoundary()
-        let startCoord = screenCoordinate(atPt: startPt)
-        let endCoord = screenCoordinate(atPt: endPt)
+        let startCoord = screenCoordinate(atPt: startPt, metrics: metrics)
+        let endCoord = screenCoordinate(atPt: endPt, metrics: metrics)
         if distancePt >= 1.0 {
             let velocity = max(50.0, distancePt / (Double(durationMs) / 1000.0))
             startCoord.press(
@@ -362,13 +447,11 @@ internal final class XCTestDriver {
 
         return SimpleResponse(
             ok: true,
-            detail: "swipe \(clamped.x1),\(clamped.y1) -> \(clamped.x2),\(clamped.y2)",
-            warning: clamped.warning
+            detail: "swipe \(x1),\(y1) -> \(x2),\(y2)"
         )
     }
 
     private func setText(_ req: SetTextRequest) async throws -> SimpleResponse {
-        // DSH single-primitive rule: iOS POST /text is pure single-step append typing; reject append explicitly.
         if req.append != nil {
             throw HelperCommandError(
                 code: .badRequest,
@@ -376,13 +459,8 @@ internal final class XCTestDriver {
             )
         }
 
-        var ctx: SnapshotContext
-        var focusedElement: XCUIElement?
-        var markedActionBoundary = false
-
         if let selector = req.target {
-            let (match, matchedCtx) = try await awaitUniqueMatch(selector: selector, timeoutMs: req.timeout_ms ?? 1500)
-            ctx = matchedCtx
+            let (match, ctx) = try await awaitUniqueMatch(selector: selector, timeoutMs: req.timeout_ms ?? 1500)
             guard !match.boundsPx.isEmpty else {
                 throw HelperCommandError(
                     code: .elementNotFound,
@@ -390,107 +468,79 @@ internal final class XCTestDriver {
                 )
             }
             let (tapPxX, tapPxY) = clampedCenterPx(of: match.boundsPx)
-            try checkOcclusion(match: match, tapPxX: tapPxX, tapPxY: tapPxY, context: ctx)
-            try validateTextTargetIsEditableAndEnabled(match)
+            try checkCrossWindowOcclusion(match: match, tapPxX: tapPxX, tapPxY: tapPxY, context: ctx)
+            guard match.node.isEnabled else {
+                throw HelperCommandError(
+                    code: .notEditable,
+                    message: "Target [\(match.description)] is disabled and cannot accept text input."
+                )
+            }
 
-            focusedElement = resolveFocusedTargetWithinMatch(match: match, context: ctx)
-            if focusedElement == nil {
+            recordTransientObservations(from: ctx, epochMs: currentEpochMs())
+            markActionBoundary()
+
+            if !hasFocusInSubtree(match.node) {
                 let tapPt = CGPoint(
                     x: SafeAreaGeometry.pxToPt(tapPxX, scale: ctx.metrics.scale),
                     y: SafeAreaGeometry.pxToPt(tapPxY, scale: ctx.metrics.scale)
                 )
-                recordTransientObservations(from: ctx, epochMs: currentEpochMs())
-                markActionBoundary()
-                markedActionBoundary = true
-                screenCoordinate(atPt: tapPt).tap()
+                screenCoordinate(atPt: tapPt, metrics: ctx.metrics).tap()
+                try await Task.sleep(nanoseconds: 80_000_000)
 
-                let waitDeadline = Date().addingTimeInterval(0.8)
-                while Date() < waitDeadline {
-                    try await Task.sleep(nanoseconds: 80_000_000)
-                    ctx = captureSnapshotContext(includeSystem: selector.include_system_ui)
-                    let effectiveMatch = SelectorMatcher.match(
-                        selector: selector,
-                        windows: ctx.windows,
-                        scale: ctx.metrics.scale,
-                        screenWidthPx: ctx.metrics.widthPx,
-                        screenHeightPx: ctx.metrics.heightPx
-                    ).selectedMatch ?? match
-                    if let resolved = resolveFocusedTargetWithinMatch(match: effectiveMatch, context: ctx) {
-                        focusedElement = resolved
-                        break
-                    }
-                }
-            }
-            if focusedElement == nil {
-                ctx = captureSnapshotContext(includeSystem: selector.include_system_ui)
-                let effectiveMatch = SelectorMatcher.match(
+                // Re-match after tapping; never reuse stale pre-tap bounds if the page navigated or target vanished.
+                let refreshedCtx = try captureSnapshotContext(includeSystem: selector.include_system_ui)
+                let outcome = SelectorMatcher.match(
                     selector: selector,
-                    windows: ctx.windows,
-                    scale: ctx.metrics.scale,
-                    screenWidthPx: ctx.metrics.widthPx,
-                    screenHeightPx: ctx.metrics.heightPx
-                ).selectedMatch ?? match
-                focusedElement = resolveFocusedTargetWithinMatch(match: effectiveMatch, context: ctx)
-            }
-            guard let verifiedTarget = focusedElement else {
-                throw HelperCommandError(
-                    code: .noFocus,
-                    message: "Tapped target [\(match.description)] did not acquire input focus."
+                    windows: refreshedCtx.windows,
+                    scale: refreshedCtx.metrics.scale,
+                    screenWidthPx: refreshedCtx.metrics.widthPx,
+                    screenHeightPx: refreshedCtx.metrics.heightPx,
+                    visibleOnly: true
                 )
+                switch outcome {
+                case .matched(let refreshed):
+                    guard !refreshed.boundsPx.isEmpty else {
+                        throw HelperCommandError(
+                            code: .elementNotFound,
+                            message: "Target [\(refreshed.description)] became off-screen after tapping."
+                        )
+                    }
+                    guard refreshed.node.isEnabled else {
+                        throw HelperCommandError(
+                            code: .notEditable,
+                            message: "Target [\(refreshed.description)] became disabled after tapping."
+                        )
+                    }
+                case .ambiguous(_, let summary):
+                    throw HelperCommandError(
+                        code: .ambiguousElement,
+                        message: "Target became ambiguous after tapping: \(summary)"
+                    )
+                case .indexOutOfRange(_, _, _, let message):
+                    throw HelperCommandError(
+                        code: .elementIndexOutOfRange,
+                        message: "Target no longer matched after tapping: \(message)"
+                    )
+                case .notFound(_, _, let message):
+                    throw HelperCommandError(
+                        code: .elementNotFound,
+                        message: "Target disappeared or screen changed after tapping: \(message)"
+                    )
+                case .invalidSelector(let message):
+                    throw HelperCommandError(code: .invalidSelector, message: message)
+                }
             }
-            focusedElement = verifiedTarget
         } else {
-            let focusTimeoutMs = max(0, min(2500, req.timeout_ms ?? 1500))
-            let deadline = Date().addingTimeInterval(Double(focusTimeoutMs) / 1000.0)
-            var lastNotEditableType: String?
-            while true {
-                ctx = captureSnapshotContext(includeSystem: false)
-                switch resolveFocusedInputTarget(in: ctx) {
-                case .focused(let el):
-                    focusedElement = el
-                    lastNotEditableType = nil
-                case .notEditable(let elementType):
-                    focusedElement = nil
-                    lastNotEditableType = elementType
-                case .none:
-                    focusedElement = nil
-                    lastNotEditableType = nil
-                }
-                if focusedElement != nil || Date() >= deadline {
-                    break
-                }
-                let remainingNs = UInt64(max(0.0, deadline.timeIntervalSinceNow) * 1_000_000_000)
-                if remainingNs == 0 {
-                    break
-                }
-                try await Task.sleep(nanoseconds: min(50_000_000, remainingNs))
-            }
-            if focusedElement == nil, let elementType = lastNotEditableType {
-                throw HelperCommandError(
-                    code: .notEditable,
-                    message: "The focused element (\(elementType)) is not editable; tap an input field or use paste instead."
-                )
-            }
-        }
-
-        guard let targetElement = focusedElement else {
-            throw HelperCommandError(
-                code: .noFocus,
-                message: "No focused text field. Tap the field first or pass a selector."
-            )
-        }
-
-        if !markedActionBoundary {
-            recordTransientObservations(from: ctx, epochMs: currentEpochMs())
             markActionBoundary()
         }
+
         if !req.text.isEmpty {
-            targetElement.typeText(req.text)
+            try await synthesizeTextInput(req.text)
         }
         return SimpleResponse(ok: true, detail: "typed (\(req.text.count) chars)")
     }
 
-    private func pressKey(_ req: KeyPressRequest) throws -> SimpleResponse {
+    private func pressKey(_ req: KeyPressRequest) async throws -> SimpleResponse {
         let normalized = req.key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let repeats = min(200, max(1, req.count ?? 1))
 
@@ -503,44 +553,15 @@ internal final class XCTestDriver {
             return SimpleResponse(ok: true, detail: "key home")
 
         case "enter":
-            let ctx = captureSnapshotContext(includeSystem: false)
-            guard let target = resolveKeyboardTargetElement(in: ctx) else {
-                throw HelperCommandError(
-                    code: .keyFailed,
-                    message: "No focused element or active keyboard to receive enter key."
-                )
-            }
-            recordTransientObservations(from: ctx, epochMs: currentEpochMs())
             markActionBoundary()
-            target.typeText(String(repeating: "\n", count: repeats))
+            try await synthesizeTextInput(String(repeating: "\n", count: repeats))
             return SimpleResponse(ok: true, detail: "key enter")
 
         case "backspace":
-            let ctx = captureSnapshotContext(includeSystem: false)
-            guard let target = resolveKeyboardTargetElement(in: ctx) else {
-                throw HelperCommandError(
-                    code: .keyFailed,
-                    message: "No focused element or active keyboard to receive backspace key."
-                )
-            }
-            recordTransientObservations(from: ctx, epochMs: currentEpochMs())
             markActionBoundary()
             let deletes = String(repeating: XCUIKeyboardKey.delete.rawValue, count: repeats)
-            target.typeText(deletes)
+            try await synthesizeTextInput(deletes)
             return SimpleResponse(ok: true, detail: "key backspace (count=\(repeats))")
-
-        case "paste":
-            let ctx = captureSnapshotContext(includeSystem: false)
-            guard let target = resolveKeyboardTargetElement(in: ctx) else {
-                throw HelperCommandError(
-                    code: .noFocus,
-                    message: "No focused text field or active keyboard to receive paste."
-                )
-            }
-            recordTransientObservations(from: ctx, epochMs: currentEpochMs())
-            markActionBoundary()
-            target.typeKey("v", modifierFlags: .command)
-            return SimpleResponse(ok: true, detail: "key paste")
 
         default:
             throw HelperCommandError(
@@ -550,16 +571,164 @@ internal final class XCTestDriver {
         }
     }
 
-    private func pollState() -> StateResponse {
+    /// Dispatches keyboard input directly via XCTest's event synthesizer in a single shot
+    /// (mirrors WDA `FBTypeText` / Maestro `PointerEventPath.pathForTextInput` without any 500ms split).
+    /// Invokes `-[XCTRunnerDaemonSession synthesizeEvent:completion:]` directly on the concrete
+    /// session/synthesizer object (never `class_getInstanceMethod` on an `_NSXPCDistantObject` proxy)
+    /// so XCTest routes via `remoteInterfaceCapabilities` cleanly on Xcode 15–26+.
+    private func synthesizeTextInput(_ text: String) async throws {
+        guard !text.isEmpty else { return }
+
+        guard let pathClass = NSClassFromString("XCPointerEventPath") as? NSObject.Type,
+              let recordClass = NSClassFromString("XCSynthesizedEventRecord") as? NSObject.Type
+        else {
+            throw HelperCommandError(
+                code: .internalError,
+                message: "XCTest keyboard event synthesis classes are unavailable on this runtime."
+            )
+        }
+
+        let allocSel = NSSelectorFromString("alloc")
+        let initTextSel = NSSelectorFromString("initForTextInput")
+        let typeTextSel = NSSelectorFromString("typeText:atOffset:typingSpeed:shouldRedact:")
+        let initRecordSel = NSSelectorFromString("initWithName:")
+        let addPathSel = NSSelectorFromString("addPointerEventPath:")
+        let eventSynthesizerSel = NSSelectorFromString("eventSynthesizer")
+        let sharedSessionSel = NSSelectorFromString("sharedSession")
+        let synthesizeSel = NSSelectorFromString("synthesizeEvent:completion:")
+
+        guard let pathAllocMethod = class_getClassMethod(pathClass, allocSel),
+              let pathInitMethod = class_getInstanceMethod(pathClass, initTextSel),
+              let pathTypeMethod = class_getInstanceMethod(pathClass, typeTextSel),
+              let recordAllocMethod = class_getClassMethod(recordClass, allocSel),
+              let recordInitMethod = class_getInstanceMethod(recordClass, initRecordSel),
+              let recordAddMethod = class_getInstanceMethod(recordClass, addPathSel)
+        else {
+            throw HelperCommandError(
+                code: .internalError,
+                message: "XCTest keyboard event synthesis selectors are unavailable on this runtime."
+            )
+        }
+
+        typealias AllocFn = @convention(c) (AnyClass, Selector) -> Unmanaged<AnyObject>?
+        typealias Init0Fn = @convention(c) (UnsafeMutableRawPointer, Selector) -> Unmanaged<NSObject>?
+        typealias InitNameFn = @convention(c) (UnsafeMutableRawPointer, Selector, NSString) -> Unmanaged<NSObject>?
+        typealias TypeTextFn = @convention(c) (NSObject, Selector, NSString, TimeInterval, UInt64, Bool) -> Void
+        typealias AddPathFn = @convention(c) (NSObject, Selector, NSObject) -> Void
+        typealias SharedSessionFn = @convention(c) (AnyClass, Selector) -> Unmanaged<NSObject>?
+        typealias SynthesizeEventFn = @convention(c) (
+            NSObject,
+            Selector,
+            NSObject,
+            @escaping @convention(block) (ObjCBool, NSError?) -> Void
+        ) -> Unmanaged<AnyObject>?
+
+        let pathAllocImp = unsafeBitCast(method_getImplementation(pathAllocMethod), to: AllocFn.self)
+        let pathInitImp = unsafeBitCast(method_getImplementation(pathInitMethod), to: Init0Fn.self)
+        let pathTypeImp = unsafeBitCast(method_getImplementation(pathTypeMethod), to: TypeTextFn.self)
+        guard let rawPath = pathAllocImp(pathClass, allocSel),
+              let initPath = pathInitImp(rawPath.toOpaque(), initTextSel)
+        else {
+            throw HelperCommandError(
+                code: .internalError,
+                message: "Failed to initialize XCPointerEventPath for text input."
+            )
+        }
+        let pathObj = initPath.takeRetainedValue()
+        pathTypeImp(pathObj, typeTextSel, text as NSString, 0.0, Self.textInputTypingSpeed, false)
+
+        let recordAllocImp = unsafeBitCast(method_getImplementation(recordAllocMethod), to: AllocFn.self)
+        let recordInitImp = unsafeBitCast(method_getImplementation(recordInitMethod), to: InitNameFn.self)
+        let recordAddImp = unsafeBitCast(method_getImplementation(recordAddMethod), to: AddPathFn.self)
+        guard let rawRecord = recordAllocImp(recordClass, allocSel),
+              let initRecord = recordInitImp(rawRecord.toOpaque(), initRecordSel, "TEA Text Input" as NSString)
+        else {
+            throw HelperCommandError(
+                code: .internalError,
+                message: "Failed to initialize XCSynthesizedEventRecord for text input."
+            )
+        }
+        let recordObj = initRecord.takeRetainedValue()
+        recordAddImp(recordObj, addPathSel, pathObj)
+
+        // Obtain the concrete XCTRunnerDaemonSession (via XCUIDevice.shared.eventSynthesizer
+        // or XCTRunnerDaemonSession.sharedSession), which directly implements synthesizeEvent:completion:.
+        var synthesizerObj: NSObject?
+        let sharedDevice = XCUIDevice.shared as NSObject
+        if sharedDevice.responds(to: eventSynthesizerSel),
+           let synth = sharedDevice.perform(eventSynthesizerSel)?.takeUnretainedValue() as? NSObject
+        {
+            synthesizerObj = synth
+        }
+        if synthesizerObj == nil,
+           let sessionClass = NSClassFromString("XCTRunnerDaemonSession") as? NSObject.Type,
+           let sharedSessionMethod = class_getClassMethod(sessionClass, sharedSessionSel)
+        {
+            let sharedSessionImp = unsafeBitCast(
+                method_getImplementation(sharedSessionMethod),
+                to: SharedSessionFn.self
+            )
+            synthesizerObj = sharedSessionImp(sessionClass, sharedSessionSel)?.takeUnretainedValue()
+        }
+
+        guard let targetSynthesizer = synthesizerObj,
+              let synthesizeMethod = class_getInstanceMethod(type(of: targetSynthesizer), synthesizeSel)
+        else {
+            throw HelperCommandError(
+                code: .internalError,
+                message: "XCTest event synthesizer does not implement synthesizeEvent:completion:."
+            )
+        }
+        let synthesizeImp = unsafeBitCast(
+            method_getImplementation(synthesizeMethod),
+            to: SynthesizeEventFn.self
+        )
+
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            let resumeLock = NSLock()
+            var resumed = false
+            _ = synthesizeImp(targetSynthesizer, synthesizeSel, recordObj) { success, error in
+                resumeLock.lock()
+                let shouldResume = !resumed
+                resumed = true
+                resumeLock.unlock()
+                guard shouldResume else { return }
+                if let error {
+                    continuation.resume(
+                        throwing: HelperCommandError(
+                            code: .internalError,
+                            message: "Keyboard event synthesis failed: \(error.localizedDescription)"
+                        )
+                    )
+                } else if !success.boolValue {
+                    continuation.resume(
+                        throwing: HelperCommandError(
+                            code: .internalError,
+                            message: "Keyboard event synthesis did not succeed."
+                        )
+                    )
+                } else {
+                    continuation.resume()
+                }
+            }
+        }
+    }
+
+    private func pollState() throws -> StateResponse {
         let nowEpochMs = currentEpochMs()
-        let ctx = captureSnapshotContext(includeSystem: false)
-        recordTransientObservations(from: ctx, epochMs: nowEpochMs)
+        let obs = try captureLightStateObservation()
+        recordTransientObservations(
+            activeBundleId: obs.activeBundleId,
+            keyboardVisible: obs.keyboardVisible,
+            bannerTexts: obs.bannerTexts,
+            epochMs: nowEpochMs
+        )
         let drained = drainUnseenEvents()
         return StateResponse(
             ok: true,
             now_epoch_ms: nowEpochMs,
-            keyboard_visible: ctx.keyboardVisible,
-            active_app: ctx.activeBundleId,
+            keyboard_visible: obs.keyboardVisible,
+            active_app: obs.activeBundleId,
             events: drained
         )
     }
@@ -601,7 +770,6 @@ internal final class XCTestDriver {
         let startedAt = ProcessInfo.processInfo.systemUptime
         let deadline = startedAt + Double(timeoutMs) / 1000.0
 
-        // Check events already observed after the latest action boundary within lookback window.
         evictExpiredEvents(nowUptime: startedAt)
         if let immediate = eventBuffer.last(where: { entry in
             entry.seq > actionBoundarySeq &&
@@ -622,9 +790,14 @@ internal final class XCTestDriver {
 
         let pollStartSeq = nextEventSeq - 1
         while true {
-            let ctx = captureSnapshotContext(includeSystem: false)
+            let obs = try captureLightStateObservation()
             let nowEpochMs = currentEpochMs()
-            recordTransientObservations(from: ctx, epochMs: nowEpochMs)
+            recordTransientObservations(
+                activeBundleId: obs.activeBundleId,
+                keyboardVisible: obs.keyboardVisible,
+                bannerTexts: obs.bannerTexts,
+                epochMs: nowEpochMs
+            )
 
             let nowUptime = ProcessInfo.processInfo.systemUptime
             if let hit = eventBuffer.last(where: { entry in
@@ -659,7 +832,7 @@ internal final class XCTestDriver {
         }
     }
 
-    // MARK: - Selector Waiting & Occlusion
+    // MARK: - Selector Waiting & Cross-Window Occlusion
 
     private func awaitUniqueMatch(
         selector: ElementSelector,
@@ -669,13 +842,14 @@ internal final class XCTestDriver {
         let deadline = Date().addingTimeInterval(Double(clampedTimeoutMs) / 1000.0)
 
         while true {
-            let ctx = captureSnapshotContext(includeSystem: selector.include_system_ui)
+            let ctx = try captureSnapshotContext(includeSystem: selector.include_system_ui)
             let outcome = SelectorMatcher.match(
                 selector: selector,
                 windows: ctx.windows,
                 scale: ctx.metrics.scale,
                 screenWidthPx: ctx.metrics.widthPx,
-                screenHeightPx: ctx.metrics.heightPx
+                screenHeightPx: ctx.metrics.heightPx,
+                visibleOnly: true
             )
 
             switch outcome {
@@ -699,7 +873,7 @@ internal final class XCTestDriver {
         }
     }
 
-    private func checkOcclusion(
+    private func checkCrossWindowOcclusion(
         match: MatchedNode,
         tapPxX: Int,
         tapPxY: Int,
@@ -707,17 +881,16 @@ internal final class XCTestDriver {
     ) throws {
         let screenBounds = PixelBounds(left: 0, top: 0, right: ctx.metrics.widthPx, bottom: ctx.metrics.heightPx)
 
-        // 1. Cross-window occlusion check (soft keyboard + higher-Z SpringBoard overlays).
-        for win in ctx.windows {
+        // Check cross-window occlusion in descending Z-layer order; skip windows without concrete bounds.
+        let sortedWindows = CompactTreeFormatter.sortWindowsDescending(ctx.windows)
+        for win in sortedWindows {
             if win.layer == match.windowLayer && win.type == match.windowType && win.appId == match.appId {
                 continue
             }
-            let winBoundsPx: PixelBounds
-            if let rectPt = win.boundsPt, !rectPt.isEmpty {
-                winBoundsPx = PixelBounds.fromPt(rectPt, scale: ctx.metrics.scale).intersected(with: screenBounds)
-            } else {
-                winBoundsPx = screenBounds
+            guard let rectPt = win.boundsPt, !rectPt.isEmpty else {
+                continue
             }
+            let winBoundsPx = PixelBounds.fromPt(rectPt, scale: ctx.metrics.scale).intersected(with: screenBounds)
             guard !winBoundsPx.isEmpty else { continue }
             guard tapPxX >= winBoundsPx.left, tapPxX < winBoundsPx.right,
                   tapPxY >= winBoundsPx.top, tapPxY < winBoundsPx.bottom else {
@@ -752,35 +925,98 @@ internal final class XCTestDriver {
                 )
             }
         }
+    }
 
-        // 2. Same-window XCTest hit-testing check (`!element.isHittable`) for enabled, non-chrome targets.
-        let isContainerChrome = ["Application", "Window", "StatusBar", "Keyboard"].contains(match.normalizedType)
-        if match.node.isEnabled && !isContainerChrome,
-           let element = resolveXCUIElement(for: match, activeBundleId: ctx.activeBundleId, scale: ctx.metrics.scale),
-           element.exists,
-           !element.isHittable
-        {
-            throw HelperCommandError(
-                code: .targetOccluded,
-                message: "Target [\(match.description)] is not hittable (covered by an overlay or off-screen)."
-            )
+    // MARK: - Lightweight State Observation (No Full Active-App Snapshot)
+
+    private func captureLightStateObservation() throws -> LightStateObservation {
+        let activeBundleId = resolveForegroundBundleId(springboardSnapshot: nil)
+        let metrics = try readScreenMetrics()
+        let keyboardVisible = hasVisibleKeyboard(activeBundleId: activeBundleId)
+        let bannerTexts = collectSpringBoardBannerTexts(
+            screenWidthPt: metrics.widthPt,
+            screenHeightPt: metrics.heightPt
+        )
+        return LightStateObservation(
+            activeBundleId: activeBundleId,
+            keyboardVisible: keyboardVisible,
+            bannerTexts: bannerTexts
+        )
+    }
+
+    private func hasVisibleKeyboard(activeBundleId: String?) -> Bool {
+        if let activeBundleId, activeBundleId != Self.springboardBundleId {
+            let activeKb = XCUIApplication(bundleIdentifier: activeBundleId).keyboards.firstMatch
+            if activeKb.exists, isFiniteRect(activeKb.frame),
+               activeKb.frame.size.width > 0, activeKb.frame.size.height > 0
+            {
+                return true
+            }
         }
+        let sbKb = springboard.keyboards.firstMatch
+        return sbKb.exists && isFiniteRect(sbKb.frame) &&
+            sbKb.frame.size.width > 0 && sbKb.frame.size.height > 0
+    }
+
+    private func collectSpringBoardBannerTexts(screenWidthPt: Double, screenHeightPt: Double) -> [String] {
+        let predicate = NSPredicate(
+            format: "identifier CONTAINS[c] 'notificationshortlook' OR identifier CONTAINS[c] 'ncnotification' OR identifier CONTAINS[c] 'notificationbanner' OR identifier CONTAINS[c] 'shortlookview'"
+        )
+        let query = springboard.descendants(matching: .any).matching(predicate)
+        let matchCount = min(query.count, 5)
+        guard matchCount > 0 else { return [] }
+
+        let deadline = Date().addingTimeInterval(0.4)
+        var texts: [String] = []
+        for idx in 0..<matchCount {
+            if Date() >= deadline { break }
+            let element = query.element(boundBy: idx)
+            guard element.exists else { continue }
+            let frame = element.frame
+            guard isFiniteRect(frame), frame.size.width > 0, frame.size.height > 0 else { continue }
+            if screenHeightPt > 0 && Double(frame.origin.y) > screenHeightPt * 0.45 { continue }
+            if screenWidthPt > 0 && Double(frame.size.width) < screenWidthPt * 0.4 { continue }
+
+            var text = ""
+            if let snap = try? element.snapshot() {
+                var state = SnapshotConversionState()
+                if let node = convertSnapshot(
+                    snap,
+                    depth: 0,
+                    state: &state,
+                    deadline: deadline,
+                    inheritedOffset: .zero,
+                    parentWindowContextID: nil
+                ) {
+                    text = extractReadableText(from: node)
+                }
+            }
+            if text.isEmpty {
+                text = [element.title, element.label]
+                    .compactMap { nonEmpty($0) }
+                    .joined(separator: " ")
+            }
+            if !text.isEmpty && !texts.contains(text) {
+                texts.append(text)
+            }
+        }
+        return texts
     }
 
     // MARK: - Snapshot Capture & Window Merging
 
-    private func captureSnapshotContext(includeSystem: Bool) -> SnapshotContext {
-        let deadline = Date().addingTimeInterval(Self.snapshotBudgetSeconds)
+    private func captureSnapshotContext(includeSystem: Bool) throws -> SnapshotContext {
+        let sbDeadline = Date().addingTimeInterval(Self.springboardSnapshotBudgetSeconds)
         let sbSnapshot = try? springboard.snapshot()
 
-        // Update cached status bar height for accurate notch / Dynamic Island safe areas.
-        if let sbSnapshot, let statusHeight = findStatusBarHeightPt(in: sbSnapshot) {
-            cachedStatusBarHeightPt = statusHeight
-        }
-
-        let metrics = readScreenMetrics(statusBarHeightPt: cachedStatusBarHeightPt)
+        let metrics = try readScreenMetrics()
         let screenRectPt = IosRectPt(x: 0, y: 0, width: metrics.widthPt, height: metrics.heightPt)
-        let activeBundleId = resolveActiveBundleId(springboardSnapshot: sbSnapshot)
+        guard let activeBundleId = resolveForegroundBundleId(springboardSnapshot: sbSnapshot) else {
+            throw HelperCommandError(
+                code: .internalError,
+                message: "Could not determine the foreground application; unable to capture foreground UI tree."
+            )
+        }
 
         var allWindows: [IosWindowSnapshot] = []
         var appKeyboards: [ExtractedNode] = []
@@ -789,17 +1025,20 @@ internal final class XCTestDriver {
         var bannerWindows: [IosWindowSnapshot] = []
         var systemChromeWindows: [IosWindowSnapshot] = []
         var bannerTexts: [String] = []
+        var sbState = SnapshotConversionState()
+        var appState = SnapshotConversionState()
 
         if activeBundleId != Self.springboardBundleId {
-            // Extract SpringBoard alerts, sheets, dialogs, notification banners, keyboard, and system chrome.
+            // Extract SpringBoard alerts, sheets, dialogs, notification banners, keyboard, and system chrome
+            // under its own 1.2s budget so SpringBoard never starves the active app capture.
             if let sbSnapshot {
-                var sbCounter = 0
                 if let sbNode = convertSnapshot(
                     sbSnapshot,
                     depth: 0,
-                    nodeCount: &sbCounter,
-                    deadline: deadline,
-                    inheritedOffset: .zero
+                    state: &sbState,
+                    deadline: sbDeadline,
+                    inheritedOffset: .zero,
+                    parentWindowContextID: nil
                 ) {
                     let sbPartition = partitionSpringBoardNode(
                         sbNode,
@@ -813,7 +1052,7 @@ internal final class XCTestDriver {
                                 appId: Self.springboardBundleId,
                                 type: .system,
                                 layer: 100,
-                                boundsPt: overlay.screenFramePt.isEmpty ? screenRectPt : overlay.screenFramePt,
+                                boundsPt: overlay.screenFramePt.isEmpty ? nil : overlay.screenFramePt,
                                 focused: true,
                                 root: overlay.node
                             )
@@ -829,7 +1068,7 @@ internal final class XCTestDriver {
                                 appId: Self.springboardBundleId,
                                 type: .system,
                                 layer: 90,
-                                boundsPt: banner.screenFramePt.isEmpty ? screenRectPt : banner.screenFramePt,
+                                boundsPt: banner.screenFramePt.isEmpty ? nil : banner.screenFramePt,
                                 focused: true,
                                 root: banner.node
                             )
@@ -850,44 +1089,57 @@ internal final class XCTestDriver {
                 }
             }
 
-            // Capture foreground app snapshot if deadline permits.
-            if Date() < deadline {
-                let activeApp = XCUIApplication(bundleIdentifier: activeBundleId)
-                if let appSnap = try? activeApp.snapshot() {
-                    var appCounter = 0
-                    if let converted = convertSnapshot(
-                        appSnap,
-                        depth: 0,
-                        nodeCount: &appCounter,
-                        deadline: deadline,
-                        inheritedOffset: .zero
-                    ) {
-                        let (cleanedAppRoot, extractedAppKeyboards) = extractKeyboards(from: converted)
-                        appKeyboards.append(contentsOf: extractedAppKeyboards)
-                        if let appRoot = cleanedAppRoot {
-                            allWindows.append(
-                                IosWindowSnapshot(
-                                    appId: activeBundleId,
-                                    type: .app,
-                                    layer: 1,
-                                    boundsPt: screenRectPt,
-                                    focused: alertWindows.isEmpty,
-                                    root: appRoot
-                                )
-                            )
-                        }
-                    }
+            // Single-channel honest snapshot capture for foreground app (zero silent fallback).
+            let appDeadline = Date().addingTimeInterval(Self.activeAppSnapshotBudgetSeconds)
+            let activeApp = XCUIApplication(bundleIdentifier: activeBundleId)
+            let appSnap: any XCUIElementSnapshot
+            do {
+                appSnap = try activeApp.snapshot()
+            } catch {
+                throw HelperCommandError(
+                    code: .internalError,
+                    message: "Failed to capture UI hierarchy for \(activeBundleId): \(error.localizedDescription)"
+                )
+            }
+            if let converted = convertSnapshot(
+                appSnap,
+                depth: 0,
+                state: &appState,
+                deadline: appDeadline,
+                inheritedOffset: .zero,
+                parentWindowContextID: nil
+            ) {
+                let (cleanedAppRoot, extractedAppKeyboards) = extractKeyboards(from: converted)
+                appKeyboards.append(contentsOf: extractedAppKeyboards)
+                if let appRoot = cleanedAppRoot {
+                    allWindows.append(
+                        IosWindowSnapshot(
+                            appId: activeBundleId,
+                            type: .app,
+                            layer: 1,
+                            boundsPt: screenRectPt,
+                            focused: alertWindows.isEmpty,
+                            root: appRoot
+                        )
+                    )
                 }
             }
-        } else if let sbSnapshot {
-            // SpringBoard itself is the foreground app (Home Screen / Switcher).
-            var sbCounter = 0
+        } else {
+            // OS reported SpringBoard itself as foreground (Home Screen / App Switcher).
+            guard let sbSnapshot else {
+                throw HelperCommandError(
+                    code: .internalError,
+                    message: "Failed to capture UI hierarchy for \(Self.springboardBundleId)."
+                )
+            }
+            let homeDeadline = Date().addingTimeInterval(Self.activeAppSnapshotBudgetSeconds)
             if let sbNode = convertSnapshot(
                 sbSnapshot,
                 depth: 0,
-                nodeCount: &sbCounter,
-                deadline: deadline,
-                inheritedOffset: .zero
+                state: &appState,
+                deadline: homeDeadline,
+                inheritedOffset: .zero,
+                parentWindowContextID: nil
             ) {
                 let sbPartition = partitionSpringBoardNode(
                     sbNode,
@@ -901,7 +1153,7 @@ internal final class XCTestDriver {
                             appId: Self.springboardBundleId,
                             type: .system,
                             layer: 100,
-                            boundsPt: overlay.screenFramePt.isEmpty ? screenRectPt : overlay.screenFramePt,
+                            boundsPt: overlay.screenFramePt.isEmpty ? nil : overlay.screenFramePt,
                             focused: true,
                             root: overlay.node
                         )
@@ -917,7 +1169,7 @@ internal final class XCTestDriver {
                             appId: Self.springboardBundleId,
                             type: .system,
                             layer: 90,
-                            boundsPt: banner.screenFramePt.isEmpty ? screenRectPt : banner.screenFramePt,
+                            boundsPt: banner.screenFramePt.isEmpty ? nil : banner.screenFramePt,
                             focused: true,
                             root: banner.node
                         )
@@ -941,7 +1193,7 @@ internal final class XCTestDriver {
         // Prefer active-app keyboards and deduplicate against SpringBoard keyboards (e.g. iOS 16+ InputUI).
         let visibleKeyboards = deduplicateKeyboards(appKeyboards + sbKeyboards)
         if !visibleKeyboards.isEmpty {
-            let unionRect = unionRectPt(visibleKeyboards.map(\.screenFramePt)) ?? screenRectPt
+            let unionRect = unionRectPt(visibleKeyboards.map(\.screenFramePt))
             allWindows.append(
                 IosWindowSnapshot(
                     appId: activeBundleId,
@@ -958,28 +1210,38 @@ internal final class XCTestDriver {
         allWindows.append(contentsOf: alertWindows)
         allWindows.append(contentsOf: systemChromeWindows)
 
-        let hittableWindows = applyHittableFlags(windows: allWindows, metrics: metrics)
+        let truncation = appState.truncation ?? sbState.truncation
         return SnapshotContext(
             metrics: metrics,
             activeBundleId: activeBundleId,
-            windows: hittableWindows,
+            windows: allWindows,
             keyboardVisible: !visibleKeyboards.isEmpty,
-            bannerTexts: bannerTexts
+            bannerTexts: bannerTexts,
+            truncation: truncation
         )
     }
 
     private func convertSnapshot(
         _ snapshot: any XCUIElementSnapshot,
         depth: Int,
-        nodeCount: inout Int,
+        state: inout SnapshotConversionState,
         deadline: Date,
         inheritedOffset: IosPointPt,
-        parentFrame: CGRect? = nil
+        parentWindowContextID: Double?
     ) -> IosUiNode? {
-        guard depth <= Self.maxTreeDepth, nodeCount < Self.maxTreeNodes, Date() < deadline else {
+        if depth > Self.maxTreeDepth {
+            state.recordTruncation(reason: "depth")
             return nil
         }
-        nodeCount += 1
+        if state.nodeCount >= Self.maxTreeNodes {
+            state.recordTruncation(reason: "nodes")
+            return nil
+        }
+        if Date() >= deadline {
+            state.recordTruncation(reason: "timeout")
+            return nil
+        }
+        state.nodeCount += 1
 
         let rawFrame = snapshot.frame
         let frameFinite = isFiniteRect(rawFrame)
@@ -996,45 +1258,45 @@ internal final class XCTestDriver {
         let typeName = Self.elementTypeName(elementType)
         let identifier = nonEmpty(snapshot.identifier)
 
-        // Fix cross-process window offset when an embedded remote Application reports local (0,0) coordinates
-        // inside a parent container positioned elsewhere on screen.
-        var localOffset: IosPointPt?
-        var effectiveParentFrame = rawFrame
-        if elementType == .application,
-           let parentFrame,
-           isFiniteRect(parentFrame),
-           frameFinite,
-           (abs(parentFrame.origin.x) > 0.5 || abs(parentFrame.origin.y) > 0.5),
-           abs(rawFrame.origin.x) <= 0.5,
-           abs(rawFrame.origin.y) <= 0.5,
-           abs(rawFrame.size.width - parentFrame.size.width) <= 4.0
-        {
-            localOffset = IosPointPt(x: Double(parentFrame.origin.x), y: Double(parentFrame.origin.y))
-        }
+        // Maestro three-signal cross-process window offset:
+        // `windowContextID` transition + remote subtree (`isRemote`) + finite `visibleFrame`.
+        let windowContextID = kvcDouble(snapshot, "windowContextID") ?? 0
+        let localOffset = frameFinite
+            ? crossProcessWindowOffset(
+                snapshot: snapshot,
+                rawFramePt: framePt,
+                parentWindowContextID: parentWindowContextID,
+                windowContextID: windowContextID
+            )
+            : nil
         let childInheritedOffset = localOffset.map { inheritedOffset.adding($0) } ?? inheritedOffset
-        if !frameFinite {
-            effectiveParentFrame = parentFrame ?? .zero
-        }
 
         var children: [IosUiNode] = []
+        let rawChildren = snapshot.children
         if depth < Self.maxTreeDepth {
-            let rawChildren = snapshot.children
             children.reserveCapacity(rawChildren.count)
             for child in rawChildren {
-                if nodeCount >= Self.maxTreeNodes || Date() >= deadline {
+                if state.nodeCount >= Self.maxTreeNodes {
+                    state.recordTruncation(reason: "nodes")
+                    break
+                }
+                if Date() >= deadline {
+                    state.recordTruncation(reason: "timeout")
                     break
                 }
                 if let convertedChild = convertSnapshot(
                     child,
                     depth: depth + 1,
-                    nodeCount: &nodeCount,
+                    state: &state,
                     deadline: deadline,
                     inheritedOffset: childInheritedOffset,
-                    parentFrame: effectiveParentFrame
+                    parentWindowContextID: windowContextID
                 ) {
                     children.append(convertedChild)
                 }
             }
+        } else if !rawChildren.isEmpty {
+            state.recordTruncation(reason: "depth")
         }
 
         let hasArea = frameFinite && rawFrame.size.width > 0 && rawFrame.size.height > 0
@@ -1059,87 +1321,229 @@ internal final class XCTestDriver {
         )
     }
 
-    private func applyHittableFlags(windows: [IosWindowSnapshot], metrics: ScreenMetrics) -> [IosWindowSnapshot] {
-        let screenBounds = PixelBounds(left: 0, top: 0, right: metrics.widthPx, bottom: metrics.heightPx)
-        let windowRects: [(type: IosWindowType, layer: Int, focused: Bool, bounds: PixelBounds)] = windows.map { win in
-            let b: PixelBounds
-            if let rect = win.boundsPt, !rect.isEmpty {
-                b = PixelBounds.fromPt(rect, scale: metrics.scale).intersected(with: screenBounds)
-            } else {
-                b = screenBounds
-            }
-            return (win.type, win.layer, win.focused, b)
+    private func crossProcessWindowOffset(
+        snapshot: any XCUIElementSnapshot,
+        rawFramePt: IosRectPt,
+        parentWindowContextID: Double?,
+        windowContextID: Double
+    ) -> IosPointPt? {
+        guard let parentWindowContextID,
+              parentWindowContextID != 0,
+              windowContextID != 0,
+              parentWindowContextID != windowContextID,
+              containsRemoteSubtree(snapshot),
+              let visibleRect = snapshotVisibleFrame(snapshot)
+        else {
+            return nil
         }
 
-        func isPointOccluded(pxX: Int, pxY: Int, ownType: IosWindowType, ownLayer: Int) -> Bool {
-            for w in windowRects {
-                if w.bounds.isEmpty { continue }
-                guard pxX >= w.bounds.left, pxX < w.bounds.right,
-                      pxY >= w.bounds.top, pxY < w.bounds.bottom else {
-                    continue
-                }
-                if w.type == .ime {
-                    if ownType != .ime && w.layer > ownLayer { return true }
-                    continue
-                }
-                if w.type == .system && !w.focused {
-                    continue
-                }
-                if w.layer > ownLayer {
-                    let isFullScreen = metrics.widthPx > 0 && metrics.heightPx > 0 &&
-                        Double(w.bounds.width) >= Double(metrics.widthPx) * 0.95 &&
-                        Double(w.bounds.height) >= Double(metrics.heightPx) * 0.95
-                    if isFullScreen && !w.focused { continue }
-                    return true
-                }
-            }
+        let dx = Double(visibleRect.origin.x) - rawFramePt.x
+        let dy = Double(visibleRect.origin.y) - rawFramePt.y
+        guard dx.isFinite, dy.isFinite, (abs(dx) > 0.001 || abs(dy) > 0.001) else {
+            return nil
+        }
+        return IosPointPt(x: dx, y: dy)
+    }
+
+    private func containsRemoteSubtree(_ snapshot: any XCUIElementSnapshot) -> Bool {
+        if isRemoteSnapshot(snapshot) { return true }
+        return snapshot.children.contains(where: isRemoteSnapshot)
+    }
+
+    private func isRemoteSnapshot(_ snapshot: any XCUIElementSnapshot) -> Bool {
+        guard let obj = snapshot as? NSObject,
+              obj.responds(to: NSSelectorFromString("isRemote"))
+        else {
             return false
         }
+        return (obj.value(forKey: "isRemote") as? NSNumber)?.boolValue ?? false
+    }
 
-        func annotate(
-            _ node: IosUiNode,
-            offset: IosPointPt,
-            winType: IosWindowType,
-            winLayer: Int,
-            winBounds: PixelBounds
-        ) -> IosUiNode {
-            let nextOffset = node.crossProcessWindowOffset.map { offset.adding($0) } ?? offset
-            let rawPx = PixelBounds.fromPt(node.frame, offsetPt: nextOffset, scale: metrics.scale)
-            let visiblePx = rawPx.intersected(with: winBounds)
-            let isContainerChrome = ["Application", "Window", "StatusBar", "Keyboard"].contains(node.elementType)
-            let hittable: Bool
-            if node.isVisible && node.isEnabled && !isContainerChrome && !visiblePx.isEmpty {
-                let (cx, cy) = clampedCenterPx(of: visiblePx)
-                hittable = !isPointOccluded(pxX: cx, pxY: cy, ownType: winType, ownLayer: winLayer)
-            } else {
-                hittable = false
-            }
+    private func snapshotVisibleFrame(_ snapshot: any XCUIElementSnapshot) -> CGRect? {
+        guard let obj = snapshot as? NSObject,
+              obj.responds(to: NSSelectorFromString("visibleFrame")),
+              let value = obj.value(forKey: "visibleFrame") as? NSValue
+        else {
+            return nil
+        }
+        let rect = value.cgRectValue
+        return isFiniteRect(rect) ? rect : nil
+    }
 
-            var updated = node
-            updated.isHittable = hittable
-            updated.children = node.children.map {
-                annotate($0, offset: nextOffset, winType: winType, winLayer: winLayer, winBounds: winBounds)
+    private func kvcDouble(_ snapshot: any XCUIElementSnapshot, _ key: String) -> Double? {
+        guard let obj = snapshot as? NSObject,
+              obj.responds(to: NSSelectorFromString(key))
+        else {
+            return nil
+        }
+        return (obj.value(forKey: key) as? NSNumber)?.doubleValue
+    }
+
+    // MARK: - Foreground App Resolution (Honest OS Probes Only)
+
+    private func resolveForegroundBundleId(
+        springboardSnapshot: (any XCUIElementSnapshot)?
+    ) -> String? {
+        let ownRunnerId = Bundle.main.bundleIdentifier
+        let ignoredHelperIds: Set<String> = Set([
+            "dev.tea.ioshelper.host",
+            "dev.tea.ioshelper.uitests",
+            "com.apple.InputUI",
+            ownRunnerId,
+        ].compactMap { $0 })
+
+        var observedSpringboardForeground = false
+
+        // 1. Primary: runtime `XCAXClient_iOS.activeApplications()` filtered to `.runningForeground`.
+        for bundleId in probeActiveBundleIdsViaRuntime() where !ignoredHelperIds.contains(bundleId) {
+            if bundleId == Self.springboardBundleId {
+                if springboard.state == .runningForeground {
+                    observedSpringboardForeground = true
+                }
+                continue
             }
-            return updated
+            let app = XCUIApplication(bundleIdentifier: bundleId)
+            if app.state == .runningForeground {
+                return bundleId
+            }
         }
 
-        return windows.enumerated().map { idx, win in
-            let bounds = windowRects[idx].bounds
-            var updated = win
-            updated.roots = win.roots.map {
-                annotate(
-                    $0,
-                    offset: win.crossProcessWindowOffset,
-                    winType: win.type,
-                    winLayer: win.layer,
-                    winBounds: bounds
-                )
+        // 2. iOS 18+ Contacts Limited Access prompt runs in a dedicated out-of-process UI bundle.
+        if #available(iOS 18.0, *) {
+            let contactsPrompt = XCUIApplication(bundleIdentifier: Self.contactsLimitedAccessBundleId)
+            if contactsPrompt.state == .runningForeground {
+                return Self.contactsLimitedAccessBundleId
             }
-            return updated
+        }
+
+        // 3. Optional SpringBoard snapshot `sceneID:<bundleId>-...` or embedded `.application`.
+        if let sb = springboardSnapshot {
+            var candidates: [String] = []
+            collectCandidateBundleIds(from: sb, depth: 0, into: &candidates)
+            for rawCandidate in candidates where !ignoredHelperIds.contains(rawCandidate) && rawCandidate != Self.springboardBundleId {
+                let app = XCUIApplication(bundleIdentifier: rawCandidate)
+                if app.state == .runningForeground {
+                    return rawCandidate
+                }
+            }
+        }
+
+        // 4. Return SpringBoard ONLY when the OS probe genuinely reported it as foreground; never fabricate.
+        return observedSpringboardForeground ? Self.springboardBundleId : nil
+    }
+
+    private func probeActiveBundleIdsViaRuntime() -> [String] {
+        let sharedDevice = XCUIDevice.shared as NSObject
+        let axInterfaceSel = NSSelectorFromString("accessibilityInterface")
+        let activeForegroundAppsSel = NSSelectorFromString("activeForegroundApplications")
+        let activeAppsSel = NSSelectorFromString("activeApplications")
+        let appMonitorSel = NSSelectorFromString("applicationMonitor")
+        let processWithPidSel = NSSelectorFromString("applicationProcessWithPID:")
+        let pidSel = NSSelectorFromString("processIdentifier")
+        let bundleIdSel = NSSelectorFromString("bundleID")
+
+        guard sharedDevice.responds(to: axInterfaceSel),
+              let axClient = sharedDevice.perform(axInterfaceSel)?.takeUnretainedValue() as? NSObject
+        else {
+            return []
+        }
+
+        var results: [String] = []
+
+        // 1. Primary (Xcode 15–26+): XCAXClient_iOS.activeForegroundApplications returns
+        //    [XCUIApplication] resolved for both tracked and untracked focused PIDs.
+        if axClient.responds(to: activeForegroundAppsSel),
+           let foregroundApps = axClient.perform(activeForegroundAppsSel)?.takeUnretainedValue() as? [AnyObject]
+        {
+            for item in foregroundApps {
+                guard let obj = item as? NSObject,
+                      obj.responds(to: bundleIdSel),
+                      let bundleId = obj.perform(bundleIdSel)?.takeUnretainedValue() as? String,
+                      !bundleId.isEmpty,
+                      !results.contains(bundleId)
+                else {
+                    continue
+                }
+                results.append(bundleId)
+            }
+            if !results.isEmpty {
+                return results
+            }
+        }
+
+        // 2. Fallback via XCAXClient_iOS.activeApplications + XCUIDevice.applicationMonitor
+        guard axClient.responds(to: activeAppsSel),
+              sharedDevice.responds(to: appMonitorSel),
+              let monitorObj = sharedDevice.perform(appMonitorSel)?.takeUnretainedValue() as? NSObject,
+              let procMethod = class_getInstanceMethod(type(of: monitorObj), processWithPidSel),
+              let activeApps = axClient.perform(activeAppsSel)?.takeUnretainedValue() as? [AnyObject]
+        else {
+            return results
+        }
+
+        typealias PidFn = @convention(c) (AnyObject, Selector) -> Int32
+        typealias ProcFn = @convention(c) (NSObject, Selector, Int32) -> Unmanaged<NSObject>?
+        let procImp = unsafeBitCast(method_getImplementation(procMethod), to: ProcFn.self)
+
+        for item in activeApps {
+            guard item.responds(to: pidSel),
+                  let pidMethod = class_getInstanceMethod(type(of: item), pidSel)
+            else {
+                continue
+            }
+            let pidImp = unsafeBitCast(method_getImplementation(pidMethod), to: PidFn.self)
+            let pid = pidImp(item, pidSel)
+            guard pid > 0,
+                  let proc = procImp(monitorObj, processWithPidSel, pid)?.takeUnretainedValue(),
+                  proc.responds(to: bundleIdSel),
+                  let bundleId = proc.perform(bundleIdSel)?.takeUnretainedValue() as? String,
+                  !bundleId.isEmpty,
+                  !results.contains(bundleId)
+            else {
+                continue
+            }
+            results.append(bundleId)
+        }
+        return results
+    }
+
+    private func collectCandidateBundleIds(
+        from snapshot: any XCUIElementSnapshot,
+        depth: Int,
+        into out: inout [String]
+    ) {
+        guard depth <= 16 else { return }
+        let id = snapshot.identifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        if snapshot.elementType == .application && id.contains(".") && !out.contains(id) {
+            out.append(id)
+        }
+        if id.hasPrefix("sceneID:") {
+            let afterPrefix = String(id.dropFirst("sceneID:".count))
+            if afterPrefix.hasSuffix("-default") {
+                let candidate = String(afterPrefix.dropLast("-default".count))
+                if candidate.contains(".") && !out.contains(candidate) {
+                    out.append(candidate)
+                }
+            } else {
+                var searchEnd = afterPrefix.endIndex
+                while let hyphen = afterPrefix[..<searchEnd].lastIndex(of: "-") {
+                    let candidate = String(afterPrefix[..<hyphen])
+                    if candidate.contains(".") && !out.contains(candidate) {
+                        out.append(candidate)
+                    }
+                    searchEnd = hyphen
+                }
+                if afterPrefix.contains(".") && !out.contains(afterPrefix) {
+                    out.append(afterPrefix)
+                }
+            }
+        }
+        for child in snapshot.children {
+            collectCandidateBundleIds(from: child, depth: depth + 1, into: &out)
         }
     }
 
-    // MARK: - SpringBoard Partitioning & Foreground App Resolution
+    // MARK: - SpringBoard Partitioning & Keyboard Extraction
 
     private struct SpringBoardPartition {
         let keyboards: [ExtractedNode]
@@ -1211,7 +1615,6 @@ internal final class XCTestDriver {
             lowered.contains("notificationbanner") ||
             lowered.contains("shortlookview")
         guard matchesBannerId else { return false }
-        // Notification banners render in the upper half of the display.
         if screenHeightPt > 0 && screenFrame.y > screenHeightPt * 0.45 {
             return false
         }
@@ -1303,528 +1706,85 @@ internal final class XCTestDriver {
         return count
     }
 
-    private func resolveActiveBundleId(springboardSnapshot: (any XCUIElementSnapshot)?) -> String {
-        let ownRunnerId = Bundle.main.bundleIdentifier
-        let ignored: Set<String> = Set([
-            Self.springboardBundleId,
-            "dev.tea.ioshelper.host",
-            "dev.tea.ioshelper.uitests",
-            ownRunnerId,
-        ].compactMap { $0 })
-
-        // 1. Inspect SpringBoard snapshot for scene containers (`sceneID:<bundleId>-...`) or embedded `.application`.
-        if let sb = springboardSnapshot {
-            var candidates: [String] = []
-            collectCandidateBundleIds(from: sb, depth: 0, into: &candidates)
-            for rawCandidate in candidates where !ignored.contains(rawCandidate) {
-                let app = XCUIApplication(bundleIdentifier: rawCandidate)
-                if app.state == .runningForeground {
-                    return rawCandidate
-                }
-            }
+    private func hasFocusInSubtree(_ node: IosUiNode) -> Bool {
+        if node.isVisible && node.hasFocus {
+            return true
         }
-
-        // 2. Guarded runtime fallback via XCAXClient_iOS + XCUIApplicationProcessTracker (when SpringBoard omits scenes).
-        for pidBundleId in probeForegroundBundleIdsViaRuntime() where !ignored.contains(pidBundleId) {
-            let app = XCUIApplication(bundleIdentifier: pidBundleId)
-            if app.state == .runningForeground {
-                return pidBundleId
-            }
-        }
-
-        return Self.springboardBundleId
-    }
-
-    private func collectCandidateBundleIds(
-        from snapshot: any XCUIElementSnapshot,
-        depth: Int,
-        into out: inout [String]
-    ) {
-        guard depth <= 16 else { return }
-        let id = snapshot.identifier.trimmingCharacters(in: .whitespacesAndNewlines)
-        if snapshot.elementType == .application && id.contains(".") && !out.contains(id) {
-            out.append(id)
-        }
-        if id.hasPrefix("sceneID:") {
-            let afterPrefix = String(id.dropFirst("sceneID:".count))
-            // SpringBoard scene IDs typically look like `sceneID:com.example.my-app-default` or `-<UUID>`.
-            if afterPrefix.hasSuffix("-default") {
-                let candidate = String(afterPrefix.dropLast("-default".count))
-                if candidate.contains(".") && !out.contains(candidate) {
-                    out.append(candidate)
-                }
-            } else {
-                // Probe hyphen splits from right to left so bundle IDs containing hyphens still resolve.
-                var searchEnd = afterPrefix.endIndex
-                while let hyphen = afterPrefix[..<searchEnd].lastIndex(of: "-") {
-                    let candidate = String(afterPrefix[..<hyphen])
-                    if candidate.contains(".") && !out.contains(candidate) {
-                        out.append(candidate)
-                    }
-                    searchEnd = hyphen
-                }
-                if afterPrefix.contains(".") && !out.contains(afterPrefix) {
-                    out.append(afterPrefix)
-                }
-            }
-        }
-        for child in snapshot.children {
-            collectCandidateBundleIds(from: child, depth: depth + 1, into: &out)
-        }
-    }
-
-    private func probeForegroundBundleIdsViaRuntime() -> [String] {
-        guard let axClientClass = NSClassFromString("XCAXClient_iOS") as? NSObject.Type,
-              let trackerClass = NSClassFromString("XCUIApplicationProcessTracker") as? NSObject.Type else {
-            return []
-        }
-        let sharedClientSel = NSSelectorFromString("sharedClient")
-        let activeAppsSel = NSSelectorFromString("activeApplications")
-        let sharedTrackerSel = NSSelectorFromString("sharedTracker")
-        let processWithPidSel = NSSelectorFromString("applicationProcessWithPID:")
-
-        guard axClientClass.responds(to: sharedClientSel),
-              trackerClass.responds(to: sharedTrackerSel),
-              let clientObj = axClientClass.perform(sharedClientSel)?.takeUnretainedValue(),
-              let trackerObj = trackerClass.perform(sharedTrackerSel)?.takeUnretainedValue() else {
-            return []
-        }
-
-        guard (clientObj as AnyObject).responds(to: activeAppsSel),
-              (trackerObj as AnyObject).responds(to: processWithPidSel),
-              let activeApps = (clientObj as AnyObject).perform(activeAppsSel)?.takeUnretainedValue() as? [AnyObject] else {
-            return []
-        }
-
-        var results: [String] = []
-        let pidSel = NSSelectorFromString("processIdentifier")
-        let bundleIdSel = NSSelectorFromString("bundleID")
-        for item in activeApps {
-            guard item.responds(to: pidSel),
-                  let pidMethod = class_getInstanceMethod(type(of: item), pidSel) else {
-                continue
-            }
-            typealias PidFn = @convention(c) (AnyObject, Selector) -> Int32
-            let pidImp = unsafeBitCast(method_getImplementation(pidMethod), to: PidFn.self)
-            let pid = pidImp(item, pidSel)
-            guard pid > 0,
-                  let procMethod = class_getInstanceMethod(type(of: trackerObj), processWithPidSel) else {
-                continue
-            }
-            typealias ProcFn = @convention(c) (AnyObject, Selector, Int32) -> AnyObject?
-            let procImp = unsafeBitCast(method_getImplementation(procMethod), to: ProcFn.self)
-            guard let proc = procImp(trackerObj, processWithPidSel, pid),
-                  proc.responds(to: bundleIdSel),
-                  let bundleId = proc.perform(bundleIdSel)?.takeUnretainedValue() as? String,
-                  !bundleId.isEmpty,
-                  !results.contains(bundleId) else {
-                continue
-            }
-            results.append(bundleId)
-        }
-        return results
-    }
-
-    // MARK: - Live Element Resolution & Coordinate Helpers
-
-    private func resolveXCUIElement(
-        for match: MatchedNode,
-        activeBundleId: String,
-        scale: Double
-    ) -> XCUIElement? {
-        let targetAppId = match.windowType == .system
-            ? Self.springboardBundleId
-            : (match.appId ?? activeBundleId)
-        let screenFramePt = match.rawBoundsPx.isEmpty
-            ? match.node.frame
-            : rectPt(from: match.rawBoundsPx, scale: scale)
-        return resolveLiveXCUIElement(
-            node: match.node,
-            windowType: match.windowType,
-            appId: targetAppId,
-            expectedScreenFramePt: screenFramePt,
-            appPath: match.windowType == .app ? match.path : nil
-        )
-    }
-
-    private func rectPt(from bounds: PixelBounds, scale: Double) -> IosRectPt {
-        IosRectPt(
-            x: SafeAreaGeometry.pxToPt(bounds.left, scale: scale),
-            y: SafeAreaGeometry.pxToPt(bounds.top, scale: scale),
-            width: SafeAreaGeometry.pxToPt(bounds.width, scale: scale),
-            height: SafeAreaGeometry.pxToPt(bounds.height, scale: scale)
-        )
-    }
-
-    private func resolveLiveXCUIElement(
-        node: IosUiNode,
-        windowType: IosWindowType,
-        appId: String,
-        expectedScreenFramePt: IosRectPt? = nil,
-        appPath: [Int]? = nil
-    ) -> XCUIElement? {
-        let app = windowType == .system ? springboard : XCUIApplication(bundleIdentifier: appId)
-        let targetType = Self.xcuiElementType(from: node.elementType)
-        var query = app.descendants(matching: targetType)
-        var narrowed = false
-
-        if let id = nonEmpty(node.identifier) {
-            query = query.matching(identifier: id)
-            narrowed = true
-        } else if let label = nonEmpty(node.label) {
-            query = query.matching(NSPredicate(format: "label == %@", label))
-            narrowed = true
-        } else if let title = nonEmpty(node.title) {
-            query = query.matching(NSPredicate(format: "title == %@", title))
-            narrowed = true
-        }
-
-        let matchesFrame: (CGRect) -> Bool = { frame in
-            if self.framesApproximatelyEqual(frame, node.frame) { return true }
-            if let expectedScreenFramePt, self.framesApproximatelyEqual(frame, expectedScreenFramePt) {
+        for child in node.children {
+            if hasFocusInSubtree(child) {
                 return true
             }
-            return false
         }
-
-        if narrowed {
-            let count = min(query.count, 5)
-            for idx in 0..<count {
-                let candidate = query.element(boundBy: idx)
-                if candidate.exists && matchesFrame(candidate.frame) {
-                    return candidate
-                }
-            }
-            return nil
-        }
-
-        // Fall back to structural child-index path only inside the app root.
-        if windowType == .app, let appPath, appPath.count >= 2 {
-            var current: XCUIElement = app
-            for childIdx in appPath.dropFirst() {
-                current = current.children(matching: .any).element(boundBy: childIdx)
-            }
-            if current.exists && matchesFrame(current.frame) {
-                return current
-            }
-        }
-        return nil
+        return false
     }
 
-    private enum FocusedInputResolution {
-        case focused(XCUIElement)
-        case notEditable(String)
-        case none
-    }
+    // MARK: - Coordinate Mapping & Display Metrics
 
-    private func resolveFocusedEditableElement(in ctx: SnapshotContext) -> XCUIElement? {
-        if case .focused(let element) = resolveFocusedInputTarget(in: ctx) {
-            return element
-        }
-        return nil
-    }
-
-    private func validateTextTargetIsEditableAndEnabled(_ match: MatchedNode) throws {
-        guard match.node.isEnabled else {
-            throw HelperCommandError(
-                code: .notEditable,
-                message: "Target [\(match.description)] is disabled and cannot accept text input."
-            )
-        }
-
-        if isEditableType(match.normalizedType) {
-            return
-        }
-
-        if let editableDescendant = findEditableDescendant(in: match.node) {
-            guard editableDescendant.isEnabled else {
-                throw HelperCommandError(
-                    code: .notEditable,
-                    message: "Target [\(match.description)] contains a disabled \(editableDescendant.elementType) and cannot accept text input."
-                )
-            }
-            return
-        }
-
-        if match.normalizedType == "Other" || match.normalizedType == "WebView" {
-            return
-        }
-
-        throw HelperCommandError(
-            code: .notEditable,
-            message: "Target [\(match.description)] (\(match.normalizedType)) is not editable; pass an editable field or tap it and call paste()."
-        )
-    }
-
-    private func findEditableDescendant(in node: IosUiNode) -> IosUiNode? {
-        for child in node.children where child.isVisible {
-            if isEditableType(child.elementType) {
-                return child
-            }
-            if let nested = findEditableDescendant(in: child) {
-                return nested
-            }
-        }
-        return nil
-    }
-
-    private func resolveFocusedTargetWithinMatch(
-        match: MatchedNode,
-        context ctx: SnapshotContext
-    ) -> XCUIElement? {
-        let matchBox = match.rawBoundsPx.isEmpty ? match.boundsPx : match.rawBoundsPx
-        guard !matchBox.isEmpty else { return nil }
-
-        let tolerancePx = max(2, Int((2.0 * ctx.metrics.scale).rounded()))
-        let allowFocusedOther = !isEditableType(match.normalizedType) &&
-            findEditableDescendant(in: match.node) == nil &&
-            (match.normalizedType == "Other" || match.normalizedType == "WebView")
-
-        let selectable = CompactTreeFormatter.selectWindows(ctx.windows, includeSystem: match.windowType == .system)
-        var focusedEditableInMatch: (node: IosUiNode, boundsPx: PixelBounds, appId: String?, windowType: IosWindowType, path: [Int])?
-        var focusedOtherInMatch: (node: IosUiNode, boundsPx: PixelBounds, appId: String?, windowType: IosWindowType, path: [Int])?
-        var sawDeepestNonEditableWithinMatch = false
-
-        func scan(
-            _ node: IosUiNode,
-            offset: IosPointPt,
-            appId: String?,
-            winType: IosWindowType,
-            path: [Int]
-        ) {
-            guard node.isVisible else { return }
-            let nextOffset = node.crossProcessWindowOffset.map { offset.adding($0) } ?? offset
-            let effectiveAppId = node.appId ?? appId
-            // Post-order: check deepest descendants first so outer containers never shadow an editable or non-editable leaf.
-            for (childIdx, child) in node.children.enumerated() {
-                scan(child, offset: nextOffset, appId: effectiveAppId, winType: winType, path: path + [childIdx])
-            }
-
-            guard node.hasFocus else { return }
-            let nodeBounds = PixelBounds.fromPt(node.frame, offsetPt: nextOffset, scale: ctx.metrics.scale)
-            guard !nodeBounds.isEmpty,
-                  (isContained(nodeBounds, within: matchBox, tolerancePx: tolerancePx) ||
-                   isContained(matchBox, within: nodeBounds, tolerancePx: tolerancePx))
-            else {
-                return
-            }
-
-            if isEditableType(node.elementType) {
-                if node.isEnabled && focusedEditableInMatch == nil {
-                    focusedEditableInMatch = (node, nodeBounds, effectiveAppId, winType, path)
-                }
-            } else if allowFocusedOther && node.elementType == "Other" && ctx.keyboardVisible && !sawDeepestNonEditableWithinMatch {
-                if node.isEnabled && focusedOtherInMatch == nil {
-                    focusedOtherInMatch = (node, nodeBounds, effectiveAppId, winType, path)
-                }
-            } else if focusedEditableInMatch == nil {
-                sawDeepestNonEditableWithinMatch = true
-            }
-        }
-
-        for win in selectable where win.type == match.windowType && win.type != .ime {
-            let defaultWinAppId = win.type == .system ? Self.springboardBundleId : win.appId
-            for (rootIdx, root) in win.roots.enumerated() {
-                scan(root, offset: win.crossProcessWindowOffset, appId: defaultWinAppId, winType: win.type, path: [rootIdx])
-            }
-        }
-
-        if let hit = focusedEditableInMatch ?? (allowFocusedOther ? focusedOtherInMatch : nil) {
-            let targetAppId = hit.windowType == .system
-                ? Self.springboardBundleId
-                : (hit.appId ?? ctx.activeBundleId)
-            let appPath = hit.windowType == .app ? hit.path : nil
-            if let liveEl = resolveLiveXCUIElement(
-                node: hit.node,
-                windowType: hit.windowType,
-                appId: targetAppId,
-                expectedScreenFramePt: rectPt(from: hit.boundsPx, scale: ctx.metrics.scale),
-                appPath: appPath
-            ), liveEl.exists, liveEl.isEnabled {
-                return liveEl
-            }
-            let app = hit.windowType == .system ? springboard : XCUIApplication(bundleIdentifier: targetAppId)
-            let hitType = Self.xcuiElementType(from: hit.node.elementType)
-            let focusedByType = app.descendants(matching: hitType)
-                .matching(NSPredicate(format: "hasFocus == YES"))
-            let count = min(focusedByType.count, 5)
-            for idx in 0..<count {
-                let candidate = focusedByType.element(boundBy: idx)
-                guard candidate.exists && candidate.isEnabled else { continue }
-                let candidatePx = PixelBounds.fromPt(
-                    IosRectPt(
-                        x: Double(candidate.frame.origin.x),
-                        y: Double(candidate.frame.origin.y),
-                        width: Double(candidate.frame.size.width),
-                        height: Double(candidate.frame.size.height)
-                    ),
-                    scale: ctx.metrics.scale
-                )
-                if isContained(candidatePx, within: matchBox, tolerancePx: tolerancePx) ||
-                    isContained(matchBox, within: candidatePx, tolerancePx: tolerancePx)
-                {
-                    return candidate
-                }
-            }
-        }
-
-        // Direct live-element fallback when the matched node itself gained focus without snapshot propagation.
-        if (isEditableType(match.normalizedType) || (allowFocusedOther && ctx.keyboardVisible && !sawDeepestNonEditableWithinMatch)),
-           match.node.isEnabled,
-           let directEl = resolveXCUIElement(for: match, activeBundleId: ctx.activeBundleId, scale: ctx.metrics.scale),
-           directEl.exists,
-           directEl.isEnabled,
-           directEl.hasFocus
-        {
-            return directEl
-        }
-
-        return nil
-    }
-
-    private func isContained(_ inner: PixelBounds, within container: PixelBounds, tolerancePx: Int) -> Bool {
-        guard !inner.isEmpty, !container.isEmpty else { return false }
-        return inner.left >= container.left - tolerancePx &&
-            inner.right <= container.right + tolerancePx &&
-            inner.top >= container.top - tolerancePx &&
-            inner.bottom <= container.bottom + tolerancePx
-    }
-
-    private func resolveFocusedInputTarget(in ctx: SnapshotContext) -> FocusedInputResolution {
-        var deepestEditable: (type: String, appId: String?)?
-        var deepestFocusedLeaf: (type: String, appId: String?)?
-
-        func findFocused(in node: IosUiNode, appId: String?) {
-            guard node.isVisible else { return }
-            let effectiveAppId = node.appId ?? appId
-            // Post-order traversal visits deepest descendants first so outer containers never shadow deeper leaves.
-            for child in node.children {
-                findFocused(in: child, appId: effectiveAppId)
-            }
-
-            guard node.hasFocus else { return }
-            if deepestFocusedLeaf == nil {
-                deepestFocusedLeaf = (node.elementType, effectiveAppId)
-            }
-            if isEditableType(node.elementType), deepestEditable == nil {
-                deepestEditable = (node.elementType, effectiveAppId)
-            }
-        }
-
-        let selectable = CompactTreeFormatter.selectWindows(ctx.windows, includeSystem: false)
-        for win in selectable where win.type != .ime {
-            let defaultWinAppId = win.type == .system ? Self.springboardBundleId : win.appId
-            for root in win.roots {
-                findFocused(in: root, appId: defaultWinAppId)
-            }
-        }
-
-        let chosen: (type: String, appId: String?)
-        if let editable = deepestEditable {
-            chosen = editable
-        } else if let leaf = deepestFocusedLeaf {
-            if leaf.type == "Other" && ctx.keyboardVisible {
-                chosen = leaf
-            } else {
-                // Deepest focused node is non-editable (e.g., Button/Switch/Slider, or Other without keyboard).
-                return .notEditable(leaf.type)
-            }
-        } else {
-            return .none
-        }
-
-        let targetAppId = chosen.appId ?? ctx.activeBundleId
-        let app = XCUIApplication(bundleIdentifier: targetAppId)
-        let chosenType = Self.xcuiElementType(from: chosen.type)
-        let focusedByType = app.descendants(matching: chosenType)
-            .matching(NSPredicate(format: "hasFocus == YES"))
-            .firstMatch
-        if focusedByType.exists {
-            return .focused(focusedByType)
-        }
-        let focused = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "hasFocus == YES"))
-            .firstMatch
-        if focused.exists {
-            return .focused(focused)
-        }
-        if targetAppId != Self.springboardBundleId {
-            let sbFocused = springboard.descendants(matching: chosenType)
-                .matching(NSPredicate(format: "hasFocus == YES"))
-                .firstMatch
-            if sbFocused.exists {
-                return .focused(sbFocused)
-            }
-            let sbAnyFocused = springboard.descendants(matching: .any)
-                .matching(NSPredicate(format: "hasFocus == YES"))
-                .firstMatch
-            if sbAnyFocused.exists {
-                return .focused(sbAnyFocused)
-            }
-        }
-        return .none
-    }
-
-    private func resolveKeyboardTargetElement(in ctx: SnapshotContext) -> XCUIElement? {
-        if let focused = resolveFocusedEditableElement(in: ctx) {
-            return focused
-        }
-        let activeApp = XCUIApplication(bundleIdentifier: ctx.activeBundleId)
-        let anyFocused = activeApp.descendants(matching: .any)
-            .matching(NSPredicate(format: "hasFocus == YES"))
-            .firstMatch
-        if anyFocused.exists {
-            return anyFocused
-        }
-        if ctx.keyboardVisible {
-            return activeApp
-        }
-        return nil
-    }
-
-    private func screenCoordinate(atPt point: CGPoint) -> XCUICoordinate {
+    private func screenCoordinate(atPt point: CGPoint, metrics: ScreenMetrics) -> XCUICoordinate {
         let baseFrame = springboard.frame
         let origin = isFiniteRect(baseFrame) ? baseFrame.origin : .zero
+        var mappedPoint = point
+        if isFiniteRect(baseFrame), let rotation = metrics.rotation, rotation != 0 {
+            let sbIsPortrait = baseFrame.height >= baseFrame.width
+            let needsInversion = (sbIsPortrait && metrics.widthPt > metrics.heightPt) || rotation == 180
+            if needsInversion {
+                let inverted = OrientationGeometry.toSpringboardPortraitPt(
+                    pointPt: IosPointPt(x: Double(point.x), y: Double(point.y)),
+                    appWidthPt: metrics.widthPt,
+                    appHeightPt: metrics.heightPt,
+                    rotationDegrees: rotation
+                )
+                mappedPoint = CGPoint(x: inverted.x, y: inverted.y)
+            }
+        }
         return springboard
             .coordinate(withNormalizedOffset: .zero)
-            .withOffset(CGVector(dx: point.x - origin.x, dy: point.y - origin.y))
+            .withOffset(CGVector(dx: mappedPoint.x - origin.x, dy: mappedPoint.y - origin.y))
     }
 
-    // MARK: - Metrics & Safe Area
-
-    private func readScreenMetrics(statusBarHeightPt: Double?) -> ScreenMetrics {
+    private func readScreenMetrics(allowSpringboardFallback: Bool = true) throws -> ScreenMetrics {
         let windowScene = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .first
 
+        let validSbSize: CGSize?
+        if allowSpringboardFallback {
+            let sbFrame = springboard.frame
+            validSbSize = (isFiniteRect(sbFrame) && sbFrame.width > 1 && sbFrame.height > 1)
+                ? sbFrame.size
+                : nil
+        } else {
+            validSbSize = nil
+        }
+
         let scale: Double
         let rawSizePt: CGSize
-        let sbFrame = springboard.frame
-        let validSbSize: CGSize? = (isFiniteRect(sbFrame) && sbFrame.width > 1 && sbFrame.height > 1)
-            ? sbFrame.size
-            : nil
 
         if let windowScene {
-            scale = max(1.0, Double(windowScene.screen.scale))
+            scale = Double(windowScene.screen.scale)
             rawSizePt = windowScene.screen.bounds.size
         } else {
-            var fallbackImage: UIImage?
-            if cachedScale == nil {
-                let img = XCUIScreen.main.screenshot().image
-                fallbackImage = img
-                cachedScale = max(1.0, Double(img.scale))
-            }
-            scale = cachedScale ?? 2.0
+            let mainScreen = UIScreen.main
+            scale = Double(mainScreen.scale)
             if let validSbSize {
                 rawSizePt = validSbSize
             } else {
-                let img = fallbackImage ?? XCUIScreen.main.screenshot().image
-                rawSizePt = img.size
+                rawSizePt = mainScreen.bounds.size
             }
         }
 
-        var widthPt = max(0, Double(rawSizePt.width))
-        var heightPt = max(0, Double(rawSizePt.height))
+        guard scale.isFinite, scale > 0,
+              rawSizePt.width.isFinite, rawSizePt.width > 1,
+              rawSizePt.height.isFinite, rawSizePt.height > 1
+        else {
+            throw HelperCommandError(
+                code: .displayMetricsUnavailable,
+                message: "Display metrics are unavailable from UIWindowScene/UIScreen."
+            )
+        }
+
+        var widthPt = Double(rawSizePt.width)
+        var heightPt = Double(rawSizePt.height)
 
         let deviceOrientation = XCUIDevice.shared.orientation
         if deviceOrientation.isLandscape {
@@ -1845,119 +1805,16 @@ internal final class XCTestDriver {
             }
         }
 
-        var detectedSafeAreaPx: SafeAreaInsetsPx?
-        if let windowScene,
-           let win = windowScene.windows.first(where: {
-               $0.safeAreaInsets != .zero &&
-                   ($0.bounds.width > $0.bounds.height) == (widthPt > heightPt)
-           })
-        {
-            let insets = win.safeAreaInsets
-            detectedSafeAreaPx = SafeAreaInsetsPx(
-                top: max(0, Int((Double(insets.top) * scale).rounded())),
-                bottom: max(0, Int((Double(insets.bottom) * scale).rounded())),
-                left: max(0, Int((Double(insets.left) * scale).rounded())),
-                right: max(0, Int((Double(insets.right) * scale).rounded()))
-            )
-        }
-
-        let rotation = readRotation(widthPt: widthPt, heightPt: heightPt)
-
-        let safeArea: SafeAreaInsetsPx
-        if let detectedSafeAreaPx {
-            safeArea = detectedSafeAreaPx
-        } else {
-            safeArea = estimateSafeAreaPx(
-                widthPt: widthPt,
-                heightPt: heightPt,
-                scale: scale,
-                statusBarHeightPt: statusBarHeightPt
-            )
-        }
+        let rotation = OrientationGeometry.clockwiseRotationDegrees(
+            deviceOrientationRaw: deviceOrientation.rawValue
+        )
 
         return ScreenMetrics(
             widthPt: widthPt,
             heightPt: heightPt,
             scale: scale,
-            rotation: rotation,
-            safeArea: safeArea
+            rotation: rotation
         )
-    }
-
-    private func readRotation(widthPt: Double, heightPt: Double) -> Int {
-        switch XCUIDevice.shared.orientation {
-        case .portrait:
-            return 0
-        case .landscapeLeft:
-            return 90
-        case .portraitUpsideDown:
-            return 180
-        case .landscapeRight:
-            return 270
-        default:
-            return widthPt > heightPt ? 90 : 0
-        }
-    }
-
-    private func estimateSafeAreaPx(
-        widthPt: Double,
-        heightPt: Double,
-        scale: Double,
-        statusBarHeightPt: Double?
-    ) -> SafeAreaInsetsPx {
-        let minDim = min(widthPt, heightPt)
-        let maxDim = max(widthPt, heightPt)
-        let isLandscape = widthPt > heightPt
-        let isPad = UIDevice.current.userInterfaceIdiom == .pad || minDim >= 700.0
-        let aspectRatio = minDim > 0 ? (maxDim / minDim) : 0
-
-        let topPt: Double
-        let bottomPt: Double
-        let leftPt: Double
-        let rightPt: Double
-
-        if isPad {
-            topPt = max(statusBarHeightPt ?? 24.0, 24.0)
-            bottomPt = 20.0
-            leftPt = 0
-            rightPt = 0
-        } else if aspectRatio >= 1.9 || (statusBarHeightPt ?? 0) >= 44.0 {
-            if isLandscape {
-                topPt = max(statusBarHeightPt ?? 0.0, 20.0)
-                bottomPt = 21.0
-                leftPt = 47.0
-                rightPt = 47.0
-            } else {
-                topPt = max(statusBarHeightPt ?? 54.0, 47.0)
-                bottomPt = 34.0
-                leftPt = 0
-                rightPt = 0
-            }
-        } else {
-            topPt = max(statusBarHeightPt ?? 20.0, 20.0)
-            bottomPt = 0
-            leftPt = 0
-            rightPt = 0
-        }
-
-        return SafeAreaInsetsPx(
-            top: max(0, Int((topPt * scale).rounded())),
-            bottom: max(0, Int((bottomPt * scale).rounded())),
-            left: max(0, Int((leftPt * scale).rounded())),
-            right: max(0, Int((rightPt * scale).rounded()))
-        )
-    }
-
-    private func findStatusBarHeightPt(in snapshot: any XCUIElementSnapshot) -> Double? {
-        if snapshot.elementType == .statusBar, isFiniteRect(snapshot.frame), snapshot.frame.height > 0 {
-            return Double(snapshot.frame.height)
-        }
-        for child in snapshot.children {
-            if let found = findStatusBarHeightPt(in: child) {
-                return found
-            }
-        }
-        return nil
     }
 
     // MARK: - Transient Event Buffer
@@ -1975,25 +1832,39 @@ internal final class XCTestDriver {
     }
 
     private func recordTransientObservations(from ctx: SnapshotContext, epochMs: Int64) {
+        recordTransientObservations(
+            activeBundleId: ctx.activeBundleId,
+            keyboardVisible: ctx.keyboardVisible,
+            bannerTexts: ctx.bannerTexts,
+            epochMs: epochMs
+        )
+    }
+
+    private func recordTransientObservations(
+        activeBundleId: String?,
+        keyboardVisible: Bool,
+        bannerTexts: [String],
+        epochMs: Int64
+    ) {
         let nowUptime = ProcessInfo.processInfo.systemUptime
         evictExpiredEvents(nowUptime: nowUptime)
 
-        if let prev = lastKeyboardVisible, prev != ctx.keyboardVisible {
-            let kind = ctx.keyboardVisible ? "keyboard_shown" : "keyboard_hidden"
+        if let prev = lastKeyboardVisible, prev != keyboardVisible {
+            let kind = keyboardVisible ? "keyboard_shown" : "keyboard_hidden"
             appendEvent(
                 kind: kind,
-                pkg: ctx.activeBundleId,
+                pkg: activeBundleId,
                 text: "",
                 epochMs: epochMs,
                 nowUptime: nowUptime,
                 allowEmptyText: true
             )
         }
-        lastKeyboardVisible = ctx.keyboardVisible
+        lastKeyboardVisible = keyboardVisible
 
         var currentBanners: Set<String> = []
         var seenBanners: Set<String> = []
-        for bannerText in ctx.bannerTexts {
+        for bannerText in bannerTexts {
             let normalized = Self.normalizeAndCapEventText(bannerText)
             guard !normalized.isEmpty else { continue }
             currentBanners.insert(normalized)
@@ -2146,18 +2017,6 @@ internal final class XCTestDriver {
             rect.size.width.isFinite && rect.size.height.isFinite
     }
 
-    private func framesApproximatelyEqual(_ lhs: CGRect, _ rhs: IosRectPt) -> Bool {
-        guard isFiniteRect(lhs), rhs.isFinite else { return false }
-        return abs(Double(lhs.origin.x) - rhs.x) <= 2.0 &&
-            abs(Double(lhs.origin.y) - rhs.y) <= 2.0 &&
-            abs(Double(lhs.size.width) - rhs.width) <= 2.0 &&
-            abs(Double(lhs.size.height) - rhs.height) <= 2.0
-    }
-
-    private func isEditableType(_ normalizedType: String) -> Bool {
-        ["TextField", "SecureTextField", "SearchField", "TextView", "ComboBox"].contains(normalizedType)
-    }
-
     private func nonEmpty(_ value: String?) -> String? {
         guard let value else { return nil }
         return value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : value
@@ -2267,95 +2126,5 @@ internal final class XCTestDriver {
         case .statusItem: return "StatusItem"
         @unknown default: return "Other"
         }
-    }
-
-    private static let reverseElementTypeMap: [String: XCUIElement.ElementType] = [
-        "Any": .any,
-        "Other": .other,
-        "Application": .application,
-        "Group": .group,
-        "Window": .window,
-        "Sheet": .sheet,
-        "Drawer": .drawer,
-        "Alert": .alert,
-        "Dialog": .dialog,
-        "Button": .button,
-        "RadioButton": .radioButton,
-        "RadioGroup": .radioGroup,
-        "CheckBox": .checkBox,
-        "DisclosureTriangle": .disclosureTriangle,
-        "PopUpButton": .popUpButton,
-        "ComboBox": .comboBox,
-        "MenuButton": .menuButton,
-        "ToolbarButton": .toolbarButton,
-        "Popover": .popover,
-        "Keyboard": .keyboard,
-        "Key": .key,
-        "NavigationBar": .navigationBar,
-        "TabBar": .tabBar,
-        "TabGroup": .tabGroup,
-        "Toolbar": .toolbar,
-        "StatusBar": .statusBar,
-        "Table": .table,
-        "TableRow": .tableRow,
-        "TableColumn": .tableColumn,
-        "Outline": .outline,
-        "OutlineRow": .outlineRow,
-        "Browser": .browser,
-        "CollectionView": .collectionView,
-        "Slider": .slider,
-        "PageIndicator": .pageIndicator,
-        "ProgressIndicator": .progressIndicator,
-        "ActivityIndicator": .activityIndicator,
-        "SegmentedControl": .segmentedControl,
-        "Picker": .picker,
-        "PickerWheel": .pickerWheel,
-        "Switch": .switch,
-        "Toggle": .toggle,
-        "Link": .link,
-        "Image": .image,
-        "Icon": .icon,
-        "SearchField": .searchField,
-        "ScrollView": .scrollView,
-        "ScrollBar": .scrollBar,
-        "StaticText": .staticText,
-        "TextField": .textField,
-        "SecureTextField": .secureTextField,
-        "DatePicker": .datePicker,
-        "TextView": .textView,
-        "Menu": .menu,
-        "MenuItem": .menuItem,
-        "MenuBar": .menuBar,
-        "MenuBarItem": .menuBarItem,
-        "Map": .map,
-        "WebView": .webView,
-        "IncrementArrow": .incrementArrow,
-        "DecrementArrow": .decrementArrow,
-        "Timeline": .timeline,
-        "RatingIndicator": .ratingIndicator,
-        "ValueIndicator": .valueIndicator,
-        "SplitGroup": .splitGroup,
-        "Splitter": .splitter,
-        "RelevanceIndicator": .relevanceIndicator,
-        "ColorWell": .colorWell,
-        "HelpTag": .helpTag,
-        "Matte": .matte,
-        "DockItem": .dockItem,
-        "Ruler": .ruler,
-        "RulerMarker": .rulerMarker,
-        "Grid": .grid,
-        "LevelIndicator": .levelIndicator,
-        "Cell": .cell,
-        "LayoutArea": .layoutArea,
-        "LayoutItem": .layoutItem,
-        "Handle": .handle,
-        "Stepper": .stepper,
-        "Tab": .tab,
-        "TouchBar": .touchBar,
-        "StatusItem": .statusItem,
-    ]
-
-    private static func xcuiElementType(from normalizedName: String) -> XCUIElement.ElementType {
-        reverseElementTypeMap[normalizedName] ?? .any
     }
 }

@@ -1,5 +1,5 @@
 import { execFile as nodeExecFile, spawn as nodeSpawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFile as nodeReadFile, readdir as nodeReadDir, stat as nodeStat } from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
@@ -28,7 +28,6 @@ import {
   TransientWaitResult,
   UiSignals,
   WatchdogReport,
-  emptyUiSignals,
   pkgMatchesTracked,
 } from "./types.js";
 
@@ -43,13 +42,6 @@ const RUNNER_SIGKILL_GRACE_MS = 2000;
 const WATCHDOG_CODE_DECIMAL = 0x8badf00d; // 2343432205
 
 const IOS_SUPPORTED_KEYS = new Set<PressKey>(["home", "enter", "backspace"]);
-
-export interface IosSafeAreaInsets {
-  top: number;
-  bottom: number;
-  left: number;
-  right: number;
-}
 
 export interface IosSpawnedProcess {
   pid?: number;
@@ -68,7 +60,6 @@ export interface IosSimulatorConnection extends Connection {
   scale: number;
   widthPx: number;
   heightPx: number;
-  safeArea: IosSafeAreaInsets;
   runnerProcess?: IosSpawnedProcess;
   name?: string;
 }
@@ -300,7 +291,7 @@ function opPath(op: DeviceOp): string {
     case "set_clipboard":
       throw DeviceError.failure(
         "invalid_argument",
-        "set_clipboard is not a direct helper route on ios; use paste().",
+        "set_clipboard is not a direct helper route on ios; use setClipboard().",
       );
   }
 }
@@ -396,7 +387,9 @@ export function parseSimctlAppsPlistJson(
       continue;
     }
     const appId = nonEmptyString(rec.CFBundleIdentifier) ?? nonEmptyString(key);
-    if (!appId || /\s/.test(appId) || seen.has(appId)) continue;
+    if (!appId || /\s/.test(appId) || appId.startsWith("dev.tea.ioshelper.") || seen.has(appId)) {
+      continue;
+    }
     seen.add(appId);
 
     const name =
@@ -746,7 +739,9 @@ export function parseIpsDiagnosticReport(
 
 function parseIosUiSignals(raw: string): UiSignals {
   const parsed = parseJsonObject(raw);
-  if (!parsed || parsed.ok !== true) return emptyUiSignals();
+  if (!parsed || parsed.ok !== true) {
+    throw DeviceError.command("iOS helper returned an invalid /state response.");
+  }
 
   const nowEpochMs =
     typeof parsed.now_epoch_ms === "number" && parsed.now_epoch_ms > 0
@@ -754,6 +749,7 @@ function parseIosUiSignals(raw: string): UiSignals {
       : null;
   const keyboardVisible =
     typeof parsed.keyboard_visible === "boolean" ? parsed.keyboard_visible : null;
+  const activeApp = nonEmptyString(parsed.active_app);
   const events: TimelineEvent[] = [];
 
   if (Array.isArray(parsed.events)) {
@@ -761,9 +757,14 @@ function parseIosUiSignals(raw: string): UiSignals {
       const obj = asRecord(item);
       if (!obj || typeof obj.kind !== "string") continue;
       const rawEpoch =
-        typeof obj.epoch_ms === "number" && obj.epoch_ms > 0
+        typeof obj.epoch_ms === "number" && Number.isFinite(obj.epoch_ms) && obj.epoch_ms > 0
           ? Math.trunc(obj.epoch_ms)
-          : (nowEpochMs ?? 0);
+          : null;
+      if (rawEpoch === null) {
+        throw DeviceError.command(
+          "iOS helper /state event is missing a valid positive epoch_ms timestamp.",
+        );
+      }
       const pkg = nonEmptyString(obj.pkg);
       const text = nonEmptyString(obj.text) ?? "";
 
@@ -812,6 +813,18 @@ function parseIosUiSignals(raw: string): UiSignals {
             });
           }
           break;
+        case "app_changed":
+          if (text) {
+            events.push({
+              epochMs: rawEpoch,
+              kind: "app_changed",
+              pkg,
+              component: pkg,
+              pid: null,
+              detail: text,
+            });
+          }
+          break;
         case "page_changed":
           if (text) {
             events.push({
@@ -828,14 +841,13 @@ function parseIosUiSignals(raw: string): UiSignals {
     }
   }
 
-  return { nowEpochMs, keyboardVisible, events };
+  return { nowEpochMs, keyboardVisible, activeApp, events };
 }
 
 function parsePingPayload(raw: string): {
   scale: number;
   widthPx: number;
   heightPx: number;
-  safeArea: IosSafeAreaInsets;
 } | null {
   const parsed = parseJsonObject(raw);
   if (!parsed || parsed.ok !== true || parsed.tokenSet !== true) {
@@ -858,20 +870,10 @@ function parsePingPayload(raw: string): {
       ? parsed.height_pt
       : 0;
 
-  const sa = asRecord(parsed.safe_area);
-  const nonNegInt = (v: unknown) =>
-    typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.round(v) : 0;
-
   return {
     scale: rawScale,
     widthPx: Math.max(0, Math.round(widthPt * rawScale)),
     heightPx: Math.max(0, Math.round(heightPt * rawScale)),
-    safeArea: {
-      top: nonNegInt(sa?.top),
-      bottom: nonNegInt(sa?.bottom),
-      left: nonNegInt(sa?.left),
-      right: nonNegInt(sa?.right),
-    },
   };
 }
 
@@ -926,6 +928,7 @@ function terminateRunner(proc: IosSpawnedProcess | undefined): void {
 interface BufferedUiState {
   nowEpochMs: number | null;
   keyboardVisible: boolean | null;
+  activeApp?: string | null;
   events: TimelineEvent[];
 }
 
@@ -994,13 +997,15 @@ export class IosSimulatorProvider implements DeviceProvider {
       if (
         signals.events.length === 0 &&
         signals.nowEpochMs === null &&
-        signals.keyboardVisible === null
+        signals.keyboardVisible === null &&
+        (signals.activeApp === undefined || signals.activeApp === null)
       ) {
         return;
       }
       this.bufferedSignals.set(c, {
         nowEpochMs: signals.nowEpochMs,
         keyboardVisible: signals.keyboardVisible,
+        ...(signals.activeApp !== undefined ? { activeApp: signals.activeApp } : {}),
         events: signals.events.slice(-MAX_BUFFERED_SIGNALS),
       });
       return;
@@ -1010,6 +1015,9 @@ export class IosSimulatorProvider implements DeviceProvider {
     }
     if (signals.keyboardVisible !== null) {
       existing.keyboardVisible = signals.keyboardVisible;
+    }
+    if (signals.activeApp !== undefined) {
+      existing.activeApp = signals.activeApp;
     }
     if (signals.events.length > 0) {
       existing.events.push(...signals.events);
@@ -1049,6 +1057,73 @@ export class IosSimulatorProvider implements DeviceProvider {
     );
   }
 
+  private async collectTrackedHelperSourceFiles(helperRoot: string): Promise<string[]> {
+    const trackedExts = [".swift", ".plist", ".pbxproj"];
+    const relSet = new Set<string>();
+
+    const walkDir = async (dirPath: string): Promise<void> => {
+      let entries: string[];
+      try {
+        entries = await this.deps.readDir(dirPath);
+      } catch {
+        return;
+      }
+      entries = [...entries].sort();
+      for (const name of entries) {
+        const full = path.join(dirPath, name);
+        let st;
+        try {
+          st = await this.deps.stat(full);
+        } catch {
+          continue;
+        }
+        if (st.isDirectory()) {
+          await walkDir(full);
+        } else if (st.isFile() && trackedExts.some((ext) => name.endsWith(ext))) {
+          relSet.add(path.relative(helperRoot, full).split(path.sep).join("/"));
+        }
+      }
+    };
+
+    await walkDir(path.join(helperRoot, "Host"));
+    await walkDir(path.join(helperRoot, "Runner"));
+    await walkDir(path.join(helperRoot, "Packages", "TeaIosCore", "Sources"));
+
+    const fixedFiles = [
+      path.join(helperRoot, "Packages", "TeaIosCore", "Package.swift"),
+      path.join(helperRoot, "TeaIosHelper.xcodeproj", "project.pbxproj"),
+    ];
+    for (const full of fixedFiles) {
+      try {
+        const st = await this.deps.stat(full);
+        if (st.isFile()) {
+          relSet.add(path.relative(helperRoot, full).split(path.sep).join("/"));
+        }
+      } catch {
+        // File optional in mock harnesses
+      }
+    }
+
+    return [...relSet].sort();
+  }
+
+  private async computeHelperSourceHash(helperRoot: string): Promise<string> {
+    const relFiles = await this.collectTrackedHelperSourceFiles(helperRoot);
+    const hash = createHash("sha256");
+    for (const rel of relFiles) {
+      hash.update(rel, "utf8");
+      hash.update("\0");
+      try {
+        const content = await this.deps.readFile(path.join(helperRoot, rel));
+        hash.update(Buffer.isBuffer(content) ? content : Buffer.from(content, "utf8"));
+      } catch {
+        // Ignore transient unreadable file in mock harnesses
+      }
+      hash.update("\0");
+    }
+    return hash.digest("hex").slice(0, 12);
+  }
+
   private async resolveCacheDir(helperRoot: string, signal?: AbortSignal): Promise<string> {
     const env = this.getEnv();
     const explicit = env.TEA_IOS_HELPER_CACHE_DIR?.trim();
@@ -1077,11 +1152,13 @@ export class IosSimulatorProvider implements DeviceProvider {
       if (err instanceof DeviceError && err.kind === "timeout") throw err;
     }
 
+    const sourceHash = await this.computeHelperSourceHash(helperRoot);
+
     return path.join(
       this.getHomeDir(),
       ".TEA",
       "ios-helper",
-      `${version}-${this.getArch()}-${xcodeTag}`,
+      `${version}-${this.getArch()}-${xcodeTag}-${sourceHash}`,
     );
   }
 
@@ -1096,6 +1173,14 @@ export class IosSimulatorProvider implements DeviceProvider {
   }
 
   private async ensureXctestrun(signal?: AbortSignal): Promise<string> {
+    const explicitCacheDir = this.getEnv().TEA_IOS_HELPER_CACHE_DIR?.trim();
+    if (explicitCacheDir) {
+      const explicitCached = await this.findCachedXctestrun(
+        path.join(explicitCacheDir, "Build", "Products"),
+      );
+      if (explicitCached) return explicitCached;
+    }
+
     const helperRoot = await this.resolveHelperRootDir();
     const cacheDir = await this.resolveCacheDir(helperRoot, signal);
     const productsDir = path.join(cacheDir, "Build", "Products");
@@ -1297,7 +1382,6 @@ export class IosSimulatorProvider implements DeviceProvider {
                 scale: parsed.scale,
                 widthPx: parsed.widthPx,
                 heightPx: parsed.heightPx,
-                safeArea: parsed.safeArea,
                 runnerProcess,
                 name: selected.name,
               };
@@ -1518,9 +1602,11 @@ export class IosSimulatorProvider implements DeviceProvider {
         throw DeviceError.command(err instanceof Error ? err.message : String(err));
       });
     if (!out.success) {
-      throw DeviceError.command(
-        `cannot close ${trimmed}: ${execFailureDetail(out, "simctl terminate failed")}`,
-      );
+      const detail = execFailureDetail(out, "simctl terminate failed");
+      if (/found nothing to terminate|no such process|\bcode=3\b/i.test(detail)) {
+        return;
+      }
+      throw DeviceError.command(`cannot close ${trimmed}: ${detail}`);
     }
   }
 
@@ -1554,9 +1640,9 @@ export class IosSimulatorProvider implements DeviceProvider {
     return url;
   }
 
-  async paste(c: Connection, text: string): Promise<string> {
+  async setClipboard(c: Connection, text: string): Promise<string> {
     if (!text) {
-      throw DeviceError.failure("invalid_argument", "Paste text must not be empty.");
+      throw DeviceError.failure("invalid_argument", "Clipboard text must not be empty.");
     }
     const extSignal = currentAbortSignal();
     const pbOut = await this.deps
@@ -1580,8 +1666,7 @@ export class IosSimulatorProvider implements DeviceProvider {
       );
     }
 
-    await this.requestText(c, "/key", { key: "paste" }, 6000);
-    return `pasted (${text.length} chars)`;
+    return `clipboard set (${text.length} chars)`;
   }
 
   async pressKey(c: Connection, key: PressKey, count = 1): Promise<string> {
@@ -1637,8 +1722,9 @@ export class IosSimulatorProvider implements DeviceProvider {
     const raw = await this.perform(c, "wait_transient", body);
     const parsed = parseTransientWaitResult(raw);
     if (parsed.matched && parsed.kind !== "notification") {
-      const { kind: _ignored, ...rest } = parsed;
-      return rest;
+      throw DeviceError.command(
+        `iOS helper /wait_transient returned unexpected kind ${JSON.stringify(parsed.kind ?? null)}; expected "notification".`,
+      );
     }
     return parsed;
   }
@@ -1652,17 +1738,14 @@ export class IosSimulatorProvider implements DeviceProvider {
       return {
         nowEpochMs: live.nowEpochMs ?? buffered.nowEpochMs,
         keyboardVisible: live.keyboardVisible ?? buffered.keyboardVisible,
+        activeApp: live.activeApp ?? null,
         events: [...buffered.events, ...live.events],
       };
-    } catch {
-      if (buffered && buffered.events.length > 0) {
-        return {
-          nowEpochMs: buffered.nowEpochMs,
-          keyboardVisible: buffered.keyboardVisible,
-          events: buffered.events,
-        };
+    } catch (err) {
+      if (buffered) {
+        this.bufferUiSignals(c, buffered);
       }
-      return emptyUiSignals();
+      throw err;
     }
   }
 
@@ -1734,12 +1817,12 @@ export class IosSimulatorProvider implements DeviceProvider {
 
       if (!diag) continue;
       if (diag.simulatorUdid !== null && diag.simulatorUdid !== c.serial) continue;
-      if (
-        diag.simulatorUdid === null &&
-        ((diag.platform !== null && diag.platform !== 7) ||
-          (diag.osVersion !== null && /^macOS\b/i.test(diag.osVersion)))
-      ) {
-        continue;
+      if (diag.simulatorUdid === null) {
+        if (diag.platform !== null) {
+          if (diag.platform !== 7) continue;
+        } else if (diag.osVersion !== null && /^macOS\b/i.test(diag.osVersion)) {
+          continue;
+        }
       }
       parsedList.push(diag);
     }

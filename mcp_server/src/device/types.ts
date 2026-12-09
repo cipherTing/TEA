@@ -93,6 +93,7 @@ export function emptyEnvBaseline(): EnvBaseline {
 export interface UiSignals {
   nowEpochMs: number | null;
   keyboardVisible: boolean | null;
+  activeApp?: string | null;
   events: TimelineEvent[];
 }
 
@@ -224,7 +225,7 @@ export interface DeviceProvider {
   launch(c: Connection, appId: string, entry?: string): Promise<string>;
   stop(c: Connection, appId: string): Promise<void>;
   openUrl(c: Connection, rawUrl: string): Promise<string>;
-  paste(c: Connection, text: string): Promise<string>;
+  setClipboard(c: Connection, text: string): Promise<string>;
   pressKey(c: Connection, key: PressKey, count?: number): Promise<string>;
   perform(c: Connection, op: DeviceOp, body: Record<string, unknown>): Promise<string>;
   waitTransient(

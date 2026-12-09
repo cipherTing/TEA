@@ -27,14 +27,13 @@ export interface ParsedUiNode {
   id?: string;
   hint?: string;
   inputType?: number;
-  hittable?: boolean;
-  checkable: boolean;
+  checkable?: boolean;
   checked: boolean;
-  clickable: boolean;
+  clickable?: boolean;
   disabled: boolean;
-  focusable: boolean;
+  focusable?: boolean;
   focused: boolean;
-  longClickable: boolean;
+  longClickable?: boolean;
   password: boolean;
   selected: boolean;
   clipped: boolean;
@@ -43,18 +42,22 @@ export interface ParsedUiNode {
   visible: boolean;
   children: ParsedUiNode[];
   readonly parent: ParsedUiNode | null;
-  find(predicate: (node: ParsedUiNode) => boolean): ParsedUiNode | null;
-  filter(predicate: (node: ParsedUiNode) => boolean): ParsedUiNode[];
+  find(predicate: (node: ParsedUiNode) => unknown): ParsedUiNode | null;
+  filter(predicate: (node: ParsedUiNode) => unknown): ParsedUiNode[];
+}
+
+export interface ParseCompactTreeOptions {
+  platform?: "android" | "ios";
 }
 
 export interface ParsedUiTree {
   width: number | null;
   height: number | null;
-  rotation: number | null;
+  rotation?: number;
   windows: ParsedUiWindow[];
   roots: ParsedUiNode[];
-  find(predicate: (node: ParsedUiNode) => boolean): ParsedUiNode | null;
-  filter(predicate: (node: ParsedUiNode) => boolean): ParsedUiNode[];
+  find(predicate: (node: ParsedUiNode) => unknown): ParsedUiNode | null;
+  filter(predicate: (node: ParsedUiNode) => unknown): ParsedUiNode[];
 }
 
 /**
@@ -252,22 +255,33 @@ const parseCompactTree = (function () {
     };
   }
 
-  function parseCompactTree(input) {
+  function parseCompactTree(input, opts) {
     let rawTree;
+    let inferredPlatform;
     if (typeof input === "string") {
       rawTree = input;
     } else if (input !== null && typeof input === "object" && typeof input.tree === "string") {
       rawTree = input.tree;
+      if ("app" in input && !("page" in input)) {
+        inferredPlatform = "ios";
+      } else if ("page" in input) {
+        inferredPlatform = "android";
+      }
     } else {
       throw new TypeError(
         "parseCompactTree expects a compact tree string or an object with a string 'tree' property"
       );
     }
 
+    const resolvedPlatform =
+      opts && typeof opts === "object" && (opts.platform === "ios" || opts.platform === "android")
+        ? opts.platform
+        : inferredPlatform || "android";
+    const isIos = resolvedPlatform === "ios";
+
     const tree = new UiTree();
     tree.width = null;
     tree.height = null;
-    tree.rotation = null;
     tree.windows = [];
     tree.roots = [];
 
@@ -290,17 +304,19 @@ const parseCompactTree = (function () {
 
       if (trimmed.startsWith("[")) {
         if (tree.width === null) {
-          const headerMatch = /^\[(\d+)x(\d+)\s+rotation=(-?\d+)\]$/.exec(trimmed);
+          const headerMatch = /^\[(\d+)x(\d+)(?:\s+rotation=(-?\d+))?\]$/.exec(trimmed);
           if (headerMatch) {
             tree.width = Number.parseInt(headerMatch[1], 10);
             tree.height = Number.parseInt(headerMatch[2], 10);
-            tree.rotation = Number.parseInt(headerMatch[3], 10);
+            if (headerMatch[3] !== undefined) {
+              tree.rotation = Number.parseInt(headerMatch[3], 10);
+            }
           }
         }
         continue;
       }
 
-      if (trimmed.startsWith("... off-screen")) {
+      if (trimmed.startsWith("... off-screen") || trimmed.startsWith("... truncated")) {
         continue;
       }
 
@@ -360,17 +376,18 @@ const parseCompactTree = (function () {
       if (attrs["value"] !== undefined) node.value = attrs["value"];
       if (attrs["id"] !== undefined) node.id = attrs["id"];
       if (attrs["hint"] !== undefined) node.hint = attrs["hint"];
-      if (inputType !== undefined) node.inputType = inputType;
-      if (flags["hittable"]) node.hittable = true;
-      node.checkable = Boolean(flags["checkable"]);
       node.checked = Boolean(flags["checked"]);
-      node.clickable = Boolean(flags["clickable"]);
       node.disabled = Boolean(flags["disabled"]);
-      node.focusable = Boolean(flags["focusable"]);
       node.focused = Boolean(flags["focused"]);
-      node.longClickable = Boolean(flags["long-clickable"]);
       node.password = Boolean(flags["password"]);
       node.selected = Boolean(flags["selected"]);
+      if (!isIos) {
+        if (inputType !== undefined) node.inputType = inputType;
+        node.checkable = Boolean(flags["checkable"]);
+        node.clickable = Boolean(flags["clickable"]);
+        node.focusable = Boolean(flags["focusable"]);
+        node.longClickable = Boolean(flags["long-clickable"]);
+      }
       node.clipped = Boolean(flags["clipped"]) || clippedEdges.length > 0;
       node.clippedEdges = clippedEdges;
       node.bounds = bounds;
@@ -402,9 +419,15 @@ const parseCompactTree = (function () {
 const compiledParseCompactTree = vm.runInThisContext(
   `(function(){\n"use strict";\n${TREE_PARSER_JS_SOURCE}\nreturn parseCompactTree;\n})()`,
   { filename: "tree-parser-runtime.js" },
-) as (input: string | { tree: string }) => ParsedUiTree;
+) as (
+  input: string | { tree: string; page?: string | null; app?: string | null },
+  opts?: ParseCompactTreeOptions,
+) => ParsedUiTree;
 
 /** Parses a compact UI tree string (or `{ tree }` result) into a hierarchical `ParsedUiTree`. */
-export function parseCompactTree(input: string | { tree: string }): ParsedUiTree {
-  return compiledParseCompactTree(input);
+export function parseCompactTree(
+  input: string | { tree: string; page?: string | null; app?: string | null },
+  opts?: ParseCompactTreeOptions,
+): ParsedUiTree {
+  return compiledParseCompactTree(input, opts);
 }

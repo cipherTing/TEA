@@ -47,6 +47,9 @@ public enum CompactTreeFormatter {
     internal static let scrollContainerTypes: Set<String> = [
         "ScrollView", "Table", "CollectionView", "WebView",
     ]
+    private static let hoistableWrapperTypes: Set<String> = [
+        "Other", "Group", "LayoutArea", "ScrollArea",
+    ]
 
     /// Filters inspectable windows (dropping unfocused `.system` windows unless `includeSystem` is true)
     /// and orders them in descending Z-layer order.
@@ -68,8 +71,9 @@ public enum CompactTreeFormatter {
         screenWidthPt: Double,
         screenHeightPt: Double,
         scale: Double,
-        rotation: Int,
-        collapseOffscreen: Bool
+        rotation: Int?,
+        collapseOffscreen: Bool,
+        truncation: TreeTruncationInfo? = nil
     ) -> String {
         let screenWidthPx = safeNonNegativeScaledPx(screenWidthPt, scale: scale)
         let screenHeightPx = safeNonNegativeScaledPx(screenHeightPt, scale: scale)
@@ -77,7 +81,7 @@ public enum CompactTreeFormatter {
         let sortedWindows = sortWindowsDescending(windows)
 
         var lines: [String] = []
-        lines.append("[\(screenWidthPx)x\(screenHeightPx) rotation=\(rotation)]")
+        lines.append(formatHeader(widthPx: screenWidthPx, heightPx: screenHeightPx, rotation: rotation))
 
         let emitWindowHeaders = sortedWindows.count > 1
         for win in sortedWindows {
@@ -88,7 +92,9 @@ public enum CompactTreeFormatter {
                 header += "]"
                 lines.append(header)
             }
-            let resolvedRoots = resolveWindowRoots(win, winClip: winBounds, scale: scale)
+            let resolvedRoots = hoistSemanticEmpty(
+                resolveWindowRoots(win, winClip: winBounds, scale: scale)
+            )
             appendSiblingGroup(
                 resolvedRoots,
                 depth: 0,
@@ -96,6 +102,10 @@ public enum CompactTreeFormatter {
                 collapseOffscreen: collapseOffscreen,
                 into: &lines
             )
+        }
+
+        if let truncation {
+            lines.append("... truncated (reason=\(truncation.reason) nodes=\(truncation.nodeCount))")
         }
 
         return lines.joined(separator: "\n")
@@ -107,10 +117,10 @@ public enum CompactTreeFormatter {
         _ matches: [MatchedNode],
         screenWidthPx: Int,
         screenHeightPx: Int,
-        rotation: Int
+        rotation: Int?
     ) -> String {
         var lines: [String] = []
-        lines.append("[\(screenWidthPx)x\(screenHeightPx) rotation=\(rotation)]")
+        lines.append(formatHeader(widthPx: screenWidthPx, heightPx: screenHeightPx, rotation: rotation))
         for match in matches {
             let fields = resolveSemanticFields(match.node)
             let resolved = ResolvedTreeNode(
@@ -132,7 +142,14 @@ public enum CompactTreeFormatter {
 
     // MARK: - Shared Internal Resolution Helpers
 
-    internal static func sortWindowsDescending(_ windows: [IosWindowSnapshot]) -> [IosWindowSnapshot] {
+    private static func formatHeader(widthPx: Int, heightPx: Int, rotation: Int?) -> String {
+        if let rotation {
+            return "[\(widthPx)x\(heightPx) rotation=\(rotation)]"
+        }
+        return "[\(widthPx)x\(heightPx)]"
+    }
+
+    public static func sortWindowsDescending(_ windows: [IosWindowSnapshot]) -> [IosWindowSnapshot] {
         windows.sorted { $0.layer > $1.layer }
     }
 
@@ -358,7 +375,48 @@ public enum CompactTreeFormatter {
         return value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : value
     }
 
-    // MARK: - Serialization
+    // MARK: - Pruning & Serialization
+
+    private static func hoistSemanticEmpty(_ nodes: [ResolvedTreeNode]) -> [ResolvedTreeNode] {
+        var result: [ResolvedTreeNode] = []
+        result.reserveCapacity(nodes.count)
+        for node in nodes {
+            let hoistedChildren = hoistSemanticEmpty(node.children)
+            if shouldHoistEmptyWrapper(node) {
+                result.append(contentsOf: hoistedChildren)
+            } else {
+                result.append(
+                    ResolvedTreeNode(
+                        raw: node.raw,
+                        fields: node.fields,
+                        effectiveAppId: node.effectiveAppId,
+                        rawBoundsPx: node.rawBoundsPx,
+                        boundsPx: node.boundsPx,
+                        clipped: node.clipped,
+                        clippedEdges: node.clippedEdges,
+                        offscreenDirection: node.offscreenDirection,
+                        path: node.path,
+                        children: hoistedChildren
+                    )
+                )
+            }
+        }
+        return result
+    }
+
+    private static func shouldHoistEmptyWrapper(_ node: ResolvedTreeNode) -> Bool {
+        guard hoistableWrapperTypes.contains(node.fields.normalizedType) else {
+            return false
+        }
+        if nonBlank(node.raw.identifier) != nil { return false }
+        if node.fields.text != nil { return false }
+        if node.fields.label != nil { return false }
+        if node.fields.value != nil { return false }
+        if node.fields.hint != nil { return false }
+        if node.fields.checked || node.fields.password { return false }
+        if !node.raw.isEnabled || node.raw.hasFocus || node.raw.isSelected { return false }
+        return true
+    }
 
     private static func appendSiblingGroup(
         _ nodes: [ResolvedTreeNode],
@@ -470,7 +528,6 @@ public enum CompactTreeFormatter {
         if node.fields.checked { parts.append("checked") }
         if !node.raw.isEnabled { parts.append("disabled") }
         if node.raw.hasFocus { parts.append("focused") }
-        if node.raw.isHittable { parts.append("hittable") }
         if node.fields.password { parts.append("password") }
         if node.raw.isSelected { parts.append("selected") }
 

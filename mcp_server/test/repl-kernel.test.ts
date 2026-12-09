@@ -110,7 +110,7 @@ function createMockHarness(): MockDeviceHarness {
     platform: "android",
     capabilities: () => ({
       platform: "android",
-      supportedKeys: ["home", "enter", "backspace", "back", "recents", "notifications"],
+      supportedKeys: ["home", "enter", "backspace", "paste", "back", "recents", "notifications"],
       supportsAppEntry: true,
       supportsInputAppend: true,
     }),
@@ -179,9 +179,9 @@ function createMockHarness(): MockDeviceHarness {
       state.openUrls.push(trimmed);
       return trimmed;
     },
-    async paste(_c: Connection, text: string): Promise<string> {
+    async setClipboard(_c: Connection, text: string): Promise<string> {
       state.pasteCalls.push(text);
-      return `pasted (${text.length} chars)`;
+      return `clipboard set (${text.length} chars)`;
     },
     async pressKey(_c: Connection, key: string, count?: number): Promise<string> {
       state.pressKeyCalls.push(count !== undefined ? { key, count } : { key });
@@ -907,7 +907,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
           await tea.getCapabilities();
           await tea.listApps({ query: "Demo" });
           await tea.findElements({ matchText: "Welcome" });
-          await tea.paste("trace paste");
+          await tea.setClipboard("trace clip");
           await tea.swipe({ direction: "up" });
           await tea.swipe({ from: [100, 800], to: [100, 300] });
           await tea.pressKey("enter");
@@ -1058,6 +1058,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
             hasSwipeTo: caps.methods.includes("swipeTo"),
             hasScrollUntilVisible: caps.methods.includes("scrollUntilVisible"),
             hasOpenUrl: caps.methods.includes("openUrl"),
+            hasSetClipboard: caps.methods.includes("setClipboard"),
             hasPaste: caps.methods.includes("paste"),
             hasPressKey: caps.methods.includes("pressKey"),
             hasBackgroundApp: caps.methods.includes("backgroundApp"),
@@ -1082,7 +1083,8 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(parseCapsText).toContain("hasSwipeTo: false");
       expect(parseCapsText).toContain("hasScrollUntilVisible: false");
       expect(parseCapsText).toContain("hasOpenUrl: true");
-      expect(parseCapsText).toContain("hasPaste: true");
+      expect(parseCapsText).toContain("hasSetClipboard: true");
+      expect(parseCapsText).toContain("hasPaste: false");
       expect(parseCapsText).toContain("hasPressKey: true");
       expect(parseCapsText).toContain("hasBackgroundApp: false");
       expect(parseCapsText).toContain("hasEraseText: false");
@@ -1149,28 +1151,34 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(capsText).toContain("hasFast: false");
       expect(capsText).toContain("hasRT: false");
 
-      // 5. openUrl, paste, pressKey, and JS background/resume composition with setTimeout
+      // 5. openUrl, setClipboard, pressKey (including Android "paste"), and JS background/resume composition with setTimeout
       const opsRes = await tools.get("tea_run_code")!({
-        description: "Run openUrl, paste, pressKey, and JS background/resume composition",
+        description: "Run openUrl, setClipboard, pressKey, and JS background/resume composition",
         code: `
           const u1 = await tea.openUrl("https://example.com/home");
           const u2 = await tea.openUrl({ url: "myapp://profile/42" });
-          const p1 = await tea.paste("hello world");
-          const p2 = await tea.paste({ text: "second" });
+          const p1 = await tea.setClipboard("hello world");
+          const p2 = await tea.setClipboard({ text: "second" });
+          const kPaste = await tea.pressKey("paste");
           const kHome = await tea.pressKey("home");
           await new Promise<void>((r) => setTimeout(r, 15));
           const kDel = await tea.pressKey("backspace", { count: 3 });
           const reopened = await tea.openApp("com.demo");
-          inspect({ u1, u2, p1, p2, kHome, kDel, reopened });
+          inspect({ u1, u2, p1, p2, kPaste, kHome, kDel, reopened });
         `,
       });
       expect(opsRes.isError).toBe(false);
       expect(harness.openUrls).toEqual(["https://example.com/home", "myapp://profile/42"]);
       expect(harness.pasteCalls).toEqual(["hello world", "second"]);
-      expect(harness.pressKeyCalls).toEqual([{ key: "home", count: 1 }, { key: "backspace", count: 3 }]);
+      expect(harness.pressKeyCalls).toEqual([
+        { key: "paste", count: 1 },
+        { key: "home", count: 1 },
+        { key: "backspace", count: 3 },
+      ]);
       const opsOut = textOf(opsRes);
       expect(opsOut).toContain("detail: 'opened: https://example.com/home'");
-      expect(opsOut).toContain("detail: 'pasted (11 chars)'");
+      expect(opsOut).toContain("detail: 'clipboard set (11 chars)'");
+      expect(opsOut).toContain("detail: 'key paste'");
       expect(opsOut).toContain("detail: 'key backspace x3'");
       expect(opsOut).toContain("dispatched: true");
       expect(opsOut).not.toContain("executionPath");
@@ -1358,8 +1366,8 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
             ["click_coord_typo", () => tea.click([10, 20], { duration_ms: 500 } as any)],
             ["inputText_alias", () => tea.inputText({ text: "hi" } as any)],
             ["inputText_bad_value", () => tea.inputText({ value: 123 } as any)],
-            ["paste_alias", () => tea.paste({ value: "hi" } as any)],
-            ["paste_empty", () => tea.paste("")],
+            ["setClipboard_alias", () => tea.setClipboard({ value: "hi" } as any)],
+            ["setClipboard_empty", () => tea.setClipboard("")],
             ["swipe_fromX", () => tea.swipe({ fromX: 10, fromY: 20, toX: 10, toY: 5 } as any)],
             ["swipe_distancePct", () => tea.swipe({ direction: "up", distancePct: 0.5 } as any)],
             ["swipe_unknown", () => tea.swipe({ direction: "up", speed: "fast" } as any)],
@@ -1411,7 +1419,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
         "click_retired_contentDesc",
         "click_coord_typo",
         "inputText_alias",
-        "paste_alias",
+        "setClipboard_alias",
         "swipe_fromX",
         "swipe_distancePct",
         "swipe_unknown",
@@ -1724,7 +1732,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
           await tea.openUrl("https://example.com");
           await tea.click({ matchText: "Welcome" });
           await tea.inputText({ matchId: "et_msg", value: "hi" });
-          await tea.paste("clip");
+          await tea.setClipboard("clip");
           await tea.swipe({ direction: "up" });
           await tea.pressKey("back");
           await tea.closeApp("com.demo");
@@ -1736,7 +1744,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(actOut).toContain('>>> openUrl("https://example.com")  ok');
       expect(actOut).toContain(">>> click(");
       expect(actOut).toContain(">>> inputText(");
-      expect(actOut).toContain('>>> paste("clip")  ok');
+      expect(actOut).toContain('>>> setClipboard("clip")  ok');
       expect(actOut).toContain(">>> swipe(up");
       expect(actOut).toContain(">>> pressKey(back)  ok");
       expect(actOut).toContain(">>> closeApp(com.demo)  ok");
@@ -2407,6 +2415,190 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       await tools.get("landing")!({ note: "done" });
       const iosRef = textOf(await tools.get("tea_get_api_reference")!({ platform: "ios" }));
       expect(iosRef).not.toContain("user_interaction");
+    } finally {
+      await server.dispose();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it("returns app on iOS uiTree/findElements/screenshot/getCapabilities and emits app_changed instead of page_changed", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-ios-app-semantics-"));
+    let activeBundle = "com.apple.Preferences";
+    let pendingSignalEvents: Array<{ epochMs: number; kind: "notification"; pkg: string | null; component: null; pid: null; detail: string }> = [];
+    let signalClockBiasMs = 0;
+    const iosMock: DeviceProvider = {
+      platform: "ios",
+      capabilities: () => ({
+        platform: "ios",
+        supportedKeys: ["home", "enter", "backspace"],
+        supportsAppEntry: false,
+        supportsInputAppend: false,
+      }),
+      async prepare(requested?: string | null): Promise<PrepareResult> {
+        return {
+          connection: { serial: requested ?? "IOS-SIM-1", token: "tok-ios" },
+          warnings: [],
+        };
+      },
+      async deviceEpochMs(): Promise<number> {
+        return Date.now();
+      },
+      async page(): Promise<string | null> {
+        return activeBundle;
+      },
+      async tree(): Promise<string> {
+        return `[1179x2556 rotation=0]\n- Application app-id="${activeBundle}" [0,0][1179,2556]\n  - Button text="General" [60,300][1119,420]`;
+      },
+      async shot() {
+        const bytes = await makePngBytes(120);
+        return { bytes, meta: { width: 1179, height: 2556, format: "png" } };
+      },
+      async apps(): Promise<AppInfo[]> {
+        return [{ appId: "com.apple.Preferences", name: "Settings" }];
+      },
+      async launch(_c: Connection, appId: string): Promise<string> {
+        activeBundle = appId;
+        return appId;
+      },
+      async stop(): Promise<void> {},
+      async openUrl(_c: Connection, url: string): Promise<string> {
+        return url;
+      },
+      async setClipboard(_c: Connection, text: string): Promise<string> {
+        return `clipboard set (${text.length} chars)`;
+      },
+      async pressKey(_c: Connection, key: string): Promise<string> {
+        return `key ${key}`;
+      },
+      async perform(_c: Connection, op: DeviceOp): Promise<string> {
+        if (op === "find_elements") {
+          return `[1179x2556 rotation=0]\n- Button text="General" [60,300][1119,420]`;
+        }
+        return JSON.stringify({ ok: true, detail: "ok" });
+      },
+      async waitTransient(): Promise<TransientWaitResult> {
+        return { matched: false, timedOut: true, elapsedMs: 100 };
+      },
+      async uiSignals(): Promise<UiSignals> {
+        const events = pendingSignalEvents.splice(0);
+        return {
+          nowEpochMs: Date.now() + signalClockBiasMs,
+          keyboardVisible: false,
+          activeApp: activeBundle,
+          events,
+        };
+      },
+      async pollCrashes() {
+        return { reports: [], maxEpochMs: null };
+      },
+      async pollSystemEvents(_c, _since, _tracked, _baseline, envBaseline) {
+        return {
+          events: [],
+          anrs: [],
+          watchdogs: [],
+          maxEpochMs: null,
+          updatedEnv: envBaseline,
+          discoveredPackages: [],
+        };
+      },
+    };
+
+    const server = new TeaServer({ sessions: new SessionManager(() => iosMock) });
+    const tools = createDirectToolHandlers(server);
+
+    try {
+      const pre = await tools.get("preflight")!({
+        platform: "ios",
+        goal: "Verify iOS app and app_changed semantics",
+        workspace_root: tmp,
+      });
+      expect(pre.isError).toBeFalsy();
+      const preText = textOf(pre);
+      expect(preText).toContain("app: com.apple.Preferences");
+      expect(preText).not.toContain("\npage:");
+      const { traceFile } = extractPreflightPaths(pre);
+
+      const run1 = await tools.get("tea_run_code")!({
+        description: "Verify iOS return shapes, parseTree omits Android flags, and app_changed emits on app switch",
+        code: `
+          const caps = await tea.getCapabilities();
+          const snap = await tea.uiTree();
+          const parsed = parseTree(snap);
+          const btn = parsed.find((n) => n.text === "General");
+          const found = await tea.findElements({ matchText: "General" });
+          const shot = await tea.screenshot();
+          await tea.openApp("com.apple.mobilesafari");
+          const afterSnap = await tea.uiTree();
+          inspect({
+            capsHasApp: "currentApp" in caps,
+            capsHasPage: "currentPage" in caps,
+            currentApp: caps.currentApp,
+            snapApp: snap.app,
+            snapHasPage: "page" in snap,
+            foundApp: found.app,
+            foundHasPage: "page" in found,
+            shotApp: shot.app,
+            shotHasPage: "page" in shot,
+            afterApp: afterSnap.app,
+            btnHasClickable: btn ? ("clickable" in btn) : null,
+          });
+        `,
+      });
+      expect(run1.isError, textOf(run1)).toBe(false);
+      const out1 = textOf(run1);
+      expect(out1).toContain("capsHasApp: true");
+      expect(out1).toContain("capsHasPage: false");
+      expect(out1).toContain("currentApp: 'com.apple.Preferences'");
+      expect(out1).toContain("snapApp: 'com.apple.Preferences'");
+      expect(out1).toContain("snapHasPage: false");
+      expect(out1).toContain("foundApp: 'com.apple.Preferences'");
+      expect(out1).toContain("foundHasPage: false");
+      expect(out1).toContain("shotApp: 'com.apple.Preferences'");
+      expect(out1).toContain("shotHasPage: false");
+      expect(out1).toContain("afterApp: 'com.apple.mobilesafari'");
+      expect(out1).toContain("btnHasClickable: false");
+      expect(out1).toContain("app_changed           com.apple.Preferences -> com.apple.mobilesafari");
+      expect(out1).not.toContain("page_changed");
+
+      // Mid-run app_changed observed via uiTree() must be stamped BEFORE a later notification (not at end-of-run nowEpochMs)
+      const run2BaseMs = Date.now();
+      signalClockBiasMs = 2000;
+      pendingSignalEvents.push({
+        epochMs: run2BaseMs + 1200,
+        kind: "notification",
+        pkg: "com.apple.mobilesafari",
+        component: null,
+        pid: null,
+        detail: '[com.apple.mobilesafari] "Loaded"',
+      });
+      const run2 = await tools.get("tea_run_code")!({
+        description: "Verify mid-run observed app_changed timestamp precedes later notification",
+        code: `
+          await tea.openApp("com.example.Notes");
+          await tea.uiTree();
+        `,
+      });
+      expect(run2.isError, textOf(run2)).toBe(false);
+      const out2 = textOf(run2);
+      const appChangedIdx = out2.indexOf("app_changed           com.apple.mobilesafari -> com.example.Notes");
+      const notifIdx = out2.indexOf('notification          [com.apple.mobilesafari] "Loaded"');
+      expect(appChangedIdx).toBeGreaterThan(-1);
+      expect(notifIdx).toBeGreaterThan(appChangedIdx);
+
+      // trace.jsonl method entries on iOS must emit `app` consistently (never `page`)
+      const traceRows = fs
+        .readFileSync(path.join(tmp, traceFile), "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+      const methodRows = traceRows.filter(
+        (r) => r.type === "action" || r.type === "observe" || r.type === "inspect",
+      );
+      expect(methodRows.length).toBeGreaterThan(0);
+      for (const row of methodRows) {
+        expect("app" in row, `iOS trace row for ${String(row.op)} must include app`).toBe(true);
+        expect("page" in row, `iOS trace row for ${String(row.op)} must omit page`).toBe(false);
+      }
     } finally {
       await server.dispose();
       fs.rmSync(tmp, { recursive: true, force: true });

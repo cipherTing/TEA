@@ -66,6 +66,11 @@ export class Session {
   private readonly closeController = new AbortController();
   private readonly issuedShots = new Map<string, IssuedShotMeta>();
   private chain: Promise<unknown> = Promise.resolve();
+  private disposePromise: Promise<void> | null = null;
+
+  get currentApp(): string | null {
+    return this.platform === "ios" ? this.currentPage : null;
+  }
 
   constructor(opts: {
     id: string;
@@ -147,16 +152,18 @@ export class Session {
     return this.issuedShots.get(imageId);
   }
 
-  close(): void {
-    if (this.closed) return;
+  close(): Promise<void> {
+    if (this.closed) return this.disposePromise ?? Promise.resolve();
     this.closed = true;
     this.issuedShots.clear();
     this.closeController.abort(new Error("Session closed"));
     try {
-      void this.provider.dispose?.(this.connection)?.catch(() => {});
+      const p = this.provider.dispose?.(this.connection);
+      this.disposePromise = p ? Promise.resolve(p).catch(() => {}) : Promise.resolve();
     } catch {
-      // Best-effort non-blocking cleanup
+      this.disposePromise = Promise.resolve();
     }
+    return this.disposePromise;
   }
 
   serialize<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -190,12 +197,15 @@ export class Session {
     }
   }
 
-  /** Update live observed page without mutating the event poller's page_changed baseline. */
+  /** Update live observed foreground page (Android) or app (iOS) without mutating the transition baseline. */
   observePage(page: string | null | undefined): string | null {
     const normalized = page && page.length > 0 ? page : null;
     this.currentPage = normalized;
     if (normalized !== null) {
       this.observedPages.add(normalized);
+      if (this.platform === "ios") {
+        this.trackPackage(normalized);
+      }
       this.pageObservedEpochMs = this.estimateDeviceEpochMs();
     }
     return normalized;
@@ -325,52 +335,110 @@ export class Session {
     collected.push(...sysBatch.events, ...signals.events, ...bufferedEvents);
     collected.sort((a, b) => a.epochMs - b.epochMs);
 
-    let lastKnownEventPage = prevBaseline;
-    let lastPageEventEpochMs = 0;
-    for (const ev of collected) {
-      if (ev.kind === "page_changed" && ev.component) {
-        this.observedPages.add(ev.component);
-        lastKnownEventPage = ev.component;
-        if (ev.epochMs > lastPageEventEpochMs) {
-          lastPageEventEpochMs = ev.epochMs;
+    if (this.platform === "ios") {
+      const signalApp =
+        typeof signals.activeApp === "string" && signals.activeApp.trim().length > 0
+          ? signals.activeApp.trim()
+          : null;
+      const liveApp =
+        signalApp ??
+        (observedLivePage && observedLivePage.length > 0
+          ? observedLivePage
+          : this.currentPage && this.currentPage.length > 0
+            ? this.currentPage
+            : null);
+
+      if (liveApp) {
+        this.trackPackage(liveApp);
+        this.observedPages.add(liveApp);
+      }
+
+      let lastApp = prevBaseline;
+      let lastAppEventEpochMs = 0;
+      for (const ev of collected) {
+        if (ev.kind === "app_changed" && ev.component) {
+          this.observedPages.add(ev.component);
+          this.trackPackage(ev.component);
+          lastApp = ev.component;
+          if (ev.epochMs > lastAppEventEpochMs) {
+            lastAppEventEpochMs = ev.epochMs;
+          }
         }
       }
-    }
 
-    const liveTarget =
-      observedLivePage && observedLivePage.length > 0
-        ? observedLivePage
-        : this.currentPage && this.currentPage.length > 0
-          ? this.currentPage
-          : null;
-    if (
-      liveTarget &&
-      prevBaseline !== null &&
-      liveTarget !== lastKnownEventPage &&
-      this.pageObservedEpochMs > lastPageEventEpochMs
-    ) {
-      const slashIdx = liveTarget.indexOf("/");
-      const rawPkg = slashIdx > 0 ? liveTarget.slice(0, slashIdx) : liveTarget;
-      collected.push({
-        epochMs: this.pageObservedEpochMs,
-        kind: "page_changed",
-        pkg: basePackageName(rawPkg),
-        component: liveTarget,
-        pid: null,
-        detail: formatPageTransition(lastKnownEventPage, liveTarget),
-      });
-      this.observedPages.add(liveTarget);
-      lastKnownEventPage = liveTarget;
-      collected.sort((a, b) => a.epochMs - b.epochMs);
-    }
+      if (liveApp && prevBaseline !== null && liveApp !== lastApp) {
+        const synthesizedEpochMs =
+          this.pageObservedEpochMs > lastAppEventEpochMs
+            ? this.pageObservedEpochMs
+            : (signals.nowEpochMs ?? this.estimateDeviceEpochMs());
+        collected.push({
+          epochMs: synthesizedEpochMs,
+          kind: "app_changed",
+          pkg: basePackageName(liveApp),
+          component: liveApp,
+          pid: null,
+          detail: formatPageTransition(lastApp, liveApp),
+        });
+        lastApp = liveApp;
+        collected.sort((a, b) => a.epochMs - b.epochMs);
+      }
 
-    if (lastKnownEventPage) {
-      this.eventBaselinePage = lastKnownEventPage;
-      this.currentPage = lastKnownEventPage;
-    } else if (this.eventBaselinePage === null && liveTarget) {
-      this.eventBaselinePage = liveTarget;
+      if (liveApp) {
+        this.eventBaselinePage = liveApp;
+        this.currentPage = liveApp;
+      } else if (lastApp) {
+        this.eventBaselinePage = lastApp;
+        this.currentPage = lastApp;
+      }
+      this.pageObservedEpochMs = 0;
+    } else {
+      let lastKnownEventPage = prevBaseline;
+      let lastPageEventEpochMs = 0;
+      for (const ev of collected) {
+        if (ev.kind === "page_changed" && ev.component) {
+          this.observedPages.add(ev.component);
+          lastKnownEventPage = ev.component;
+          if (ev.epochMs > lastPageEventEpochMs) {
+            lastPageEventEpochMs = ev.epochMs;
+          }
+        }
+      }
+
+      const liveTarget =
+        observedLivePage && observedLivePage.length > 0
+          ? observedLivePage
+          : this.currentPage && this.currentPage.length > 0
+            ? this.currentPage
+            : null;
+      if (
+        liveTarget &&
+        prevBaseline !== null &&
+        liveTarget !== lastKnownEventPage &&
+        this.pageObservedEpochMs > lastPageEventEpochMs
+      ) {
+        const slashIdx = liveTarget.indexOf("/");
+        const rawPkg = slashIdx > 0 ? liveTarget.slice(0, slashIdx) : liveTarget;
+        collected.push({
+          epochMs: this.pageObservedEpochMs,
+          kind: "page_changed",
+          pkg: basePackageName(rawPkg),
+          component: liveTarget,
+          pid: null,
+          detail: formatPageTransition(lastKnownEventPage, liveTarget),
+        });
+        this.observedPages.add(liveTarget);
+        lastKnownEventPage = liveTarget;
+        collected.sort((a, b) => a.epochMs - b.epochMs);
+      }
+
+      if (lastKnownEventPage) {
+        this.eventBaselinePage = lastKnownEventPage;
+        this.currentPage = lastKnownEventPage;
+      } else if (this.eventBaselinePage === null && liveTarget) {
+        this.eventBaselinePage = liveTarget;
+      }
+      this.pageObservedEpochMs = 0;
     }
-    this.pageObservedEpochMs = 0;
 
     this.timeline.pushAll(collected);
     const traceRunCodeId = runCodeId !== undefined ? runCodeId : this.activeRunCodeId;
@@ -558,8 +626,19 @@ export class SessionManager {
       this.active = null;
       return false;
     }
-    this.active.close();
+    void this.active.close();
     this.active = null;
+    return true;
+  }
+
+  async stopAsync(): Promise<boolean> {
+    if (!this.active || this.active.closed) {
+      this.active = null;
+      return false;
+    }
+    const target = this.active;
+    this.active = null;
+    await target.close();
     return true;
   }
 }

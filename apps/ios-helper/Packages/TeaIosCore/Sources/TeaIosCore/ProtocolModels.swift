@@ -259,7 +259,7 @@ public struct SimpleResponse: Codable, Equatable, Sendable {
     }
 }
 
-/// Unauthenticated `GET /ping` response carrying simulator display geometry and safe area insets.
+/// Unauthenticated `GET /ping` response carrying simulator display geometry.
 public struct PingResponse: Codable, Equatable, Sendable {
     public var ok: Bool
     public var service: String
@@ -267,8 +267,7 @@ public struct PingResponse: Codable, Equatable, Sendable {
     public var width_pt: Double
     public var height_pt: Double
     public var scale: Double
-    public var rotation: Int
-    public var safe_area: SafeAreaInsetsPx
+    public var rotation: Int?
 
     public init(
         ok: Bool = true,
@@ -277,8 +276,7 @@ public struct PingResponse: Codable, Equatable, Sendable {
         width_pt: Double,
         height_pt: Double,
         scale: Double,
-        rotation: Int,
-        safe_area: SafeAreaInsetsPx
+        rotation: Int? = nil
     ) {
         self.ok = ok
         self.service = service
@@ -287,7 +285,6 @@ public struct PingResponse: Codable, Equatable, Sendable {
         self.height_pt = height_pt
         self.scale = scale
         self.rotation = rotation
-        self.safe_area = safe_area
     }
 }
 
@@ -522,6 +519,17 @@ public struct IosUiNode: Codable, Equatable, Sendable {
         self.isVisible = isVisible
         self.crossProcessWindowOffset = crossProcessWindowOffset
         self.children = children
+    }
+}
+
+/// Metadata describing why a captured UI hierarchy snapshot was truncated before completion.
+public struct TreeTruncationInfo: Codable, Equatable, Sendable {
+    public let reason: String
+    public let nodeCount: Int
+
+    public init(reason: String, nodeCount: Int) {
+        self.reason = reason
+        self.nodeCount = nodeCount
     }
 }
 

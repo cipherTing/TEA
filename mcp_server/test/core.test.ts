@@ -10,9 +10,9 @@ import { TeaServer } from "../src/server.js";
 import { ObservationState } from "../src/observation.js";
 import {
   OpenUrlParamsSchema,
-  PasteParamsSchema,
   PressKeyParamsSchema,
   SELECTOR_KEYS,
+  SetClipboardParamsSchema,
   assertAllowedKeys,
   extractSelector,
   wireCriteria,
@@ -183,9 +183,9 @@ describe("core stateless utilities", () => {
     expect(screenshotUnsupported.toLowerCase()).not.toContain("accessibility");
 
     const setTextFailed = errorDetail({ code: "set_text_failed", message: "" }, "inputText");
-    expect(setTextFailed).toContain("Text entry or paste");
-    expect(setTextFailed).toContain("tea.inputText({ value, ...selector })");
-    expect(setTextFailed).not.toContain('value: ""');
+    expect(setTextFailed).toContain("Text entry could not be delivered");
+    expect(setTextFailed).toContain("tea.setClipboard(text)");
+    expect(setTextFailed).not.toContain("tea.paste(");
 
     expect(formatDelaySec(1)).toBe("0.1s");
     expect(formatDelaySec(49)).toBe("0.1s");
@@ -235,6 +235,9 @@ describe("core stateless utilities", () => {
       height: 2400,
       rotation: 0,
     });
+    const noRotDims = parseCompactTreeDimensions("[1179x2556]\n- Button text=\"Go\"");
+    expect(noRotDims).toEqual({ width: 1179, height: 2556 });
+    expect(noRotDims && "rotation" in noRotDims).toBe(false);
     expect(parseCompactTreeDimensions("invalid")).toBeNull();
 
     const obs = new ObservationState();
@@ -535,16 +538,17 @@ describe("core stateless utilities", () => {
     expect(session.eventBaselinePage).toBe("com.demo/.PageB");
   });
 
-  it("validates OpenUrlParamsSchema, PasteParamsSchema, and PressKeyParamsSchema", () => {
+  it("validates OpenUrlParamsSchema, SetClipboardParamsSchema, and PressKeyParamsSchema", () => {
     expect(OpenUrlParamsSchema.parse({ url: "https://example.com" })).toEqual({
       url: "https://example.com",
     });
     expect(OpenUrlParamsSchema.safeParse({ url: "" }).success).toBe(false);
 
-    expect(PasteParamsSchema.parse({ text: "hello" })).toEqual({ text: "hello" });
-    expect(PasteParamsSchema.safeParse({ text: "" }).success).toBe(false);
+    expect(SetClipboardParamsSchema.parse({ text: "hello" })).toEqual({ text: "hello" });
+    expect(SetClipboardParamsSchema.safeParse({ text: "" }).success).toBe(false);
 
     expect(PressKeyParamsSchema.parse({ key: "home" })).toEqual({ key: "home" });
+    expect(PressKeyParamsSchema.parse({ key: "paste" })).toEqual({ key: "paste" });
     expect(PressKeyParamsSchema.parse({ key: "backspace", count: 3 })).toEqual({
       key: "backspace",
       count: 3,
@@ -584,7 +588,7 @@ describe("core stateless utilities", () => {
         launch: async () => "com.demo/.MainActivity",
         stop: async () => {},
         openUrl: async (_c, u) => u,
-        paste: async (_c, t) => t,
+        setClipboard: async (_c, t) => t,
         pressKey: async (_c, k) => k,
         perform: async () => "ok",
         waitTransient: async () => ({ matched: false, timedOut: true, elapsedMs: 10 }),
@@ -688,29 +692,43 @@ describe("core stateless utilities", () => {
     expect(iosRef).toContain("appId");
     expect(iosRef).toContain("bundle ID");
     expect(iosRef).toContain('"home" | "enter" | "backspace"');
-    expect(iosRef).toContain("single-step append");
-    expect(iosRef).not.toContain("append?: boolean");
-    expect(iosRef).toContain("tea.paste(");
-    expect(iosRef).toContain("hittable");
+    expect(iosRef).toContain("tea.setClipboard(");
+    expect(iosRef).toContain("Paste");
+    expect(iosRef).toContain("Allow Paste");
+    expect(iosRef).toContain("app_changed");
+    expect(iosRef).toContain("currentApp");
     expect(iosRef).toContain("value");
     expect(iosRef).toContain("SpringBoard");
-    expect(iosRef).toContain("safe-area");
-    expect(iosRef).toContain("warning");
+    expect(iosRef).toContain("target_occluded");
     expect(iosRef).toContain("bundleId");
     expect(iosRef).toContain(".ips");
     expect(iosRef).toContain("Watchdog");
-    for (const androidOnly of [
+    expect(iosRef).toContain("truncated");
+    for (const forbidden of [
+      "tea.paste(",
       "ACTION_SET_TEXT",
       "recents",
       "notifications",
       "entries",
       "ANR",
       "Android",
+      "android",
       "clickable",
       "inputType",
+      "hittable",
+      "safe-area",
+      "safe_area",
+      "Hardware Keyboard",
+      "Chinese",
+      "CJK",
+      "page_changed",
+      "currentPage",
+      "snap.page",
+      "append?: boolean",
+      "entry?: string",
     ]) {
-      expect(iosRef, `iOS API reference leaked Android-only term ${androidOnly}`).not.toContain(
-        androidOnly,
+      expect(iosRef, `iOS API reference leaked forbidden term ${forbidden}`).not.toContain(
+        forbidden,
       );
     }
 
@@ -722,6 +740,10 @@ describe("core stateless utilities", () => {
     expect(androidWithMismatch).toContain("ACTION_SET_TEXT");
     expect(androidWithMismatch).toContain("package name");
     expect(androidWithMismatch).toContain("clickable");
+    expect(androidWithMismatch).toContain("tea.setClipboard(");
+    expect(androidWithMismatch).toContain('tea.pressKey("paste")');
+    expect(androidWithMismatch).toContain("page_changed");
+    expect(androidWithMismatch).not.toContain("tea.paste(");
   });
 
   it("preserves rapid state-family toggling in mergeAndDedupe while deduping bursts across >6 intervening events and respecting component", () => {

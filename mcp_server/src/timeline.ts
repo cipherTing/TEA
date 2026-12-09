@@ -1,6 +1,7 @@
 export type EventKind =
   | "user_interaction"
   | "page_changed"
+  | "app_changed"
   | "window_changed"
   | "toast"
   | "notification"
@@ -195,6 +196,7 @@ function eventTieOrder(kind: EventKind): number {
     case "process_started":
       return 1;
     case "page_changed":
+    case "app_changed":
       return 2;
     case "window_changed":
       return 3;
@@ -227,6 +229,8 @@ function stateFamily(kind: EventKind): string | null {
   switch (kind) {
     case "page_changed":
       return "page";
+    case "app_changed":
+      return "app";
     case "keyboard_shown":
     case "keyboard_hidden":
       return "keyboard";

@@ -184,7 +184,7 @@ export class AndroidProvider implements DeviceProvider {
   capabilities(): PlatformCapabilities {
     return {
       platform: "android",
-      supportedKeys: ["home", "enter", "backspace", "back", "recents", "notifications"],
+      supportedKeys: ["home", "enter", "backspace", "paste", "back", "recents", "notifications"],
       supportsAppEntry: true,
       supportsInputAppend: true,
     };
@@ -716,27 +716,18 @@ export class AndroidProvider implements DeviceProvider {
     return url;
   }
 
-  async paste(c: Connection, text: string): Promise<string> {
+  async setClipboard(c: Connection, text: string): Promise<string> {
     if (!text) {
-      throw DeviceError.failure("invalid_argument", "Paste text must not be empty.");
+      throw DeviceError.failure("invalid_argument", "Clipboard text must not be empty.");
     }
     await this.perform(c, "set_clipboard", { text });
-    try {
-      await this.adbShell(c.serial, "input keyevent 279");
-    } catch (err) {
-      if (err instanceof DeviceError && err.kind === "timeout") throw err;
-      throw DeviceError.failure(
-        "set_text_failed",
-        err instanceof Error ? err.message : String(err),
-      );
-    }
-    return `pasted (${text.length} chars)`;
+    return `clipboard set (${text.length} chars)`;
   }
 
   async pressKey(c: Connection, key: PressKey, count = 1): Promise<string> {
     const n = Math.min(200, Math.max(1, Math.trunc(count)));
-    if (key === "enter" || key === "backspace") {
-      const keycode = key === "enter" ? 66 : 67;
+    if (key === "enter" || key === "backspace" || key === "paste") {
+      const keycode = key === "enter" ? 66 : key === "backspace" ? 67 : 279;
       try {
         for (let remaining = n; remaining > 0; remaining -= 25) {
           const chunk = Math.min(25, remaining);

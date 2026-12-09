@@ -62,7 +62,7 @@ function createAbortAwareProvider(opts?: {
     platform: "android",
     capabilities: () => ({
       platform: "android",
-      supportedKeys: ["home", "enter", "backspace", "back", "recents", "notifications"],
+      supportedKeys: ["home", "enter", "backspace", "paste", "back", "recents", "notifications"],
       supportsAppEntry: true,
       supportsInputAppend: true,
     }),
@@ -106,7 +106,7 @@ function createAbortAwareProvider(opts?: {
     async openUrl(_c: Connection, url: string): Promise<string> {
       return url;
     },
-    async paste(_c: Connection, t: string): Promise<string> {
+    async setClipboard(_c: Connection, t: string): Promise<string> {
       return t;
     },
     async pressKey(_c: Connection, k: string): Promise<string> {

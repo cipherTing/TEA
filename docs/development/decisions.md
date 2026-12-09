@@ -4,7 +4,7 @@
 
 TEA 全栈（MCP 契约、执行内核、REPL 运行时、设备 Helper、App Map 审计与 Skill 提示词）在一切设计权衡中服从以下四条不可违背的宪法铁律：
 
-1. **严禁隐式降级（全面对齐 DSH 原语设计）**：语义树路线、视觉路线、坐标点击、直接输入（`inputText`：Android 走无障碍 `ACTION_SET_TEXT`、iOS 走单步追加 `typeText`）、剪贴板粘贴（`paste`）与系统按键（`pressKey`）严格保持各自唯一通道，**绝不跨通道自动兜底或事后“坦白式降级”**。`inputText` 失败/被拒只报错 `set_text_rejected`、`not_editable` 或 `set_text_failed`，由调用方在代码中显式决定是否切换 `paste`；读取不到物理显示尺寸直接报错 `display_metrics_unavailable`，绝不悄悄回退错标尺；Android `sdkInt >= 30` 与 `< 30` 的截图路径在会话初始化期按系统能力定死，运行期不跨路径偷换；单次过滤页面查询未见焦点时返回显式 `null`，不补跑重型命令或编造占位符。
+1. **严禁隐式降级（全面对齐 DSH 原语设计）**：语义树路线、视觉路线、坐标点击、直接输入（`inputText`：Android 走无障碍 `ACTION_SET_TEXT`、iOS 走一次性私有键盘事件合成）、剪贴板写入（`setClipboard`）与系统按键（`pressKey`）严格保持各自唯一通道，**绝不跨通道自动兜底或事后“坦白式降级”**。`inputText` 失败/被拒只报错 `set_text_rejected`、`not_editable` 或 `set_text_failed`，由调用方在代码中显式决定是否切换 `setClipboard` + 粘贴步骤；读取不到物理显示尺寸直接报错 `display_metrics_unavailable`，绝不悄悄回退错标尺；Android `sdkInt >= 30` 与 `< 30` 的截图路径在会话初始化期按系统能力定死，运行期不跨路径偷换；单次过滤页面查询未见焦点时返回显式 `null`，不补跑重型命令或编造占位符。
 2. **严禁隐藏副作用**：只读观察（`uiTree`、`findElements`、`screenshot`、`fastFindByImage`、`map.*`）与本地树解析（`parseTree`）绝不修改 UI 或业务状态；动作派发取消一切隐式自动重试（已移除 `retry_if_unchanged`），`tea.click`（含选择器、坐标及视觉定位结果）严格仅派发一次，由调用方读取时间线与新画面后显式决定下一步；`preflight` 替换未关闭的残留会话、发现视觉定位配置未完整就绪，或 `tea_run_code` 超时清空 REPL 变量时，必须显式回报并注入 `<system-reminder>`，严禁静默吞掉；沙箱 `setTimeout` 残留定时器在每次 `tea_run_code` 结束或异常时自动清理。
 3. **派发不等于完成（`Dispatched != Verified Effect`）**：一切动作返回只承诺「输入已下发到系统」，不宣称「业务动作已生效」；真实状态必须通过归并后的统一时间线（`-X.Xs` / `+0.0s >>> <动作> ok X.Xs` / `+X.Xs`）及后续观察确认。
 4. **不确定边界必须语义化直陈**：不在上下文或时间线中伪造“动作后已稳定”假象；`TreeDumper` 对外移除不可靠的 `scroll=` / `scrollable`，改以方向性 `clipped=<edges>` 与 `... off-screen <dir>` 及多窗口时按 Z-order 输出客观 `[window type=... layer=N bounds=... focused]` 窗口头（不做基于面积猜测的浮窗标记，真实遮挡由点击前 `ClickOcclusionGuard` 守卫）；`tea.fastFindByImage` 遇缺席直陈 `present: false`、单目标拒答直陈 `refused: true`，网络/API 故障透传脱敏错因，无焦点页返回 `null`。
@@ -19,7 +19,7 @@ TEA 全栈（MCP 契约、执行内核、REPL 运行时、设备 Helper、App Ma
 - **MCP 工具面收敛为 5 个顶层工具 + 隔离持久代码运行器**：
   - 顶层暴露 `preflight`、`landing`、`tea_get_api_reference`、`tea_run_code`、`tea_reset`，完全不依赖特定宿主（如 DeepSeek Harness PTC）才能做循环、条件判断或连续编排。
   - 原有观察、动作、应用生命周期、深链、视觉与本地 App Map 查询全部下沉为主进程 `TeaKernel` 方法，在隔离长驻的 `node:vm` Worker 中以全局**全异步 `tea.*`** API + 同步全局辅助函数 `parseTree(...)` + 受控 `setTimeout`/`clearTimeout` + `inspect(...values)` / `console.*` 形态运行；`inspect` 对齐 DSH CUA（字符串原样输出、其他值经无上限 `util.inspect` 格式化，通过内部 `WeakMap` + 冻结 `ScreenshotHandle` 原型 `[util.inspect.custom]` 递归识别嵌套截图句柄并经结构化 `{ text, images }` IPC 回传，不向脚本暴露内部图像 ID、无魔数标记/正则），`console.*` 与文字 `inspect` 进入同一输出流并按调用时刻并入 `timeline:`。
-  - `SERVER_INSTRUCTIONS` 严格控制 `<= 600` 字符；`preflight` 与 `tea_get_api_reference` 彻底解耦：`preflight` 接受 `platform`（当前 `PlatformSchema` 仍仅暴露 `["android"]`，待 iOS Simulator 实测验证后开放 `"ios"`），经 `provider.prepare()` 返回精简会话信息、路径、警告与 `<system-reminder>`；`tea_get_api_reference({ platform? })` 支持三态只读速查（活跃会话以会话平台为准、离线传 `platform` 返回对应平台文档、离线缺省 `platform` 报 `[invalid_argument]`）。
+  - `SERVER_INSTRUCTIONS` 严格控制 `<= 600` 字符；`preflight` 与 `tea_get_api_reference` 彻底解耦：`preflight` 接受 `platform`（`PlatformSchema` 暴露 `["android", "ios"]`），经 `provider.prepare()` 返回精简会话信息、路径、警告与 `<system-reminder>`；`tea_get_api_reference({ platform? })` 支持三态只读速查（活跃会话以会话平台为准、离线传 `platform` 返回对应平台文档、离线缺省 `platform` 报 `[invalid_argument]`）。
   - **全仓统一单一 MCP 返回标准**：移除全部 5 个工具的 `outputSchema` 与 `structuredContent`（以及 `portableOutputSchema` / `structuredReply`），统一纯 `CallToolResult { content, isError? }`，消除跨客户端双标准冲突（Codex `#10334` / Claude Code / OpenCode / Antigravity / DSH）并省去 `tools/list` 冗余输出 schema token 税。
 - 代码中 **MCP 层与具体实现严格隔离**：`SessionManager`、`Session` 与 `TeaKernel` 只通过 `device/types.ts` 的 `DeviceProvider` 抽象与动态 `PlatformCapabilities` 交互（支持注入 `providerFactory`，`tea.getCapabilities()` 动态读取当前 provider 能力，`ActionResult` 支持可选 `warning`），平台差异与准备逻辑（含 `AndroidProvider.prepare()` 内的 AOSP + MIUI `10022` + 通用 `GET_INSTALLED_APPS` 权限检查）全部在适配层内部消化。
 - **ADB 不出现在工具面**：不暴露任何 adb / shell 工具。adb 只用于搭建通道、应用生命周期、启动就绪同步（`am start -W -n` / `am start -W -a android.intent.action.VIEW`）、按 API 级别单次过滤 `dumpsys` 页面探测、日志事件、后台被动人工输入采集（`getevent -l`）、API < 30 截图（`exec-out screencap -p`）、剪贴板粘贴按键（`input keyevent 279`）以及编辑按键（`KEYCODE_ENTER` / `KEYCODE_DEL`）。
@@ -64,8 +64,8 @@ TEA 全栈（MCP 契约、执行内核、REPL 运行时、设备 Helper、App Ma
 - 不维护跨调用的界面节点引用/句柄：每次动作都在实时界面重新定位；全局 `parseTree(...)` 仅作为单次观察结果的纯本地结构化解析辅助。
 - **单次派发、真实完成与单通道输入**：
   - 所有动作严格单路径、仅派发一次、不设隐式重试或跨通道降级；Android Helper 通过 `GestureResultCallback` 挂起等待手势真正完成，动作返回 `{ dispatched: true }` 而不臆测稳态。
-  - **文本与按键三原语**：`tea.inputText`（按 `provider.capabilities().supportsInputAppend` 校验 `append`；Android 仅走无障碍 `ACTION_SET_TEXT`，`value: ""` 原子清空，被拒报 `set_text_rejected`）、`tea.paste`（显式剪贴板暂存 `/clipboard` + `KEYCODE_PASTE`）、`tea.pressKey`（按 `provider.capabilities().supportedKeys` 动态校验，不支持按键报 `unsupported_key`；Android 支持 `back`/`home`/`recents`/`notifications` 走全局动作，`enter`/`backspace` 直走 `KEYCODE_ENTER`/`KEYCODE_DEL` 并支持 `count: 1..200`）。
-- **已接入核心原语**：`tea.openUrl`（URI/深链跳转）、`tea.paste`、支持 `count` 的 `tea.pressKey`、统一 `tea.swipe`、沙箱 `setTimeout`/`clearTimeout`（用于切后台停留等显式定时场景；异步等待优先使用选择器内置 `timeoutMs` 或 `waitTransient`，禁止短间隔轮询 `uiTree`）、以及同步全局 `parseTree`。
+  - **文本、剪贴板与按键三原语**：`tea.inputText`（按 `provider.capabilities().supportsInputAppend` 校验 `append`；Android 仅走无障碍 `ACTION_SET_TEXT`，`value: ""` 原子清空，被拒报 `set_text_rejected`；iOS 走一次性私有键盘事件合成，仅承诺派发）、`tea.setClipboard`（双端通用纯单原语，仅写系统剪贴板、零 UI 副作用：Android 走 `/clipboard`，iOS 走 `simctl pbcopy`）、`tea.pressKey`（按 `provider.capabilities().supportedKeys` 动态校验，不支持按键报 `unsupported_key`；Android 支持 `back`/`home`/`recents`/`notifications` 走全局动作，`enter`/`backspace`/`paste` 直走 `KEYCODE_ENTER`/`KEYCODE_DEL`/`KEYCODE_PASTE` 并支持 `count: 1..200`；iOS 支持 `home`/`enter`/`backspace`，粘贴由调用方在 `setClipboard` 后点击/长按输入框点系统编辑菜单 `"Paste"`/`"粘贴"` 完成）。
+- **已接入核心原语**：`tea.openUrl`（URI/深链跳转）、`tea.setClipboard`、支持 `count` 的 `tea.pressKey`（Android 含 `"paste"`）、统一 `tea.swipe`、沙箱 `setTimeout`/`clearTimeout`（用于切后台停留等显式定时场景；异步等待优先使用选择器内置 `timeoutMs` 或 `waitTransient`，禁止短间隔轮询 `uiTree`）、以及按平台分叉的同步全局 `parseTree`。
 
 ## 框架方向
 
@@ -101,4 +101,4 @@ TEA 全栈（MCP 契约、执行内核、REPL 运行时、设备 Helper、App Ma
 ## 待定
 
 - 动态背景与同页目标移动仍可能影响视觉定位后的点击；当前只做屏幕几何尺寸保护（`expected_width` / `expected_height`），不要求整页或页面身份不变。
-- iOS Simulator 平台规范已写入 `guidance.ts`，且 iOS 端 `apps/ios-helper/`（`Packages/TeaIosCore`、`Host/`、`Runner/`、`TeaIosHelper.xcodeproj`、`scripts/build-simulator.sh`）与 `IosSimulatorProvider`（`mcp_server/src/device/ios-simulator.ts`）已完成实现并通过编译与单元测试，待完成 live Simulator E2E 实测验证后，在 `PlatformSchema` 中开放 `"ios"`。
+- iOS Simulator 底座（`apps/ios-helper/` 与 `IosSimulatorProvider`）、平台分叉观察/事件语义（`app` / `app_changed`、去 Android 化 `guidance.ts` 与 `parseTree` 平台分叉）已完成重构并通过 Swift/TypeScript 单元测试与 Xcode 26 构建，`PlatformSchema` 已开放 `["android", "ios"]`（后续按需在真实 Simulator 上执行端到端回归）。

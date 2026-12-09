@@ -734,4 +734,93 @@ ${PROV}
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it("disambiguates -android and -ios projects sharing the same app_id via activePlatform", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-map-platform-"));
+    try {
+      const androidDir = path.join(tmp, "projects/shop-android");
+      const iosDir = path.join(tmp, "projects/shop-ios");
+      fs.mkdirSync(path.join(androidDir, "pages"), { recursive: true });
+      fs.mkdirSync(path.join(iosDir, "pages"), { recursive: true });
+
+      fs.writeFileSync(
+        path.join(androidDir, "index.md"),
+        "---\nname: Shop Android\napp_id: com.example.shop\nplatform: android\n---\n# Shop Android\n- [[pages/home]]\n",
+      );
+      fs.writeFileSync(
+        path.join(androidDir, "pages/home.md"),
+        `---\n${PROV}\n---\n# Android Home\n## UI 示意\n<div>a</div>\n## 页面功能\n- a\n## 页面跳转\n- 无\n`,
+      );
+      fs.writeFileSync(
+        path.join(iosDir, "index.md"),
+        "---\nname: Shop iOS\napp_id: com.example.shop\nplatform: ios\n---\n# Shop iOS\n- [[pages/home]]\n",
+      );
+      fs.writeFileSync(
+        path.join(iosDir, "pages/home.md"),
+        `---\n${PROV}\n---\n# iOS Home\n## UI 示意\n<div>i</div>\n## 页面功能\n- i\n## 页面跳转\n- 无\n`,
+      );
+
+      const cache = new MapCache();
+
+      const iosOv = handleMapOverview(
+        cache,
+        { workspace_root: tmp },
+        { activePlatform: "ios", currentApp: "com.example.shop" },
+      );
+      expect(iosOv.ok).toBe(true);
+      if (iosOv.ok) {
+        expect(iosOv.data.multiple).toBeUndefined();
+        expect(iosOv.data.project).toBe("Shop iOS");
+        expect(iosOv.data.project_dir).toBe("projects/shop-ios");
+      }
+
+      const androidOv = handleMapOverview(
+        cache,
+        { workspace_root: tmp },
+        { activePlatform: "android", currentPage: "com.example.shop/.MainActivity" },
+      );
+      expect(androidOv.ok).toBe(true);
+      if (androidOv.ok) {
+        expect(androidOv.data.multiple).toBeUndefined();
+        expect(androidOv.data.project).toBe("Shop Android");
+        expect(androidOv.data.project_dir).toBe("projects/shop-android");
+      }
+
+      // Without activePlatform, shared app_id still reports multiple projects cleanly
+      const ambOv = handleMapOverview(
+        cache,
+        { workspace_root: tmp },
+        { currentPage: "com.example.shop/.MainActivity" },
+      );
+      expect(ambOv.ok).toBe(true);
+      if (ambOv.ok) {
+        expect(ambOv.data.multiple).toBe(true);
+      }
+
+      // Single -android project matching app_id must NOT auto-select into an active iOS session when other projects exist
+      fs.rmSync(iosDir, { recursive: true, force: true });
+      const otherDir = path.join(tmp, "projects/other-ios");
+      fs.mkdirSync(path.join(otherDir, "pages"), { recursive: true });
+      fs.writeFileSync(
+        path.join(otherDir, "index.md"),
+        "---\nname: Other iOS\napp_id: com.example.other\nplatform: ios\n---\n# Other iOS\n- [[pages/home]]\n",
+      );
+      fs.writeFileSync(
+        path.join(otherDir, "pages/home.md"),
+        `---\n${PROV}\n---\n# Other Home\n## UI 示意\n<div>o</div>\n## 页面功能\n- o\n## 页面跳转\n- 无\n`,
+      );
+      const mismatchOv = handleMapOverview(
+        cache,
+        { workspace_root: tmp },
+        { activePlatform: "ios", currentApp: "com.example.shop" },
+      );
+      expect(mismatchOv.ok).toBe(true);
+      if (mismatchOv.ok) {
+        expect(mismatchOv.data.multiple).toBe(true);
+        expect(mismatchOv.data.project).toBeUndefined();
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

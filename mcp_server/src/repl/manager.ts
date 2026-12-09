@@ -118,7 +118,8 @@ function isScreenshotWire(
 ): val is {
   __teaImageId: string;
   __teaRelPath?: string;
-  page: string | null;
+  page?: string | null;
+  app?: string | null;
   width: number;
   height: number;
   format: string;
@@ -654,11 +655,14 @@ export class ReplManager {
           return;
         }
         try {
-          child.send({ type: "run", runId, compiledJs }, (sendErr) => {
-            if (sendErr) {
-              handleSendFailure(sendErr);
-            }
-          });
+          child.send(
+            { type: "run", runId, compiledJs, platform: traceSession?.platform ?? null },
+            (sendErr) => {
+              if (sendErr) {
+                handleSendFailure(sendErr);
+              }
+            },
+          );
         } catch (sendErr) {
           handleSendFailure(sendErr);
         }

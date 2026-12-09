@@ -20,9 +20,9 @@ TEA/
 │  ├─ device/                  # 平台中立 DeviceProvider 契约与平台适配实现（types.ts / helper-http.ts / android.ts / android-input-monitor.ts / ios-simulator.ts）
 │  ├─ observation.ts           # 轻量最新观察尺寸 geometry（用于坐标/滑动/视觉几何守卫）
 │  ├─ text.ts                  # portablePattern 正则转译、truncateChars 与树头尺寸解析
-│  ├─ tree-parser.ts           # 紧凑树解析单一真源（含多窗口 [window ...]、app-id/label/value/hittable 解析）
+│  ├─ tree-parser.ts           # 紧凑树解析单一真源（按平台分叉、多窗口 [window ...]、可选 rotation、app-id/label/value 解析）
 │  ├─ timeline.ts              # 双通道设备事件 mergeAndDedupe（过滤页面自身 window_changed 回声、无条数上限）与运行级时间线渲染
-│  ├─ execution.ts             # HOLD_MS 与 pageHeader 公共辅助
+│  ├─ execution.ts             # HOLD_MS、pageHeader 与 foregroundHeader 公共辅助
 │  ├─ failure.ts               # 平台中立错误码目录（含 unsupported_key）与精确恢复建议
 │  ├─ run-dir.ts               # 当前工作目录 runs/<id>/（trace.jsonl、shots/、trees/、logs/ 含 crash/anr/watchdog）持久化留痕管理
 │  ├─ vision.ts                # `tea.fastFindByImage` 参数校验、`ScreenshotHandle` 校验与 `locate` 点击参数提取
@@ -43,7 +43,7 @@ TEA/
 
 ## 分层
 
-完整职责、安全边界、数据流和错误处理见 [执行框架](architecture.md)。工具与 `TeaKernel` 仅通过 `device/types.ts` 定义的 `DeviceProvider` 契约及 `SessionManager` 注入的适配实现（`AndroidProvider` `device/android.ts` 与 `IosSimulatorProvider` `device/ios-simulator.ts`；对外 MCP `PlatformSchema` 暂保持 `["android"]`，待 iOS Simulator 联调实测验证后开放）操作设备；`tea-repl-worker` 子进程不持有宿主机 `env` 也不直触文件系统，所有特权/设备 IO 全部通过 IPC 回宿主机 `TeaKernel` 执行。
+完整职责、安全边界、数据流和错误处理见 [执行框架](architecture.md)。工具与 `TeaKernel` 仅通过 `device/types.ts` 定义的 `DeviceProvider` 契约及 `SessionManager` 注入的适配实现（`AndroidProvider` `device/android.ts` 与 `IosSimulatorProvider` `device/ios-simulator.ts`，对外 MCP `PlatformSchema` 暴露 `["android", "ios"]`）操作设备；`tea-repl-worker` 子进程不持有宿主机 `env` 也不直触文件系统，所有特权/设备 IO 全部通过 IPC 回宿主机 `TeaKernel` 执行。
 
 根目录通过 npm workspaces 管理单一发版包 `mcp_server/`（`tea-mcp`）。
 

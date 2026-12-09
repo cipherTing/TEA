@@ -37,7 +37,11 @@ let currentRun = null;
 
 class ScreenshotHandle {
   constructor(data) {
-    this.page = data.page;
+    if ("app" in data && !("page" in data)) {
+      this.app = data.app;
+    } else {
+      this.page = data.page;
+    }
     this.width = data.width;
     this.height = data.height;
     this.format = data.format;
@@ -50,8 +54,9 @@ class ScreenshotHandle {
     if (meta && options && typeof options._teaCollectImage === "function") {
       return options._teaCollectImage(meta);
     }
+    const foreground = "app" in this ? { app: this.app } : { page: this.page };
     return {
-      page: this.page,
+      ...foreground,
       width: this.width,
       height: this.height,
       format: this.format,
@@ -61,9 +66,10 @@ class ScreenshotHandle {
 }
 
 function encodeScreenshotForRpc(handle, meta) {
+  const foreground = "app" in handle ? { app: handle.app } : { page: handle.page };
   return {
     __teaImageId: meta.id,
-    page: handle.page,
+    ...foreground,
     width: handle.width,
     height: handle.height,
     format: handle.format,
@@ -122,6 +128,17 @@ const parseCompactTree = vm.runInContext(
   context,
 );
 
+function sandboxParseTree(input, opts) {
+  if (opts !== undefined) {
+    return parseCompactTree(input, opts);
+  }
+  const activePlatform = currentRun && currentRun.platform;
+  if (activePlatform === "ios" || activePlatform === "android") {
+    return parseCompactTree(input, { platform: activePlatform });
+  }
+  return parseCompactTree(input);
+}
+
 function makeTeaNamespace() {
   const topMethods = [
     "getCapabilities",
@@ -134,7 +151,7 @@ function makeTeaNamespace() {
     "screenshot",
     "click",
     "inputText",
-    "paste",
+    "setClipboard",
     "swipe",
     "pressKey",
     "fastFindByImage",
@@ -269,7 +286,7 @@ Object.defineProperty(sandbox, "inspect", {
   enumerable: true,
 });
 Object.defineProperty(sandbox, "parseTree", {
-  value: parseCompactTree,
+  value: sandboxParseTree,
   writable: false,
   configurable: false,
   enumerable: true,
@@ -327,9 +344,10 @@ function clearRunTimers(run) {
 }
 
 async function handleRun(msg) {
-  const { runId, compiledJs } = msg;
+  const { runId, compiledJs, platform } = msg;
   const runState = {
     runId,
+    platform: platform === "ios" || platform === "android" ? platform : null,
     timers: new Map(),
     assignedImageNums: new Map(),
     nextImageNum: 1,

@@ -20,10 +20,10 @@ import {
   MatchCriteria,
   MatchMode,
   OpenUrlParamsSchema,
-  PasteParamsSchema,
   PressKey,
   PressKeyParamsSchema,
   SELECTOR_KEYS,
+  SetClipboardParamsSchema,
   SwipeDirection,
   SwipeDirectionSchema,
   assertAllowedKeys,
@@ -54,7 +54,8 @@ import {
 export interface ScreenshotHandle {
   __teaImageId: string;
   __teaRelPath?: string;
-  page: string | null;
+  page?: string | null;
+  app?: string | null;
   width: number;
   height: number;
   format: string;
@@ -183,7 +184,7 @@ export const TEA_METHOD_NAMES: readonly string[] = [
   "screenshot",
   "click",
   "inputText",
-  "paste",
+  "setClipboard",
   "swipe",
   "pressKey",
   "fastFindByImage",
@@ -207,7 +208,7 @@ const ACTION_METHODS = new Set([
   "openUrl",
   "click",
   "inputText",
-  "paste",
+  "setClipboard",
   "swipe",
   "pressKey",
 ]);
@@ -768,7 +769,9 @@ export class TeaKernel {
             rec.traceCtx.args !== undefined
               ? rec.traceCtx.args
               : compactTraceValue(rec.args.length <= 1 ? (rec.args[0] ?? {}) : rec.args),
-          page: rec.traceCtx.page !== undefined ? rec.traceCtx.page : rec.boundSession.currentPage,
+          ...(rec.boundSession.platform === "ios"
+            ? { app: rec.traceCtx.page !== undefined ? rec.traceCtx.page : rec.boundSession.currentApp }
+            : { page: rec.traceCtx.page !== undefined ? rec.traceCtx.page : rec.boundSession.currentPage }),
           ok: false,
           duration_ms: durationMs,
           ...(rec.traceCtx.shot ? { shot: rec.traceCtx.shot } : {}),
@@ -839,7 +842,9 @@ export class TeaKernel {
             traceCtx.args !== undefined
               ? traceCtx.args
               : compactTraceValue(args.length <= 1 ? (args[0] ?? {}) : args),
-          page: traceCtx.page !== undefined ? traceCtx.page : boundSession.currentPage,
+          ...(boundSession.platform === "ios"
+            ? { app: traceCtx.page !== undefined ? traceCtx.page : boundSession.currentApp }
+            : { page: traceCtx.page !== undefined ? traceCtx.page : boundSession.currentPage }),
           ok: true,
           duration_ms: durationMs,
           ...(traceCtx.shot ? { shot: traceCtx.shot } : {}),
@@ -886,7 +891,9 @@ export class TeaKernel {
             traceCtx.args !== undefined
               ? traceCtx.args
               : compactTraceValue(args.length <= 1 ? (args[0] ?? {}) : args),
-          page: traceCtx.page !== undefined ? traceCtx.page : boundSession.currentPage,
+          ...(boundSession.platform === "ios"
+            ? { app: traceCtx.page !== undefined ? traceCtx.page : boundSession.currentApp }
+            : { page: traceCtx.page !== undefined ? traceCtx.page : boundSession.currentPage }),
           ok: false,
           duration_ms: durationMs,
           ...(traceCtx.shot ? { shot: traceCtx.shot } : {}),
@@ -955,8 +962,8 @@ export class TeaKernel {
         return this.click(args[0], args[1], traceCtx);
       case "inputText":
         return this.inputText(args[0], traceCtx);
-      case "paste":
-        return this.paste(args[0], traceCtx);
+      case "setClipboard":
+        return this.setClipboard(args[0], traceCtx);
       case "swipe":
         return this.swipe(args[0], traceCtx);
       case "pressKey":
@@ -979,10 +986,14 @@ export class TeaKernel {
   getCapabilities(traceCtx?: TraceCallContext) {
     const active = this.server.sessions.getActive();
     const caps = active ? active.provider.capabilities() : null;
+    const foregroundField =
+      active?.platform === "ios"
+        ? { currentApp: active.currentApp }
+        : { currentPage: active?.currentPage ?? null };
     const out = {
       platform: active?.platform ?? null,
       activeSession: active !== null,
-      currentPage: active?.currentPage ?? null,
+      ...foregroundField,
       runDir: active?.runDir.relative ?? null,
       visionConfigured: this.server.hasJevService(),
       supportedKeys: caps ? [...caps.supportedKeys] : ([] as PressKey[]),
@@ -1205,11 +1216,17 @@ export class TeaKernel {
           const delaySuffix = delayedMs > 0 ? `, ${formatUiTreeThrottleDelay(delayedMs)}` : "";
           traceCtx.callSummary = `${saved.relPath} (${treeLines} lines${delaySuffix})`;
         }
-        return {
-          page,
-          tree,
-          savedPath: saved.absPath,
-        };
+        return session.platform === "ios"
+          ? {
+              app: page,
+              tree,
+              savedPath: saved.absPath,
+            }
+          : {
+              page,
+              tree,
+              savedPath: saved.absPath,
+            };
       } catch (err) {
         const devErr =
           err instanceof DeviceError
@@ -1270,11 +1287,17 @@ export class TeaKernel {
           traceCtx.result = { count };
           traceCtx.callSummary = `${describeCriteria(criteria)} -> ${count} matched`;
         }
-        return {
-          page: session.currentPage,
-          matches,
-          count,
-        };
+        return session.platform === "ios"
+          ? {
+              app: session.currentApp,
+              matches,
+              count,
+            }
+          : {
+              page: session.currentPage,
+              matches,
+              count,
+            };
       } catch (err) {
         const devErr =
           err instanceof DeviceError
@@ -1328,15 +1351,25 @@ export class TeaKernel {
           traceCtx.callSummary = `${saved.relPath} (${frame.meta.width}x${frame.meta.height})`;
         }
 
-        return {
-          __teaImageId: imageId,
-          __teaRelPath: saved.relPath,
-          page,
-          width: frame.meta.width,
-          height: frame.meta.height,
-          format: frame.meta.format,
-          savedPath: saved.absPath,
-        };
+        return session.platform === "ios"
+          ? {
+              __teaImageId: imageId,
+              __teaRelPath: saved.relPath,
+              app: page,
+              width: frame.meta.width,
+              height: frame.meta.height,
+              format: frame.meta.format,
+              savedPath: saved.absPath,
+            }
+          : {
+              __teaImageId: imageId,
+              __teaRelPath: saved.relPath,
+              page,
+              width: frame.meta.width,
+              height: frame.meta.height,
+              format: frame.meta.format,
+              savedPath: saved.absPath,
+            };
       } catch (err) {
         const devErr =
           err instanceof DeviceError
@@ -1715,18 +1748,18 @@ export class TeaKernel {
     });
   }
 
-  async paste(rawOpts: unknown, traceCtx?: TraceCallContext) {
+  async setClipboard(rawOpts: unknown, traceCtx?: TraceCallContext) {
     const session = this.requireSession();
     this.markTouched();
     let rawText: unknown;
     if (typeof rawOpts === "string") {
       rawText = rawOpts;
     } else {
-      const obj = asObject(rawOpts, "paste");
-      validateAllowedKeys(obj, ["text"], "paste");
+      const obj = asObject(rawOpts, "setClipboard");
+      validateAllowedKeys(obj, ["text"], "setClipboard");
       rawText = obj.text;
     }
-    const parsed = parseWithSchema(PasteParamsSchema, { text: rawText }, "paste");
+    const parsed = parseWithSchema(SetClipboardParamsSchema, { text: rawText }, "setClipboard");
     if (traceCtx) {
       traceCtx.args = { text: truncateTraceStr(parsed.text) };
     }
@@ -1734,10 +1767,10 @@ export class TeaKernel {
     return this.serializeSession(session, async () => {
       const out = await this.runAction(
         session,
-        "paste",
-        `paste(${JSON.stringify(parsed.text)})`,
+        "setClipboard",
+        `setClipboard(${JSON.stringify(parsed.text)})`,
         {
-          kind: "paste",
+          kind: "set_clipboard",
           text: parsed.text,
         },
         undefined,
@@ -2546,7 +2579,7 @@ export class TeaKernel {
     actionLabel: string,
     action:
       | { kind: "device"; op: Parameters<Session["provider"]["perform"]>[1]; body: Record<string, unknown> }
-      | { kind: "paste"; text: string }
+      | { kind: "set_clipboard"; text: string }
       | { kind: "press_key"; key: PressKey; count: number }
       | { kind: "launch"; appId: string; entry?: string }
       | { kind: "stop"; appId: string }
@@ -2566,8 +2599,8 @@ export class TeaKernel {
           action.op,
           action.body,
         );
-      } else if (action.kind === "paste") {
-        rawResult = await session.provider.paste(session.connection, action.text);
+      } else if (action.kind === "set_clipboard") {
+        rawResult = await session.provider.setClipboard(session.connection, action.text);
       } else if (action.kind === "press_key") {
         rawResult = await session.provider.pressKey(
           session.connection,

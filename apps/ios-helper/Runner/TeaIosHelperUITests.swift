@@ -1,4 +1,6 @@
 import Foundation
+import ObjectiveC.runtime
+import TeaIosCore
 import XCTest
 
 @objc(TeaIosHelperUITests)
@@ -21,8 +23,35 @@ final class TeaIosHelperUITests: XCTestCase {
         }
     }
 
+    private let issueCollector = XCTIssueCollector()
+
     override func setUpWithError() throws {
         continueAfterFailure = true
+        disableControlHaltIfSupported()
+    }
+
+    override func record(_ issue: XCTIssue) {
+        let summary = issue.compactDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallback = issue.detailedDescription?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let message = summary.isEmpty ? fallback : summary
+        if !message.isEmpty {
+            issueCollector.record(summary: message)
+            NSLog("[TeaIosHelper] Captured XCTIssue: %@", message)
+        }
+        // Intentionally do not forward to `super.record(issue)` so the long-lived runner stays alive;
+        // per-request `XCTIssueCollector` scopes convert captured issues into structured HTTP errors.
+    }
+
+    private func disableControlHaltIfSupported() {
+        let sel = NSSelectorFromString("setShouldHaltWhenReceivesControl:")
+        guard responds(to: sel),
+              let method = class_getInstanceMethod(type(of: self), sel)
+        else {
+            return
+        }
+        typealias SetBoolFn = @convention(c) (AnyObject, Selector, ObjCBool) -> Void
+        let imp = unsafeBitCast(method_getImplementation(method), to: SetBoolFn.self)
+        imp(self, sel, ObjCBool(false))
     }
 
     func testRunner() throws {
@@ -37,7 +66,7 @@ final class TeaIosHelperUITests: XCTestCase {
         let token = env["TEA_HELPER_TOKEN"] ?? env["TEST_RUNNER_TEA_HELPER_TOKEN"]
 
         let exitSignal = ExitSignal()
-        let driver = XCTestDriver()
+        let driver = XCTestDriver(issueCollector: issueCollector)
         driver.setLandingHandler {
             // Allow the HTTP /landing response write to flush before shutting down the runner loop.
             DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.05) {

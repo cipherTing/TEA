@@ -87,7 +87,7 @@ HTTP 状态码基本固定为 200，例外映射：
 | POST | `/find_elements` | `{selector, include_system_ui?, limit?}`（0 命中返回 HTTP 200 空 `text/plain` `""`，不抛 `element_not_found`；非法选择器报 `invalid_selector`，有命中且 `index` 越界报 `element_index_out_of_range`） |
 | POST | `/swipe` | `{x1, y1, x2, y2, duration?}`（物理像素两点滑动；方向滑屏与容器坐标计算全部在 MCP 侧统一完成） |
 | POST | `/text` | `{text, append?, target?, timeout_ms?}`（严格单路径 `ACTION_SET_TEXT`；无焦点报 `no_focus`，不可编辑报 `not_editable`，被拒报 `set_text_rejected`，绝不暗切剪贴板或降级） |
-| POST | `/clipboard` | `{text}`（仅负责将明文写入设备系统剪贴板，失败报 `clipboard_failed`；由 MCP 显式 `paste` 原语配合 `KEYCODE_PASTE` 调用） |
+| POST | `/clipboard` | `{text}`（仅负责将明文写入设备系统剪贴板，失败报 `clipboard_failed`；由 MCP 纯单原语 `setClipboard` 调用，可衔接 `pressKey("paste")` 发送 `KEYCODE_PASTE`） |
 | POST | `/wait_transient` | `{text, match_mode?, timeout_ms?}`（事件驱动等待匹配的 `toast` / `notification`，`timeout_ms` 范围 `100..5000` 默认 `3000`；先检查最近动作边界后的 2s 窗口内已到达事件，未命中则挂起等待至命中或超时，超时不抛异常返回 `matched:false, timed_out:true`） |
 | POST | `/key` | `{key}`：`home` / `back` / `recents` / `notifications`（仅全局系统导航动作，`enter` / `backspace` 不经 Helper 而由 MCP 直接发送系统按键事件） |
 | POST | `/double_tap` `/drag` `/pinch` | 见 `Commands.kt`；**MCP 工具面目前没有暴露** |
@@ -130,8 +130,8 @@ HTTP 状态码基本固定为 200，例外映射：
 
 > 权威实现与线协议模型见 `apps/ios-helper/Packages/TeaIosCore/Sources/TeaIosCore/ProtocolModels.swift`、`apps/ios-helper/Runner/XCTestDriver.swift` 与 `mcp_server/src/device/ios-simulator.ts`；以下仅列相对 Android 协议的差异。
 
-- **通道与动态端口**：由主机 `xcodebuild test-without-building` 启动 XCTest Runner 并在 `127.0.0.1` 绑定动态分配端口（通过 `TEST_RUNNER_TEA_HELPER_PORT` / `TEST_RUNNER_TEA_HELPER_TOKEN` 环境变量注入，不复用固定端口 `18888` 或广播刷新）；`/ping` 额外返回 `width_pt` / `height_pt` / `scale` / `rotation` / `safe_area`。
+- **通道与动态端口**：由主机 `xcodebuild test-without-building` 启动 XCTest Runner 并在 `127.0.0.1` 绑定动态分配端口（通过 `TEST_RUNNER_TEA_HELPER_PORT` / `TEST_RUNNER_TEA_HELPER_TOKEN` 环境变量注入，不复用固定端口 `18888` 或广播刷新）；`/ping` 额外返回 `width_pt` / `height_pt` / `scale` 及可选 `rotation`（未知朝向时省略，不返回 `safe_area`）；除 `/ping` 外的全部路由经 FIFO `AsyncSerialGate` 串行化并包裹全路由 `XCTIssue` 作用域拦截。
 - **复用的 12 条路由**：`GET /ping`、`GET /tree[?system=1]`、`GET /state`、`POST /find_elements`、`POST /click_element`、`POST /long_press_element`、`POST /click_screen`、`POST /swipe`、`POST /text`、`POST /key`、`POST /wait_transient`、`POST /landing`。
 - **主机侧 `simctl` 接管项**：不暴露 Helper `/screenshot`、`/apps`、`/clipboard` 路由；截图、应用清单/启停/URL 跳转及剪贴板写入分别由 `IosSimulatorProvider` 经 `xcrun simctl io screenshot`、`listapps` / `launch` / `terminate` / `openurl` 与 `pbcopy` 完成。
-- **`/key` 扩展**：请求体支持 `{key, count?}`，`key` 支持 `home`、`enter`、`backspace` 与 `paste`（`paste` 配合主机侧 `simctl pbcopy` 完成粘贴）。
-- **安全区裁剪真源**：`POST /swipe` 的安全区像素裁剪与 `warning` 生成完全由 Swift Helper 负责（`SafeAreaGeometry.swift` / `XCTestDriver.swift`），主机侧原样转发请求坐标并透传返回的 `warning`。
+- **前台应用、树与遮挡边界**：`/state` 返回真实系统探针查到的 `active_app: string | null`（查不到时诚实返回 `null`，绝不伪造 `com.apple.springboard`；`/tree` 查不到前台应用直接报错）；树头在朝向未知时省略 `rotation=` 输出 `[WxH]`，大树在末尾附 `... truncated (...)`；跨进程偏移采用 Maestro 三信号 KVC（`windowContextID` 切换 + `isRemote` + `visibleFrame`）；遮挡校验仅基于快照高 Z-layer 窗口做跨窗口拦截（不做 live `XCUIElement.isHittable` 二次反查）。
+- **手势与键盘事件边界**：`POST /swipe` 零安全区估算与夹紧，按原样物理像素坐标换算 `pt`（含横屏反演）后以 `thenHoldForDuration: 0.0` 派发；`POST /key` 仅支持 `home`、`enter`、`backspace`（其他键直报 `unsupported_key`）；`POST /text` 与 `enter`/`backspace` 走 Maestro/WDA 一次性私有键盘事件合成，无 `target` 时不做焦点预检，带 `target` 时定位、跨窗口遮挡与 `isEnabled` 校验，未聚焦则点击并在短暂等待后重匹配确认目标仍在（不复用点击前旧匹配）再一次性派发。

@@ -3,7 +3,7 @@
 > **文档状态**：**全量对齐定稿（0 待决项）**。  
 > **设计基准日期**：2026-12-06  
 > **仓库代码基线**：`87aac8c`（`main`）  
-> **关联调研文档**：[ios-automation-adaptation-and-multiplatform-audit.md](ios-automation-adaptation-and-multiplatform-audit.md)
+> **关联调研文档**：[ios-automation-ecosystem-survey.md](ios-automation-ecosystem-survey.md)
 
 ---
 

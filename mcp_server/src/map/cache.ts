@@ -95,15 +95,46 @@ export function listProjectCandidates(projectsDir: string): string[] {
   return candidates.sort();
 }
 
-function readIndexAppId(projectDir: string): string | null {
+function readIndexMeta(projectDir: string): { appId: string | null; platform: string | null } {
   try {
     const raw = readFileSync(path.join(projectDir, "index.md"), "utf8");
     const text = raw.startsWith("\ufeff") ? raw.slice(1) : raw;
     const { frontmatter } = parseFrontmatter(text.split("\n"), "index.md");
-    return frontmatter.appId;
+    return {
+      appId: frontmatter.appId,
+      platform: frontmatter.platform?.trim().toLowerCase() || null,
+    };
   } catch {
-    return null;
+    return { appId: null, platform: null };
   }
+}
+
+function readIndexAppId(projectDir: string): string | null {
+  return readIndexMeta(projectDir).appId;
+}
+
+function inferProjectPlatform(projectDir: string): string | null {
+  const fromMeta = readIndexMeta(projectDir).platform;
+  if (fromMeta) return fromMeta;
+  const base = path.basename(projectDir).normalize("NFC").toLowerCase();
+  if (base.endsWith("-ios")) return "ios";
+  if (base.endsWith("-android")) return "android";
+  return null;
+}
+
+function narrowByPlatform(
+  matches: readonly string[],
+  activePlatform?: string | null,
+): string[] {
+  const plat = activePlatform?.trim().toLowerCase();
+  if (!plat || matches.length === 0) return [...matches];
+  const compatible = matches.filter((dir) => {
+    const projPlat = inferProjectPlatform(dir);
+    return projPlat === null || projPlat === plat;
+  });
+  if (compatible.length <= 1) return compatible;
+  const exact = compatible.filter((dir) => inferProjectPlatform(dir) === plat);
+  return exact.length > 0 ? exact : compatible;
 }
 
 function verifyInsideWorkspace(workspaceRoot: string, projectDir: string): string {
@@ -122,6 +153,7 @@ function verifyInsideWorkspace(workspaceRoot: string, projectDir: string): strin
 function matchProjectByCurrentPage(
   candidates: readonly string[],
   currentPageId?: string | null,
+  activePlatform?: string | null,
 ): string | null {
   if (!currentPageId) return null;
   const appPrefix = currentPageId.split("/")[0] ?? currentPageId;
@@ -132,7 +164,8 @@ function matchProjectByCurrentPage(
       byApp.push(dir);
     }
   }
-  return byApp.length === 1 ? byApp[0]! : null;
+  const narrowed = narrowByPlatform(byApp, activePlatform);
+  return narrowed.length === 1 ? narrowed[0]! : null;
 }
 
 function summarizeProjects(
@@ -155,6 +188,7 @@ function resolveProjectDir(
   workspaceRoot: string,
   projectArg?: string | null,
   currentPageId?: string | null,
+  activePlatform?: string | null,
 ): string {
   const projectsDir = path.join(workspaceRoot, "projects");
   if (!existsSync(projectsDir) || !statSync(projectsDir).isDirectory()) {
@@ -170,10 +204,23 @@ function resolveProjectDir(
         return verifyInsideWorkspace(workspaceRoot, dir);
       }
     }
+    const appMatches: string[] = [];
     for (const dir of candidates) {
       if (readIndexAppId(dir)?.normalize("NFC") === trimmedProj) {
-        return verifyInsideWorkspace(workspaceRoot, dir);
+        appMatches.push(dir);
       }
+    }
+    const narrowed = narrowByPlatform(appMatches, activePlatform);
+    if (narrowed.length === 1) {
+      return verifyInsideWorkspace(workspaceRoot, narrowed[0]!);
+    }
+    if (narrowed.length > 1) {
+      const matchedNames = narrowed
+        .map((d) => path.basename(d).normalize("NFC"))
+        .join(", ");
+      throw new Error(
+        `app_id \`${trimmedProj}\` 匹配到多个项目（${matchedNames}），请传入完整项目目录名以消歧。`,
+      );
     }
     const available = candidates.map((d) => path.basename(d).normalize("NFC")).join(", ");
     throw new Error(
@@ -181,7 +228,7 @@ function resolveProjectDir(
     );
   }
 
-  const matched = matchProjectByCurrentPage(candidates, currentPageId);
+  const matched = matchProjectByCurrentPage(candidates, currentPageId, activePlatform);
   if (matched) {
     return verifyInsideWorkspace(workspaceRoot, matched);
   }
@@ -319,6 +366,7 @@ export class MapCache {
     activeWorkspace?: string | null,
     clientRoot?: string | null,
     currentPageId?: string | null,
+    activePlatform?: string | null,
   ): MapOverviewLoad {
     const workspaceRoot = resolveWorkspaceRoot(
       workspaceRootArg,
@@ -334,7 +382,10 @@ export class MapCache {
       if (candidates.length === 0) {
         return { kind: "uninitialized", workspaceRoot };
       }
-      if (candidates.length > 1 && !matchProjectByCurrentPage(candidates, currentPageId)) {
+      if (
+        candidates.length > 1 &&
+        !matchProjectByCurrentPage(candidates, currentPageId, activePlatform)
+      ) {
         return {
           kind: "multiple",
           workspaceRoot,
@@ -350,6 +401,7 @@ export class MapCache {
         activeWorkspace,
         clientRoot,
         currentPageId,
+        activePlatform,
       ),
     };
   }
@@ -360,13 +412,19 @@ export class MapCache {
     activeWorkspace?: string | null,
     clientRoot?: string | null,
     currentPageId?: string | null,
+    activePlatform?: string | null,
   ): ProjectGraph {
     const workspaceRoot = resolveWorkspaceRoot(
       workspaceRootArg,
       activeWorkspace,
       clientRoot,
     );
-    const projectDir = resolveProjectDir(workspaceRoot, projectArg, currentPageId);
+    const projectDir = resolveProjectDir(
+      workspaceRoot,
+      projectArg,
+      currentPageId,
+      activePlatform,
+    );
     return this.loadProjectDir(projectDir);
   }
 

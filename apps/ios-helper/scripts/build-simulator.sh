@@ -18,7 +18,48 @@ XCODE_RAW="$(xcodebuild -version | awk 'NR==1{ver=$2} NR==2{bld=$NF} END{printf 
 XCODE_TAG="$(printf '%s' "${XCODE_RAW}" | tr -cs 'A-Za-z0-9._-' '-' | sed 's/^-//; s/-$//')"
 XCODE_TAG="${XCODE_TAG:-unknown}"
 
-DEFAULT_CACHE_DIR="${HOME}/.TEA/ios-helper/${HELPER_VERSION}-${HOST_ARCH}-${XCODE_TAG}"
+compute_source_hash() {
+  python3 - "${IOS_HELPER_DIR}" <<'PY'
+import hashlib, os, sys
+
+root = sys.argv[1]
+tracked_dirs = [
+    os.path.join(root, "Host"),
+    os.path.join(root, "Runner"),
+    os.path.join(root, "Packages", "TeaIosCore", "Sources"),
+]
+tracked_files = [
+    os.path.join(root, "Packages", "TeaIosCore", "Package.swift"),
+    os.path.join(root, "TeaIosHelper.xcodeproj", "project.pbxproj"),
+]
+exts = (".swift", ".plist", ".pbxproj")
+
+paths = []
+for d in tracked_dirs:
+    if os.path.isdir(d):
+        for dirpath, dirnames, filenames in os.walk(d):
+            dirnames.sort()
+            for fn in sorted(filenames):
+                if fn.endswith(exts):
+                    paths.append(os.path.join(dirpath, fn))
+for f in tracked_files:
+    if os.path.isfile(f):
+        paths.append(f)
+
+unique_rel = sorted({os.path.relpath(p, root).replace(os.sep, "/") for p in paths})
+h = hashlib.sha256()
+for rel in unique_rel:
+    h.update(rel.encode("utf-8"))
+    h.update(b"\0")
+    with open(os.path.join(root, rel), "rb") as fh:
+        h.update(fh.read())
+    h.update(b"\0")
+print(h.hexdigest()[:12])
+PY
+}
+
+SOURCE_HASH="$(compute_source_hash)"
+DEFAULT_CACHE_DIR="${HOME}/.TEA/ios-helper/${HELPER_VERSION}-${HOST_ARCH}-${XCODE_TAG}-${SOURCE_HASH}"
 CACHE_DIR="${TEA_IOS_HELPER_CACHE_DIR:-${DEFAULT_CACHE_DIR}}"
 PRODUCTS_DIR="${CACHE_DIR}/Build/Products"
 
@@ -31,7 +72,7 @@ for arg in "$@"; do
     -h|--help)
       echo "Usage: $(basename "$0") [--force]"
       echo "Builds unsigned iOS Simulator TeaIosHelperUITests test products into:"
-      echo "  \${TEA_IOS_HELPER_CACHE_DIR:-~/.TEA/ios-helper/<version>-<arch>-<xcode>}"
+      echo "  \${TEA_IOS_HELPER_CACHE_DIR:-~/.TEA/ios-helper/<version>-<arch>-<xcode>-<hash>}"
       exit 0
       ;;
     *)

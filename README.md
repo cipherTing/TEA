@@ -287,7 +287,7 @@ cp -R skills/tea skills/tea-archive ~/.claude/skills/
 | **会话信息** | `tea.getCapabilities()` |
 | **应用与链接** | `tea.listApps()`、`tea.openApp()`、`tea.openUrl()`、`tea.closeApp()` |
 | **观察与等待** | `tea.uiTree()`、`tea.findElements()`、`tea.screenshot()`、`tea.waitTransient()` |
-| **交互操作** | `tea.click()`、`tea.inputText()`、`tea.paste()`、`tea.swipe()`、`tea.pressKey()` |
+| **交互操作** | `tea.click()`、`tea.inputText()`、`tea.setClipboard()`、`tea.swipe()`、`tea.pressKey()` |
 | **视觉定位** | `tea.fastFindByImage()` *（可选，需配置 `JEV_*`）* |
 | **档案查询** | `tea.map.overview()`、`tea.map.inspect()`、`tea.map.route()` |
 | **辅助函数** | `parseTree(snap)`、`inspect(...values)`、`console.*`、`setTimeout` / `clearTimeout` |

@@ -53,6 +53,8 @@ TEA（Test Engineer Anything）：面向 App 的自动化测试与操作框架�
 长期保留的研究参考放在 `docs/research/`，与本目录的已实现开发说明分开：
 
 - [App Map 图谱与执行设计调研](../research/app-map-graph-and-execution-design.md)：记录两层 App 地图拓扑与执行编排的调研设计背景。
+- [iOS 自动化测试生态与底层技术客观调研存档](../research/ios-automation-ecosystem-survey.md)：高星活跃 iOS 自动化项目技术差异、4 条底层机制、模拟器与真机分发模式及双端无障碍差异客观记录（不含选型倾向）。
+- [iOS 模拟器底层机制、分发模式与轻度界面树深度调研报告](../research/ios-deep-dive-mechanisms-distribution-tree.md)：基于 Context7 与源码核查的 Maestro、Appium/WDA、`mobile-mcp`/`devicekit-ios`、Midscene、AXe 机制实证（不含选型倾向）。
 - [Jev-ultrafast 的历史维护与状态回填](../research/jev-ultrafast-history.md)：记录上游源码做法与 TEA 后续候选设计，不代表短流程执行器已经实现。
 - [TEA 测试 Skill 的调研依据](../research/tea-skill-sources.md)：保留工作流与 fast 使用案例的来源及改写边界。
 

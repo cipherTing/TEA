@@ -60,12 +60,14 @@ export class TeaServer {
     return {
       activeWorkspace: active?.workspaceDir ?? null,
       clientRoot: this.clientRoot,
-      currentPage: active?.currentPage ?? null,
+      activePlatform: active?.platform ?? null,
+      currentPage: active?.platform === "android" ? active.currentPage : null,
+      currentApp: active?.platform === "ios" ? active.currentApp : null,
     };
   }
 
   async dispose(): Promise<void> {
-    this.sessions.stop();
+    await this.sessions.stopAsync();
     await this.repl.dispose();
   }
 }

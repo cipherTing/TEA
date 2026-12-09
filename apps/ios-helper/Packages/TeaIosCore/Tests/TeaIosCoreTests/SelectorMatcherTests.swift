@@ -476,4 +476,66 @@ final class SelectorMatcherTests: XCTestCase {
         )
         XCTAssertFalse(formatted.contains("Secret Hidden"))
     }
+
+    func testVisibleOnlyActionMatchingIgnoresOffscreenDuplicates() {
+        let onScreenBtn = IosUiNode(
+            elementType: "Button",
+            label: "Buy",
+            identifier: "btn_buy_visible",
+            frame: IosRectPt(x: 20, y: 200, width: 120, height: 44),
+            isHittable: true
+        )
+        let offScreenBtn = IosUiNode(
+            elementType: "Button",
+            label: "Buy",
+            identifier: "btn_buy_offscreen",
+            frame: IosRectPt(x: 20, y: 700, width: 120, height: 44),
+            isHittable: false
+        )
+        let table = IosUiNode(
+            elementType: "Table",
+            frame: IosRectPt(x: 0, y: 100, width: 393, height: 400),
+            children: [onScreenBtn, offScreenBtn]
+        )
+        let win = IosWindowSnapshot(
+            appId: "com.demo.list",
+            type: .app,
+            layer: 1,
+            boundsPt: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+            focused: true,
+            root: IosUiNode(
+                elementType: "Application",
+                frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+                children: [table]
+            )
+        )
+
+        // Action matching (visibleOnly: true) matches only the viewport-visible button and avoids false ambiguity.
+        let actionOutcome = SelectorMatcher.match(
+            selector: ElementSelector(text: "Buy"),
+            windows: [win],
+            scale: 2,
+            screenWidthPx: 786,
+            screenHeightPx: 1704,
+            visibleOnly: true
+        )
+        guard case .matched(let matchedVisible) = actionOutcome else {
+            return XCTFail("Expected single visible match, got \(actionOutcome)")
+        }
+        XCTAssertEqual(matchedVisible.node.identifier, "btn_buy_visible")
+
+        // Discovery matching (visibleOnly: false) retains all matches including off-screen duplicates for find_elements.
+        let discoveryOutcome = SelectorMatcher.match(
+            selector: ElementSelector(text: "Buy"),
+            windows: [win],
+            scale: 2,
+            screenWidthPx: 786,
+            screenHeightPx: 1704,
+            visibleOnly: false
+        )
+        guard case .ambiguous(let allMatches, _) = discoveryOutcome else {
+            return XCTFail("Expected both visible and off-screen matches when visibleOnly=false, got \(discoveryOutcome)")
+        }
+        XCTAssertEqual(allMatches.count, 2)
+    }
 }

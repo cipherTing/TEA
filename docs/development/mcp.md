@@ -6,7 +6,7 @@ TEA MCP Server 在 `tools/list` 中暴露 **5 个顶层工具**，全仓统一�
 
 | 工具 | 职责 | 会话要求 |
 |---|---|---|
-| `preflight` | 按目标 `platform`（当前 `PlatformSchema` 仍仅暴露 `["android"]`，待 iOS 模拟器实测验证后开放 `"ios"`）经 `provider.prepare()` 锚定设备并完成权限检查，创建测试会话与 `runs/<id>/`（`trace.jsonl`、`shots/`、`trees/`、`logs/`）并写入 `session_start`，仅返回精简会话信息（含 `run_id`、`started_at`、`platform`）、路径、警告与 `<system-reminder>`（不再拼接大段 API 手册）；若替换了未 `landing` 的残留会话则记入旧会话 `session_end(replaced)`、保留其目录记录并重置 REPL、注入 `<system-reminder>` | 无（创建会话） |
+| `preflight` | 按目标 `platform`（`PlatformSchema` 支持 `"android"` 与 `"ios"`）经 `provider.prepare()` 锚定设备并完成准备检查，创建测试会话与 `runs/<id>/`（`trace.jsonl`、`shots/`、`trees/`、`logs/`）并写入 `session_start`，仅返回精简会话信息（含 `run_id`、`started_at`、`platform`）、路径、警告与 `<system-reminder>`（不再拼接大段 API 手册）；若替换了未 `landing` 的残留会话则记入旧会话 `session_end(replaced)`、保留其目录记录并重置 REPL、注入 `<system-reminder>` | 无（创建会话） |
 | `landing` | 结束活跃设备测试会话：通知设备侧收尾、拉取尾部事件、写入精简 `session_end`、保留 `runs/<id>/` 全量记录（不删除 `trace.jsonl`、`shots/`、`trees/`、`logs/`）、关闭会话并清空 REPL，返回 `run_id`、`started_at`、`ended_at`、`duration_s`、`goal`、产物路径（含 `shots_dir`、`trees_dir`、`logs_dir`）与指向 TEA Skill 收尾流程的 `<system-reminder>`（不耦合调用 `check_notes.py`） | 必须已有会话 |
 | `tea_get_api_reference` | 纯只读平台速查接口（接受可选 `platform` 参数）：存在活跃会话时以活跃会话平台为准（若请求 `platform` 不一致则忽略并在开头附加 Platform Mismatch Notice，同时写入 `trace.jsonl`）；离线传 `platform` 返回对应平台文档；离线且未传 `platform` 返回 `[invalid_argument]`。返回紧凑 `tea.*` TS 签名、参数范围、Worker 全局辅助、平台差异、通用编排模式与错误恢复表 | 无（离线需传 `platform`） |
 | `tea_run_code` | 在隔离持久 REPL 中运行 TS/JS 编排代码（全异步 `tea.*`、同步全局 `parseTree`、受控 `setTimeout`、`inspect` 与 `console.*`），返回 `status`（报错时附 `error:`）、按时间交错的 Run 级 `timeline:`（`inspect` 附图内联紧跟对应行）与条件 `<system-reminder>` | 本地档案查询无需会话；设备能力需会话 |
@@ -44,12 +44,12 @@ TEA MCP Server 在 `tools/list` 中暴露 **5 个顶层工具**，全仓统一�
 ### 顶层全局辅助（非 `tea.*`）
 
 - `inspect(...values)` / `console.*`：在调用时刻向 `timeline:` 输出选定文本、格式化数据（字符串原样，其他值无上限 `util.inspect`）与截图句柄（含嵌套在数组、对象、`Map`、`Set` 中的句柄，内联附带图片块）；`console.*` 输出与文字 `inspect` 等价。
-- `parseTree(input: string | { tree: string })` → `ParsedUiTree`（**同步本地解析**；由 `tree-parser.ts` `TREE_PARSER_JS_SOURCE` 单一真源提供，保留 `.parent`/`.children`/`.depth` 层级，`.parent` 非可枚举防止循环 JSON；暴露 `.width`/`.height`/`.rotation`、`.windows`（`{ type, layer, bounds, focused }`）、`.roots`、节点 `.bounds`（`.left`/`.top`/`.right`/`.bottom`/`.width`/`.height`/`.center`）、`.visible`、`.clipped` / `.clippedEdges`、通用状态标志（`.disabled`/`.checked`/`.focused`/`.selected`/`.password`）、通用元数据（`.tag`/`.appId`/`.label`/`.text`/`.id`/`.hint`）、平台扩展字段（Android：`.clickable`/`.longClickable`/`.checkable`/`.focusable`/`.inputType`；iOS：`.hittable`/`.value`）与 `.find(pred)` / `.filter(pred)`）。
+- `parseTree(input: string | { tree: string })` → `ParsedUiTree`（**同步本地解析**；由 `tree-parser.ts` `TREE_PARSER_JS_SOURCE` 单一真源提供，按当前会话平台分叉解析，保留 `.parent`/`.children`/`.depth` 层级，`.parent` 非可枚举防止循环 JSON；暴露 `.width`/`.height`/可选 `.rotation`（未知朝向时省略）、`.windows`（`{ type, layer, bounds, focused }`）、`.roots`、节点 `.bounds`（`.left`/`.top`/`.right`/`.bottom`/`.width`/`.height`/`.center`）、`.visible`、`.clipped` / `.clippedEdges`、通用状态标志（`.disabled`/`.checked`/`.focused`/`.selected`/`.password`）、通用元数据（`.tag`/`.appId`/`.label`/`.text`/`.id`/`.hint`）、平台扩展字段（Android：`.clickable`/`.longClickable`/`.checkable`/`.focusable`/`.inputType`；iOS：`.value`，不附加 Android 字段）与 `.find(pred)` / `.filter(pred)`）。
 - `setTimeout(fn, ms?, ...args)` / `clearTimeout(id)`：受控定时器（用于切后台停留等显式定时场景；异步界面等待优先用选择器内置 `timeoutMs` 或 `waitTransient`，禁止短间隔轮询 `uiTree`）。
 
 ### 1. 自省（离线可用）
 
-- `tea.getCapabilities()` → `{ platform, activeSession, currentPage, runDir, visionConfigured, supportedKeys, supportsAppEntry, supportsInputAppend, methods }`（动态读取当前会话 `provider.capabilities()`；离线时 `platform: null`、`activeSession: false`、`supportedKeys: []`、`supportsAppEntry: false`、`supportsInputAppend: false`）
+- `tea.getCapabilities()` → `{ platform, activeSession, currentPage | currentApp, runDir, visionConfigured, supportedKeys, supportsAppEntry, supportsInputAppend, methods }`（动态读取当前会话 `provider.capabilities()`；Android 返回 `currentPage`，iOS 返回 `currentApp`；离线时 `platform: null`、`activeSession: false`、`currentPage: null`、`supportedKeys: []`、`supportsAppEntry: false`、`supportsInputAppend: false`）
 
 ### 2. 应用生命周期与深链
 
@@ -60,13 +60,13 @@ TEA MCP Server 在 `tools/list` 中暴露 **5 个顶层工具**，全仓统一�
 
 ### 3. 观察与瞬态等待（观察均纯只读，绝不轮询事件或修改事件基线）
 
-- `tea.uiTree(opts?: { includeSystemUi?: boolean })` → `{ page: string | null, tree: string, savedPath: string }`
+- `tea.uiTree(opts?: { includeSystemUi?: boolean })` → `{ page | app: string | null, tree: string, savedPath: string }`（Android 返回 `page`，iOS 返回 `app`）
   - 每次调用自动落盘至 `runs/<id>/trees/NNNN-uitree.txt`，并在 `timeline:` 记一行（路径、行数及延后时长）。
   - **500ms 成本护栏**：会话级记录上一次 `uiTree()` 的返回时刻（动作调用不清零计时器），相邻调用间隔不足 `500ms` 时，运行时在抓树前自动等待剩余时间（支持取消、不报错），并在 `timeline:` 标注 `delayed X.Xs by uiTree throttle`、在 `<system-reminder>` 中提示最小间隔与等待时长、在 `trace.jsonl` 记录 `delayed_ms`；禁止在循环中短间隔轮询 `uiTree()`，动作后读一次确认结果，等待异步加载优先使用带 `timeoutMs` 的选择器动作或 `waitTransient(...)`。
   - `includeSystemUi` 始终剔除无障碍覆盖层（`TYPE_ACCESSIBILITY_OVERLAY`）；默认 `false` 仅剔除未聚焦的系统窗口（`TYPE_SYSTEM && !isFocused && !isActive`，如常驻状态栏、导航栏等），保留全部应用窗口、弹窗、权限框、输入法与获得焦点的系统面板；`true` 时一并保留未聚焦的系统窗口。
-  - 紧凑树首行为 `[WxH rotation=R]`（`R` 为顺时针角度 `0` / `90` / `180` / `270`），使用平台中立属性 `app-id="..."` 与 `label="..."`，不混入瞬态提示行（Toast 与通知全部作为设备事件进入时间线）；仅存在多个窗口时按 Z-order 降序输出 `[window type=... layer=N bounds=[x1,y1][x2,y2] focused]` 头；部分超屏节点输出方向性 `clipped=<edges>`，完全超屏兄弟按方向折叠为 `... off-screen <dir> (N): "..."`；**不再对外输出 `scroll=` / `scrollable`**。同步更新最新观察页与 `ObservationState.geometry`。
+  - 紧凑树首行为 `[WxH rotation=R]`（`R` 为顺时针角度 `0` / `90` / `180` / `270`；朝向未知时省略为 `[WxH]`），使用平台中立属性 `app-id="..."` 与 `label="..."`，不混入瞬态提示行（Toast 与通知全部作为设备事件进入时间线）；仅存在多个窗口时按 Z-order 降序输出 `[window type=... layer=N bounds=[x1,y1][x2,y2] focused]` 头；部分超屏节点输出方向性 `clipped=<edges>`，完全超屏兄弟按方向折叠为 `... off-screen <dir> (N): "..."`；超限裁剪树在末尾输出 `... truncated (...)`；**不再对外输出 `scroll=` / `scrollable`**。同步更新最新观察页/应用与 `ObservationState.geometry`。
   - Android `page()` 仅执行单次按 API 级别在设备端 `grep` 过滤的 `dumpsys window displays/windows`，无焦点时返回显式 `null`。
-- `tea.findElements(selector: Selector & { includeSystemUi?: boolean; limit?: number })` → `{ page: string | null, matches, count }`（与 `uiTree` 共用窗口选择语义；0 命中时正常返回 `{ page, matches: "", count: 0 }` 而非抛 `element_not_found`，仅选择器非法报 `invalid_selector` 或有命中但 `matchIndex` 越界报 `element_index_out_of_range`；不冗余轮询 `provider.page()`，直接复用 `session.currentPage`；`timeline:` 记匹配数摘要）
+- `tea.findElements(selector: Selector & { includeSystemUi?: boolean; limit?: number })` → `{ page | app: string | null, matches, count }`（与 `uiTree` 共用窗口选择语义；0 命中时正常返回 `{ page | app, matches: "", count: 0 }` 而非抛 `element_not_found`，仅选择器非法报 `invalid_selector` 或有命中但 `matchIndex` 越界报 `element_index_out_of_range`；不冗余轮询 `provider.page()`，直接复用当前前景状态；`timeline:` 记匹配数摘要）
 - `tea.screenshot()` → `ScreenshotHandle`（每次调用自动存盘至 `runs/<id>/shots/NNNN-screenshot.jpg`、在 `timeline:` 记路径与尺寸并登记于 `Session.issuedShots`，仅在传给 `inspect(...)` 时附带像素；同步记录 `ObservationState.geometry`；Android `sdkInt < 30` 固定走 `adb exec-out screencap -p`，`>= 30` 固定走 Helper `/screenshot`，运行期不跨路径偷换）
 - `tea.waitTransient({ matchText, matchMode?, timeoutMs? })` → `{ matched: true, timedOut: false, kind: "toast" | "notification", text, elapsedMs } | { matched: false, timedOut: true, elapsedMs }`（事件驱动等待系统瞬态反馈，零 `uiTree` 轮询；`timeline:` 记命中状态与文字；`matchMode` 默认 `"contains"`，`"regex"` 经 `portablePattern` 校验转译；`timeoutMs` 范围 `100..5000` 默认 `3000`；正常超时绝不抛错以便脚本分支；自绘在常规控件树里的提示仍用 `uiTree()` / `findElements()`）
 
@@ -75,12 +75,12 @@ TEA MCP Server 在 `tools/list` 中暴露 **5 个顶层工具**，全仓统一�
 通用选择器 `Selector`（**严格单拼写 camelCase**，所有 `tea.*` 均执行未知选项白名单校验，传入拼错字段或旧下划线别名立即报 `[invalid_argument]` 并列出允许字段）：`matchText`、`matchLabel`、`matchType`（Android 同时匹配完整类名与末段短类名，与 `uiTree` 短标签一致）、`matchId`、`anchorText`（必须搭配其他 `match*`）、`matchIndex`、`matchMode`（**默认 `"contains"`**，支持 `"contains" | "exact" | "regex"`，其中 `"regex"` 经 `portablePattern` 校验转译）。
 
 - `tea.click(selector | [x, y] | { x, y, unit?, description?, longPress?, durationMs?, expectedWidth?, expectedHeight? } | FastFindResult, coordOpts?)` → `{ dispatched: true, detail?, warning? }`（坐标与视觉定位结果默认自动附带最近观察尺寸做 `screen_geometry_changed` 防护）
-- `tea.inputText({ value, includeSystemUi?, append?, timeoutMs?, ...selector })` → `{ dispatched: true, detail?, warning? }`（按 `provider.capabilities().supportsInputAppend` 校验 `append`：不支持时传 `append` 直接报 `[invalid_argument]`；无论是否传入选择器，均按 `timeoutMs` 等待可编辑输入焦点就绪；Android 仅走无障碍 `ACTION_SET_TEXT`，传 `value: ""` 即原子清空，若控件不支持无障碍设值则返回 `set_text_rejected` 或 `not_editable`，绝不偷偷修改剪贴板或退回按键流）
-- `tea.paste(text: string | { text: string })` → `{ dispatched: true, detail?, warning? }`（**显式剪贴板粘贴通道**：写入剪贴板并触发粘贴，明示修改剪贴板，通吃 WebView / 自绘框与非 ASCII 文本）
-- `tea.swipe(opts)` → `{ dispatched: true, detail?, warning? }`（**全系统唯一滑动原语**，移除 `swipeTo` 与 `scrollUntilVisible`；若设备端安全区裁剪返回 `warning`，透传到 `ActionResult.warning` 与 `timeline:`）：
-  - **形态 1（方向滑）**：`{ direction: "up" | "down" | "left" | "right" /* 手指移动方向 */, within?: Selector | { left, top, right, bottom, unit?: "px" | "percent" }, distance?: number /* 10..90，默认 50 */, durationMs?: number /* 50..5000，缺省按像素行程自适应防惯性 350/550/800/900ms */, includeSystemUi?: boolean }`（垂直方向默认取容器宽 `60%` 避开边缘返回与字母索引条；水平取 `y = 50%`；全部转像素 `x1,y1,x2,y2,duration` 下发至 Helper `/swipe`）；
-  - **形态 2（显式起止点拖拽）**：`{ from: [x1, y1], to: [x2, y2], unit?: "px" | "percent" /* 默认 "px" */, durationMs?: number /* 50..5000，缺省自适应防惯性 */ }`。
-- `tea.pressKey(key: PressKey | { key: PressKey, count? }, opts?: { count?: number })` → `{ dispatched: true, detail?, warning? }`（按 `provider.capabilities().supportedKeys` 动态校验，不支持的按键立即报 `unsupported_key`；Android 支持 `home` / `enter` / `backspace` / `back` / `recents` / `notifications`，其中 `back` / `home` / `recents` / `notifications` 走 Helper 全局动作，`enter` / `backspace` 直接走系统按键 `KEYCODE_ENTER` / `KEYCODE_DEL`，支持 `count: 1..200` 重复退格或换行，零跨通道降级）
+- `tea.inputText({ value, includeSystemUi?, append?, timeoutMs?, ...selector })` → `{ dispatched: true, detail?, warning? }`（按 `provider.capabilities().supportsInputAppend` 校验 `append`：不支持时传 `append` 直接报 `[invalid_argument]`；Android 仅走无障碍 `ACTION_SET_TEXT`，无论是否传选择器均按 `timeoutMs` 等待可编辑焦点就绪，传 `value: ""` 即原子清空，若控件不支持无障碍设值则返回 `set_text_rejected` 或 `not_editable`，绝不偷偷修改剪贴板或退回按键流；iOS 走一次性私有键盘事件合成，带选择器时定位、未聚焦则点击并在短暂等待后重匹配确认目标仍在再派发，不带选择器时直接派发键盘事件，均不保证输入必然生效、需后续观察核验）
+- `tea.setClipboard(text: string | { text: string })` → `{ dispatched: true, detail?, warning? }`（**双端通用纯剪贴板写入原语**：仅把明文写入设备系统剪贴板，零 UI 副作用；Android 聚焦输入框后衔接 `tea.pressKey("paste")` 完成粘贴，iOS 点击或长按输入框在系统编辑菜单点 `"Paste"`/`"粘贴"` 完成粘贴）
+- `tea.swipe(opts)` → `{ dispatched: true, detail?, warning? }`（**全系统唯一滑动原语**，移除 `swipeTo` 与 `scrollUntilVisible`）：
+  - **形态 1（方向滑）**：`{ direction: "up" | "down" | "left" | "right" /* 手指移动方向 */, within?: Selector | { left, top, right, bottom, unit?: "px" | "percent" }, distance?: number /* 10..90，默认 50 */, durationMs?: number /* 50..5000，缺省按像素行程自适应 350/550/800/900ms */, includeSystemUi?: boolean }`（垂直方向默认取容器宽 `60%` 避开边缘返回与字母索引条；水平取 `y = 50%`；全部转像素 `x1,y1,x2,y2,duration` 下发至 Helper `/swipe`）；
+  - **形态 2（显式起止点拖拽）**：`{ from: [x1, y1], to: [x2, y2], unit?: "px" | "percent" /* 默认 "px" */, durationMs?: number /* 50..5000，缺省按像素行程自适应 */ }`。
+- `tea.pressKey(key: PressKey | { key: PressKey, count? }, opts?: { count?: number })` → `{ dispatched: true, detail?, warning? }`（按 `provider.capabilities().supportedKeys` 动态校验，不支持的按键立即报 `unsupported_key`；Android 支持 `home` / `enter` / `backspace` / `paste` / `back` / `recents` / `notifications`，其中 `back` / `home` / `recents` / `notifications` 走 Helper 全局动作，`enter` / `backspace` / `paste` 直接走系统按键 `KEYCODE_ENTER` / `KEYCODE_DEL` / `KEYCODE_PASTE` 并支持 `count: 1..200`；iOS 支持 `home` / `enter` / `backspace`）
 
 ### 5. 亚秒级视觉元素定位（受 `JEV_*` 环境变量门控）
 
@@ -111,7 +111,7 @@ TEA MCP Server 在 `tools/list` 中暴露 **5 个顶层工具**，全仓统一�
   - `screenshot`：`runs/<id>/shots/NNNN-screenshot.jpg (WxH)`
   - `findElements` / `waitTransient` / `fastFindByImage`：单行匹配数 / 命中文字 / 坐标摘要
 - **`inspect` / `console.*` 行**：在调用时间点展开，多行内容缩进挂在下方；截图（含嵌套在数组、对象、`Map`、`Set` 中）显示 `[image N: runs/<id>/shots/NNNN-screenshot.jpg]` 并在该行后内联返回对应 MCP 图片块。
-- **设备事件行**：包含 `user_interaction`（Android 被动采集的人工物理触摸/按键）、`page_changed`、非页面 `window_changed`（类名属于当前页或本会话见过的页面时从时间线过滤，保留弹窗与浮层）、`toast`、`notification`（不按 App 过滤，1.5s 同内容回声去重）、`keyboard_shown`/`keyboard_hidden`、`crash`、`anr`、`watchdog`、`process_died` 等；被过滤的页面回声事件仍完整写入 `trace.jsonl`。
+- **设备事件行**：包含 `user_interaction`（Android 被动采集的人工物理触摸/按键）、`page_changed`（Android Activity 切换）、`app_changed`（iOS 前台应用切换）、非页面 `window_changed`（类名属于当前页或本会话见过的页面时从时间线过滤，保留弹窗与浮层）、`toast`、`notification`（不按 App 过滤，1.5s 同内容回声去重）、`keyboard_shown`/`keyboard_hidden`、`crash`、`anr`、`watchdog`、`process_died` 等；被过滤的页面回声事件仍完整写入 `trace.jsonl`。
 
 ```text
 status: ok (3.8s)
@@ -136,8 +136,8 @@ timeline:
 | `element_not_found` | 当前树未命中；检查 `tea.uiTree()`（应用窗口、弹窗、权限框、输入法与聚焦的系统面板默认已包含，仅需检查未聚焦的系统栏/覆盖层如常驻状态栏或导航栏时传 `includeSystemUi: true`）、尝试 `tea.swipe({ direction: "up" })` 或改用 `tea.fastFindByImage(...)` / 坐标点击 |
 | `ambiguous_element` | 多个控件命中同一选择器；用 `anchorText`、`matchId`、`matchLabel`、`matchType` 或 `matchMode: "exact"` 缩窄条件，检查 `uiTree()`/`findElements()` 后指定 `matchIndex`，或通过视觉/坐标消歧 |
 | `no_focus` | 无聚焦输入框；传选择器或先点击输入域 |
-| `set_text_rejected` / `not_editable` | 控件拒绝或不支持直接文本输入；聚焦后改用 `tea.paste(text)` |
-| `clipboard_failed` | 剪贴板写入失败；核实会话状态并重试或改用 `tea.inputText` |
+| `set_text_rejected` / `not_editable` | 控件拒绝或不支持直接文本输入；聚焦后用 `tea.setClipboard(text)` 写入剪贴板再粘贴（Android 衔接 `tea.pressKey("paste")`，iOS 通过系统编辑菜单点粘贴） |
+| `clipboard_failed` | 剪贴板写入失败；核实会话状态并重试 `tea.setClipboard(text)` 或改用 `tea.inputText` |
 | `key_failed` | 按键派发被拒绝；观察界面状态后重试 |
 | `unsupported_key` | 请求的按键不被当前平台支持；通过 `tea.getCapabilities()` 查看 `supportedKeys` 并改用支持按键或界面控件 |
 | `display_metrics_unavailable` | 读取物理屏幕尺寸失败；确认解锁亮屏并重试或重新 `preflight` |

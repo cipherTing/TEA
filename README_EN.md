@@ -287,7 +287,7 @@ Audit and organize the App Map in this workspace: fix misplaced routes, group no
 | **Session Info** | `tea.getCapabilities()` |
 | **Apps &amp; Links** | `tea.listApps()`, `tea.openApp()`, `tea.openUrl()`, `tea.closeApp()` |
 | **Observe &amp; Wait** | `tea.uiTree()`, `tea.findElements()`, `tea.screenshot()`, `tea.waitTransient()` |
-| **Interactions** | `tea.click()`, `tea.inputText()`, `tea.paste()`, `tea.swipe()`, `tea.pressKey()` |
+| **Interactions** | `tea.click()`, `tea.inputText()`, `tea.setClipboard()`, `tea.swipe()`, `tea.pressKey()` |
 | **Visual Locate** | `tea.fastFindByImage()` *(optional, requires `JEV_*`)* |
 | **App Map Queries** | `tea.map.overview()`, `tea.map.inspect()`, `tea.map.route()` |
 | **Helpers** | `parseTree(snap)`, `inspect(...values)`, `console.*`, `setTimeout` / `clearTimeout` |

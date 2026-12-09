@@ -238,7 +238,6 @@ function createMockSimHarness(opts?: {
       height_pt: 852,
       scale: 3,
       rotation: 0,
-      safe_area: { top: 177, bottom: 102, left: 0, right: 0 },
     },
   ];
   let cachedXctestrun = opts?.cachedXctestrun ?? true;
@@ -248,7 +247,7 @@ function createMockSimHarness(opts?: {
     home,
     ".TEA",
     "ios-helper",
-    "0.1.0-arm64-26.0-17A324",
+    "0.1.0-arm64-26.0-17A324-e3b0c44298fc",
     "Build",
     "Products",
   );
@@ -383,13 +382,13 @@ function createMockSimHarness(opts?: {
       }
       if (pathname === "/tree") {
         return new Response(
-          '[1179x2556 rotation=0]\n[window type=app layer=1 bounds=[0,0][1179,2556] focused]\n- Application app-id="com.example.Demo" [0,0][1179,2556]\n  - TextField id="email_field" text="alice@example.com" hint="Email" focused [60,300][1119,420]\n  - Switch id="opt_in" value="1" checked hittable [60,460][200,540]\n  - Button label="Continue" hittable [60,600][1119,720]',
+          '[1179x2556 rotation=0]\n[window type=app layer=1 bounds=[0,0][1179,2556] focused]\n- Application app-id="com.example.Demo" [0,0][1179,2556]\n  - TextField id="email_field" text="alice@example.com" hint="Email" focused [60,300][1119,420]\n  - Switch id="opt_in" value="1" checked [60,460][200,540]\n  - Button label="Continue" [60,600][1119,720]',
           { status: 200 },
         );
       }
       if (pathname === "/find_elements") {
         return new Response(
-          '[1179x2556 rotation=0]\n- Button label="Continue" hittable [60,600][1119,720]',
+          '[1179x2556 rotation=0]\n- Button label="Continue" [60,600][1119,720]',
           { status: 200 },
         );
       }
@@ -524,8 +523,8 @@ describe("IosSimulatorProvider helpers and provider", () => {
       cachedXctestrun: false,
       pingSequence: [
         new Error("ECONNREFUSED"),
-        { ok: true, service: "tea-ios-helper", tokenSet: false, width_pt: 393, height_pt: 852, scale: 3, rotation: 0, safe_area: { top: 177, bottom: 102, left: 0, right: 0 } },
-        { ok: true, service: "tea-ios-helper", tokenSet: true, width_pt: 393, height_pt: 852, scale: 3, rotation: 0, safe_area: { top: 177, bottom: 102, left: 0, right: 0 } },
+        { ok: true, service: "tea-ios-helper", tokenSet: false, width_pt: 393, height_pt: 852, scale: 3, rotation: 0 },
+        { ok: true, service: "tea-ios-helper", tokenSet: true, width_pt: 393, height_pt: 852, scale: 3, rotation: 0 },
       ],
     });
     const missProvider = new IosSimulatorProvider(missHarness.deps);
@@ -537,7 +536,7 @@ describe("IosSimulatorProvider helpers and provider", () => {
     expect(conn.scale).toBe(3);
     expect(conn.widthPx).toBe(1179);
     expect(conn.heightPx).toBe(2556);
-    expect(conn.safeArea).toEqual({ top: 177, bottom: 102, left: 0, right: 0 });
+    expect("safeArea" in conn).toBe(false);
     expect(missHarness.execCalls.some((c) => c.file === "bash" && c.args[0]?.endsWith("build-simulator.sh"))).toBe(true);
     expect(missHarness.spawnCalls).toHaveLength(1);
     expect(missHarness.spawnCalls[0]!.command).toBe("xcodebuild");
@@ -661,26 +660,24 @@ describe("IosSimulatorProvider helpers and provider", () => {
     ).toBe(true);
   });
 
-  it("paste() pipes UTF-8 CJK text to simctl pbcopy and sends POST /key { key: 'paste' }", async () => {
+  it("setClipboard() pipes UTF-8 text to simctl pbcopy without dispatching /key", async () => {
     const harness = createMockSimHarness();
     const provider = new IosSimulatorProvider(harness.deps);
     const { connection } = await provider.prepare();
 
-    const cjk = "中文输入测试 🚀";
-    const res = await provider.paste(connection, cjk);
-    expect(res).toContain("pasted");
+    const text = "中文输入测试 🚀";
+    const res = await provider.setClipboard(connection, text);
+    expect(res).toContain("clipboard set");
 
     const pbCall = harness.execCalls.find((c) => c.args[1] === "pbcopy");
     expect(pbCall?.args).toEqual(["simctl", "pbcopy", "SIM-UDID-1"]);
-    expect(pbCall?.input).toBe(cjk);
+    expect(pbCall?.input).toBe(text);
 
     const keyCall = harness.fetchCalls.find((f) => f.url.endsWith("/key"));
-    expect(keyCall?.method).toBe("POST");
-    expect(keyCall?.headers["X-Tea-Token"]).toBe(connection.token);
-    expect(keyCall?.body).toEqual({ key: "paste" });
+    expect(keyCall).toBeUndefined();
   });
 
-  it("pressKey() forwards home/enter/backspace and rejects back/recents/notifications with unsupported_key", async () => {
+  it("pressKey() forwards home/enter/backspace and rejects paste/back/recents/notifications with unsupported_key", async () => {
     const harness = createMockSimHarness();
     const provider = new IosSimulatorProvider(harness.deps);
     const { connection } = await provider.prepare();
@@ -697,7 +694,7 @@ describe("IosSimulatorProvider helpers and provider", () => {
       { key: "backspace", count: 5 },
     ]);
 
-    for (const unsupported of ["back", "recents", "notifications"] as const) {
+    for (const unsupported of ["paste", "back", "recents", "notifications"] as const) {
       await expect(provider.pressKey(connection, unsupported)).rejects.toMatchObject({
         code: "unsupported_key",
       });
@@ -735,9 +732,8 @@ describe("IosSimulatorProvider helpers and provider", () => {
     });
     expect(edgeRes.warning).toBeUndefined();
 
-    // Helper-generated safe-area clamp warning is returned verbatim without duplication or mutation
-    const helperWarning =
-      "Swipe coordinates clamped to safe area: requested (500,10)->(500,2520), executed (500,177)->(500,2454).";
+    // Helper-generated warning is returned verbatim without duplication or mutation
+    const helperWarning = "Helper gesture notice: synthetic warning on swipe.";
     const warnHarness = createMockSimHarness({
       helperSwipeWarning: helperWarning,
     });
@@ -912,7 +908,7 @@ describe("IosSimulatorProvider helpers and provider", () => {
       "page_changed",
     ]);
 
-    // 401 maps to authentication error without retry; uiSignals degrades gracefully on failure
+    // 401 maps to authentication error without retry; uiSignals surfaces errors honestly instead of returning fake empty signals
     const failingDeps: IosSimDeps = {
       ...harness.deps,
       fetch: async () =>
@@ -926,10 +922,36 @@ describe("IosSimulatorProvider helpers and provider", () => {
       kind: "authentication",
       code: "authentication_failed",
     });
-    expect(await authProvider.uiSignals(connection)).toEqual({
-      nowEpochMs: null,
-      keyboardVisible: null,
-      events: [],
+    await expect(authProvider.uiSignals(connection)).rejects.toMatchObject({
+      kind: "authentication",
+      code: "authentication_failed",
+    });
+
+    // Malformed /state JSON and unexpected waitTransient kind throw explicit command errors
+    const malformedDeps: IosSimDeps = {
+      ...harness.deps,
+      fetch: async (input) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        if (new URL(url).pathname === "/state") {
+          return new Response("not-json", { status: 200 });
+        }
+        if (new URL(url).pathname === "/wait_transient") {
+          return new Response(
+            JSON.stringify({ ok: true, matched: true, timed_out: false, kind: "toast", text: "Oops", elapsed_ms: 10 }),
+            { status: 200 },
+          );
+        }
+        return harness.deps.fetch(input);
+      },
+    };
+    const malformedProvider = new IosSimulatorProvider(malformedDeps);
+    await expect(malformedProvider.uiSignals(connection)).rejects.toMatchObject({
+      code: "command_failed",
+    });
+    await expect(
+      malformedProvider.waitTransient(connection, { text: "Oops", match_mode: "contains", timeout_ms: 1000 }),
+    ).rejects.toMatchObject({
+      code: "command_failed",
     });
 
     // Early runner exit during /ping stops polling promptly without spinning 60 attempts
@@ -1022,7 +1044,7 @@ describe("IosSimulatorProvider helpers and provider", () => {
     const secondSignals = await provider.uiSignals(connection);
     expect(secondSignals.events).toEqual([]);
 
-    // Even if /state fails inside uiSignals(), events captured during a prior page() call are preserved once
+    // If /state fails inside uiSignals(), the error propagates while previously drained events stay buffered until recovery
     helperEvents.push({
       kind: "notification",
       epoch_ms: 1_765_000_000_600,
@@ -1031,20 +1053,20 @@ describe("IosSimulatorProvider helpers and provider", () => {
     });
     expect(await provider.page(connection)).toBe("com.example.Demo");
     failState = true;
-    const fallbackSignals = await provider.uiSignals(connection);
-    expect(fallbackSignals.events).toHaveLength(1);
-    expect(fallbackSignals.events[0]!.detail).toContain("Preserved on /state error");
+    await expect(provider.uiSignals(connection)).rejects.toThrow();
+    failState = false;
+    const recoveredSignals = await provider.uiSignals(connection);
+    expect(recoveredSignals.events).toHaveLength(1);
+    expect(recoveredSignals.events[0]!.detail).toContain("Preserved on /state error");
     expect((await provider.uiSignals(connection)).events).toEqual([]);
   });
 
   it("perform('swipe') forwards raw coordinates after rotation without redundant /ping refreshes and preserves helper warning", async () => {
-    const landscapeWarning =
-      "Swipe coordinates clamped to safe area: requested (50,600)->(2500,600), executed (141,600)->(2415,600).";
-    const portraitWarning =
-      "Swipe coordinates clamped to safe area: requested (500,10)->(500,2520), executed (500,177)->(500,2454).";
+    const landscapeWarning = "Helper gesture notice: landscape swipe warning.";
+    const portraitWarning = "Helper gesture notice: portrait swipe warning.";
     const harness = createMockSimHarness();
 
-    let currentTree = "[1179x2556 rotation=0]\n- Button label=\"Go\" hittable [0,0][100,100]";
+    let currentTree = "[1179x2556 rotation=0]\n- Button label=\"Go\" [0,0][100,100]";
     let currentJpeg = buildJpegWithMarkers({ width: 1179, height: 2556, includeApp0: true });
     let nextSwipeWarning = landscapeWarning;
 
@@ -1117,7 +1139,7 @@ describe("IosSimulatorProvider helpers and provider", () => {
     expect(landscapeSwipe.warning).toBe(landscapeWarning);
 
     // 2. Rotate back to portrait observed via tree() -> swipe still forwards raw coordinates directly
-    currentTree = "[1179x2556 rotation=0]\n- Button label=\"Go\" hittable [0,0][100,100]";
+    currentTree = "[1179x2556 rotation=0]\n- Button label=\"Go\" [0,0][100,100]";
     nextSwipeWarning = portraitWarning;
     await provider.tree(connection);
 
@@ -1146,8 +1168,7 @@ describe("IosSimulatorProvider helpers and provider", () => {
   it("integrates end-to-end through SessionManager, TeaKernel, ReplManager, and tools.ts for iOS", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-ios-e2e-"));
     const harness = createMockSimHarness({
-      helperSwipeWarning:
-        "Swipe coordinates clamped to safe area: requested (300,10)->(300,2500), executed (300,177)->(300,2454).",
+      helperSwipeWarning: "Helper gesture notice: synthetic warning on swipe.",
     });
     const server = new TeaServer({
       sessions: new SessionManager(() => new IosSimulatorProvider(harness.deps)),
@@ -1205,8 +1226,15 @@ describe("IosSimulatorProvider helpers and provider", () => {
             entryErr = String(e);
           }
 
+          let pasteKeyErr = "";
+          try {
+            await tea.pressKey("paste");
+          } catch (e) {
+            pasteKeyErr = String(e);
+          }
+
           await tea.openApp("com.example.Demo");
-          const pasteRes = await tea.paste("中文测试");
+          const clipRes = await tea.setClipboard("中文测试");
           const swipeRes = await tea.swipe({ from: [300, 10], to: [300, 2500] });
           const notif = await tea.waitTransient({ matchText: "Hello" });
 
@@ -1215,12 +1243,16 @@ describe("IosSimulatorProvider helpers and provider", () => {
             supportedKeys: caps.supportedKeys,
             supportsAppEntry: caps.supportsAppEntry,
             supportsInputAppend: caps.supportsInputAppend,
-            btnHittable: btn?.hittable,
+            hasPasteMethod: "paste" in tea,
+            hasSetClipboardMethod: "setClipboard" in tea,
+            btnHasHittable: btn ? ("hittable" in btn) : null,
+            btnHasClickable: btn ? ("clickable" in btn) : null,
             swValue: sw?.value,
             appendErr,
             backErr,
             entryErr,
-            pasteRes,
+            pasteKeyErr,
+            clipRes,
             swipeRes,
             notif,
           });
@@ -1231,12 +1263,16 @@ describe("IosSimulatorProvider helpers and provider", () => {
       expect(out1).toContain("platform: 'ios'");
       expect(out1).toContain("supportsAppEntry: false");
       expect(out1).toContain("supportsInputAppend: false");
-      expect(out1).toContain("btnHittable: true");
+      expect(out1).toContain("hasPasteMethod: false");
+      expect(out1).toContain("hasSetClipboardMethod: true");
+      expect(out1).toContain("btnHasHittable: false");
+      expect(out1).toContain("btnHasClickable: false");
       expect(out1).toContain("swValue: '1'");
       expect(out1).toContain("[invalid_argument]");
       expect(out1).toContain("[unsupported_key]");
-      expect(out1).toContain("warning: 'Swipe coordinates clamped to safe area: requested (300,10)->(300,2500), executed (300,177)->(300,2454).'");
-      expect(out1).toContain("[warning: Swipe coordinates clamped to safe area: requested (300,10)->(300,2500), executed (300,177)->(300,2454).]");
+      expect(out1).toContain("clipboard set (4 chars)");
+      expect(out1).toContain("warning: 'Helper gesture notice: synthetic warning on swipe.'");
+      expect(out1).toContain("[warning: Helper gesture notice: synthetic warning on swipe.]");
       expect(out1).toContain("kind: 'notification'");
       const e2eSwipeCall = harness.fetchCalls.find((f) => f.url.endsWith("/swipe"));
       expect(e2eSwipeCall?.body).toMatchObject({ x1: 300, y1: 10, x2: 300, y2: 2500 });
@@ -1687,5 +1723,247 @@ describe("IosSimulatorProvider helpers and provider", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("retains Simulator system app .ips crashes when platform === 7 even if header os_version starts with macOS", async () => {
+    const ts = "2026-12-09 10:05:00.000 +0000";
+    const epoch = Date.parse("2026-12-09T10:05:00.000Z");
+    const watermark = epoch - 10_000;
+
+    // Simulator system apps (e.g. Preferences / SpringBoard) live under RuntimeRoot (no device UDID in procPath)
+    // and often carry host macOS os_version in line 1 while payload/header has platform: 7 (PLATFORM_IOSSIMULATOR).
+    const simSystemCrash = makeIpsCrashFixture({
+      bundleId: "com.apple.Preferences",
+      pid: 701,
+      captureTime: ts,
+      platform: 7,
+      osVersion: "macOS 15.3 (24D60)",
+      watchdog: false,
+    });
+    const hostMacCrash = makeIpsCrashFixture({
+      bundleId: "com.apple.finder",
+      pid: 702,
+      captureTime: ts,
+      platform: 1,
+      osVersion: "macOS 15.3 (24D60)",
+      watchdog: false,
+    });
+
+    const harness = createMockSimHarness({
+      ipsFiles: {
+        "Preferences-sim.ips": { content: simSystemCrash, mtimeMs: epoch },
+        "Finder-host.ips": { content: hostMacCrash, mtimeMs: epoch + 1 },
+      },
+    });
+    const provider = new IosSimulatorProvider(harness.deps);
+    const { connection } = await provider.prepare();
+
+    const crashes = await provider.pollCrashes(connection, watermark);
+    expect(crashes.reports.map((r) => ({ app: r.app, pid: r.pid }))).toEqual([
+      { app: "com.apple.Preferences", pid: 701 },
+    ]);
+  });
+
+  it("returns activeApp from uiSignals and excludes dev.tea.ioshelper.* from listApps", async () => {
+    const appsWithHelpers = JSON.stringify({
+      "com.example.Demo": {
+        ApplicationType: "User",
+        CFBundleDisplayName: "Demo App",
+        CFBundleIdentifier: "com.example.Demo",
+      },
+      "dev.tea.ioshelper.host": {
+        ApplicationType: "User",
+        CFBundleDisplayName: "TeaIosHelperHost",
+        CFBundleIdentifier: "dev.tea.ioshelper.host",
+      },
+      "dev.tea.ioshelper.uitests.xctrunner": {
+        ApplicationType: "User",
+        CFBundleDisplayName: "TeaIosHelperUITests-Runner",
+        CFBundleIdentifier: "dev.tea.ioshelper.uitests.xctrunner",
+      },
+    });
+    const harness = createMockSimHarness({ appsPlistJson: appsWithHelpers });
+    harness.statePayload.active_app = "com.apple.Preferences";
+    const provider = new IosSimulatorProvider(harness.deps);
+    const { connection } = await provider.prepare();
+
+    const signals = await provider.uiSignals(connection);
+    expect(signals.activeApp).toBe("com.apple.Preferences");
+
+    const apps = await provider.apps(connection, true);
+    expect(apps.map((a) => a.appId)).toEqual(["com.example.Demo"]);
+    expect(parseSimctlAppsPlistJson(appsWithHelpers, true).map((a) => a.appId)).toEqual([
+      "com.example.Demo",
+    ]);
+  });
+
+  it("treats simctl terminate on non-running app as idempotent and invalidates cache on source hash change", async () => {
+    // 1. simctl terminate returning "found nothing to terminate" is idempotent
+    const termHarness = createMockSimHarness();
+    const termProvider = new IosSimulatorProvider({
+      ...termHarness.deps,
+      execFile: async (file, args, execOpts) => {
+        if (file === "xcrun" && args[0] === "simctl" && args[1] === "terminate") {
+          return {
+            success: false,
+            stdout: "",
+            stderr: "An error was encountered processing the command (domain=NSPOSIXErrorDomain, code=3):\nApplication termination failed.\nfound nothing to terminate",
+          };
+        }
+        return termHarness.deps.execFile(file, args, execOpts);
+      },
+    });
+    const { connection } = await termProvider.prepare();
+    await expect(termProvider.stop(connection, "com.example.Demo")).resolves.toBeUndefined();
+
+    // 2. Source hash in cache dir changes whenever local Swift sources change
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-ios-cache-hash-"));
+    try {
+      const helperRoot = path.join(tmp, "apps/ios-helper");
+      fs.mkdirSync(path.join(helperRoot, "Host"), { recursive: true });
+      fs.mkdirSync(path.join(helperRoot, "Runner"), { recursive: true });
+      fs.mkdirSync(path.join(helperRoot, "scripts"), { recursive: true });
+      fs.writeFileSync(
+        path.join(helperRoot, "Host/Info.plist"),
+        `<plist><dict><key>CFBundleShortVersionString</key><string>0.1.0</string></dict></plist>`,
+      );
+      fs.writeFileSync(path.join(helperRoot, "Runner/XCTestDriver.swift"), "let version = 1\n");
+      fs.writeFileSync(path.join(helperRoot, "scripts/build-simulator.sh"), "#!/usr/bin/env bash\n");
+
+      const seenCacheDirs: string[] = [];
+      const makeProvider = () => {
+        const h = createMockSimHarness();
+        return new IosSimulatorProvider({
+          ...h.deps,
+          helperRootDir: () => helperRoot,
+          homeDir: () => path.join(tmp, "home"),
+          readDir: (p) => fs.promises.readdir(p),
+          readFile: (p, enc) =>
+            enc ? fs.promises.readFile(p, enc) : fs.promises.readFile(p),
+          stat: (p) => fs.promises.stat(p),
+          execFile: async (file, args, execOpts) => {
+            if (file === "bash" && args[0]?.endsWith("build-simulator.sh")) {
+              const cacheDir = execOpts?.env?.TEA_IOS_HELPER_CACHE_DIR ?? "";
+              seenCacheDirs.push(cacheDir);
+              const prodDir = path.join(cacheDir, "Build", "Products");
+              fs.mkdirSync(prodDir, { recursive: true });
+              fs.writeFileSync(path.join(prodDir, "TeaIosHelperUITests.xctestrun"), "plist");
+              return { success: true, stdout: "built\n", stderr: "" };
+            }
+            return h.deps.execFile(file, args, execOpts);
+          },
+        });
+      };
+
+      await makeProvider().prepare();
+      // Edit Swift file -> cache key must change and trigger a fresh cache dir
+      fs.writeFileSync(path.join(helperRoot, "Runner/XCTestDriver.swift"), "let version = 2\n");
+      await makeProvider().prepare();
+
+      expect(seenCacheDirs).toHaveLength(2);
+      expect(seenCacheDirs[0]).not.toBe(seenCacheDirs[1]);
+      expect(path.basename(seenCacheDirs[0]!)).toMatch(/^0\.1\.0-arm64-26\.0-17A324-[0-9a-f]{12}$/);
+      expect(path.basename(seenCacheDirs[1]!)).toMatch(/^0\.1\.0-arm64-26\.0-17A324-[0-9a-f]{12}$/);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("throws DeviceError.command on malformed /state, invalid event epoch_ms, or unexpected waitTransient kind, and preserves buffered events on /state failure", async () => {
+    const harness = createMockSimHarness();
+    let stateMode: "seed" | "bad_json" | "not_ok" | "bad_epoch" | "ok" = "seed";
+    let waitTransientKind = "toast";
+
+    const provider = new IosSimulatorProvider({
+      ...harness.deps,
+      fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const pathname = new URL(url).pathname;
+        if (pathname === "/state") {
+          if (stateMode === "seed") {
+            return new Response(
+              JSON.stringify({
+                ok: true,
+                now_epoch_ms: 1_765_000_000_000,
+                keyboard_visible: false,
+                active_app: "com.example.Demo",
+                events: [{ kind: "notification", epoch_ms: 1_765_000_000_001, pkg: "com.example.Demo", text: "Queued" }],
+              }),
+              { status: 200 },
+            );
+          }
+          if (stateMode === "bad_json") {
+            return new Response("{broken", { status: 200 });
+          }
+          if (stateMode === "not_ok") {
+            return new Response(JSON.stringify({ ok: false }), { status: 200 });
+          }
+          if (stateMode === "bad_epoch") {
+            return new Response(
+              JSON.stringify({
+                ok: true,
+                now_epoch_ms: 1_765_000_000_100,
+                keyboard_visible: false,
+                active_app: "com.example.Demo",
+                events: [{ kind: "notification", pkg: "com.example.Demo", text: "MissingEpoch" }],
+              }),
+              { status: 200 },
+            );
+          }
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              now_epoch_ms: 1_765_000_000_200,
+              keyboard_visible: false,
+              active_app: null,
+              events: [],
+            }),
+            { status: 200 },
+          );
+        }
+        if (pathname === "/wait_transient") {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              matched: true,
+              timed_out: false,
+              kind: waitTransientKind,
+              text: "Banner",
+              elapsed_ms: 25,
+            }),
+            { status: 200 },
+          );
+        }
+        return harness.deps.fetch(input, init);
+      }) as typeof globalThis.fetch,
+    });
+
+    const { connection } = await provider.prepare();
+
+    // Seed buffered event via page()
+    expect(await provider.page(connection)).toBe("com.example.Demo");
+
+    // Malformed JSON / ok:false / missing ok:true / missing epoch_ms must throw instead of returning empty signals
+    stateMode = "bad_json";
+    await expect(provider.uiSignals(connection)).rejects.toMatchObject({ kind: "command" });
+
+    stateMode = "not_ok";
+    await expect(provider.uiSignals(connection)).rejects.toMatchObject({ kind: "failure" });
+
+    stateMode = "bad_epoch";
+    await expect(provider.uiSignals(connection)).rejects.toMatchObject({ kind: "command" });
+
+    // Previously buffered event must still be intact once /state recovers,
+    // AND live active_app: null must NOT be masked by stale buffered active_app
+    stateMode = "ok";
+    const recovered = await provider.uiSignals(connection);
+    expect(recovered.events.map((e) => e.detail)).toEqual(['[com.example.Demo] "Queued"']);
+    expect(recovered.activeApp).toBeNull();
+
+    // waitTransient must reject non-"notification" kind rather than coercing it
+    waitTransientKind = "toast";
+    await expect(
+      provider.waitTransient(connection, { text: "Banner", match_mode: "contains", timeout_ms: 1000 }),
+    ).rejects.toMatchObject({ kind: "command" });
   });
 });

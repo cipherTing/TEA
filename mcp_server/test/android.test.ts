@@ -535,7 +535,7 @@ describe("Android adapter parsers and guards", () => {
     expect(adbSpy).not.toHaveBeenCalled();
   });
 
-  it("paste_stages_clipboard_via_helper_and_sends_adb_paste_keyevent", async () => {
+  it("setClipboard_stages_clipboard_only_and_pressKey_paste_sends_adb_keyevent_279", async () => {
     const provider = new AndroidProvider("adb");
     const conn33: AndroidConnection = { serial: "S33", token: "T", sdkInt: 33 };
     const performSpy = vi.spyOn(provider, "perform").mockResolvedValue('{"ok":true}');
@@ -543,19 +543,20 @@ describe("Android adapter parsers and guards", () => {
       .spyOn(provider as unknown as { adbShell: (s: string, c: string) => Promise<string> }, "adbShell")
       .mockResolvedValue("");
 
-    await expect(provider.paste(conn33, "")).rejects.toMatchObject({ code: "invalid_argument" });
+    await expect(provider.setClipboard(conn33, "")).rejects.toMatchObject({ code: "invalid_argument" });
 
-    expect(await provider.paste(conn33, "你好 TEA")).toBe("pasted (6 chars)");
+    expect(await provider.setClipboard(conn33, "你好 TEA")).toBe("clipboard set (6 chars)");
     expect(performSpy).toHaveBeenCalledWith(conn33, "set_clipboard", { text: "你好 TEA" });
-    expect(shellSpy).toHaveBeenCalledWith("S33", "input keyevent 279");
-
-    shellSpy.mockClear();
-    performSpy.mockRejectedValueOnce(DeviceError.failure("clipboard_failed", "denied"));
-    await expect(provider.paste(conn33, "abc")).rejects.toMatchObject({ code: "clipboard_failed" });
     expect(shellSpy).not.toHaveBeenCalled();
 
+    performSpy.mockRejectedValueOnce(DeviceError.failure("clipboard_failed", "denied"));
+    await expect(provider.setClipboard(conn33, "abc")).rejects.toMatchObject({ code: "clipboard_failed" });
+
+    expect(await provider.pressKey(conn33, "paste")).toBe("key paste");
+    expect(shellSpy).toHaveBeenCalledWith("S33", "input keyevent 279");
+
     shellSpy.mockRejectedValueOnce(new Error("adb offline"));
-    await expect(provider.paste(conn33, "abc")).rejects.toMatchObject({ code: "set_text_failed" });
+    await expect(provider.pressKey(conn33, "paste")).rejects.toMatchObject({ code: "key_failed" });
   });
 
   it("pressKey_routes_explicitly_by_key_without_cross_channel_fallback", async () => {
@@ -788,7 +789,7 @@ describe("Android adapter parsers and guards", () => {
     expect(provider.platform).toBe("android");
     expect(provider.capabilities()).toEqual({
       platform: "android",
-      supportedKeys: ["home", "enter", "backspace", "back", "recents", "notifications"],
+      supportedKeys: ["home", "enter", "backspace", "paste", "back", "recents", "notifications"],
       supportsAppEntry: true,
       supportsInputAppend: true,
     });

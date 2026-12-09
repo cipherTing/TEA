@@ -3,7 +3,7 @@ import { z } from "zod/v4";
 import { DeviceError } from "./device/types.js";
 import { portablePattern } from "./text.js";
 
-export const PlatformSchema = z.enum(["android"]);
+export const PlatformSchema = z.enum(["android", "ios"]);
 
 export const MATCH_MODES = ["exact", "contains", "regex"] as const;
 export type MatchMode = (typeof MATCH_MODES)[number];
@@ -16,6 +16,7 @@ export const PressKeySchema = z.enum([
   "home",
   "enter",
   "backspace",
+  "paste",
   "back",
   "recents",
   "notifications",
@@ -300,7 +301,7 @@ export const TeaRunCodeParamsSchema = z.object({
 });
 export type TeaRunCodeParams = z.infer<typeof TeaRunCodeParamsSchema>;
 
-export const PasteParamsSchema = z.object({
+export const SetClipboardParamsSchema = z.object({
   text: z.string().min(1),
 });
 

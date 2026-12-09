@@ -16,7 +16,7 @@ describe("parseCompactTree", () => {
     const empty = parseCompactTree("");
     expect(empty.width).toBeNull();
     expect(empty.height).toBeNull();
-    expect(empty.rotation).toBeNull();
+    expect("rotation" in empty).toBe(false);
     expect("transients" in empty).toBe(false);
     expect(empty.roots).toEqual([]);
     expect(empty.find(() => true)).toBeNull();
@@ -27,6 +27,14 @@ describe("parseCompactTree", () => {
     expect(headerOnly.height).toBe(2400);
     expect(headerOnly.rotation).toBe(90);
     expect(headerOnly.roots).toEqual([]);
+
+    const noRotation = parseCompactTree("[1179x2556]\n- Button text=\"OK\" [0,0][100,50]", {
+      platform: "ios",
+    });
+    expect(noRotation.width).toBe(1179);
+    expect(noRotation.height).toBe(2556);
+    expect("rotation" in noRotation).toBe(false);
+    expect(noRotation.roots).toHaveLength(1);
   });
 
   it("preserves nested parent/child hierarchy with non-enumerable parent and same-realm Array/Object", () => {
@@ -225,21 +233,21 @@ describe("parseCompactTree", () => {
     expect(n2.visible).toBe(true);
   });
 
-  it("parses cross-platform app-id, label, value, and hittable while dropping legacy package/contentDesc", () => {
+  it("parses cross-platform app-id, label, and value while dropping legacy package/contentDesc and retired hittable", () => {
     const tree = [
       "[390x844 rotation=0]",
       '- Button app-id="com.demo" label="Close" value="50%" hittable [10,20][110,70]',
       '- TextView package="com.legacy" content-desc="Legacy" text="Plain" [10,80][110,120]',
     ].join("\n");
 
-    const parsed = parseCompactTree(tree);
+    const parsed = parseCompactTree(tree, { platform: "ios" });
     expect(parsed.roots).toHaveLength(2);
 
     const iosBtn = parsed.roots[0]!;
     expect(iosBtn.appId).toBe("com.demo");
     expect(iosBtn.label).toBe("Close");
     expect(iosBtn.value).toBe("50%");
-    expect(iosBtn.hittable).toBe(true);
+    expect("hittable" in iosBtn).toBe(false);
     expect("package" in iosBtn).toBe(false);
     expect("contentDesc" in iosBtn).toBe(false);
 
@@ -475,7 +483,7 @@ describe("parseCompactTree", () => {
             console.log(JSON.parse(JSON.stringify(parsed)).roots[0].children[0].text);
             console.log("timerChecks", fired, cancelledFired, nonFnThrew);
             await tea.openUrl("https://example.com");
-            await tea.paste("hello");
+            await tea.setClipboard("hello");
             await tea.pressKey("backspace", { count: 3 });
           `);
           child.send({ type: "run", runId: 1, compiledJs });
@@ -523,13 +531,13 @@ describe("parseCompactTree", () => {
         "fastFindByImage",
         "fastFindByImage",
         "openUrl",
-        "paste",
+        "setClipboard",
         "pressKey",
       ]);
       expect((rpcs[1]!.args[0] as { __teaImageId?: string }).__teaImageId).toBe("img-1");
       expect(((rpcs[2]!.args[0] as { shot?: { __teaImageId?: string } }).shot)?.__teaImageId).toBe("img-1");
       expect(rpcs[3]).toEqual({ method: "openUrl", args: ["https://example.com"] });
-      expect(rpcs[4]).toEqual({ method: "paste", args: ["hello"] });
+      expect(rpcs[4]).toEqual({ method: "setClipboard", args: ["hello"] });
       expect(rpcs[5]).toEqual({ method: "pressKey", args: ["backspace", { count: 3 }] });
       const lines = outputs.map((o) => o.text);
       expect(lines[0]).toBe("frozen true true undefined undefined");
@@ -681,4 +689,54 @@ describe("parseCompactTree", () => {
       await mgr.dispose();
     }
   }, 15_000);
+
+  it("omits Android-only boolean flags when parsing iOS trees", () => {
+    const iosTree = [
+      "[1179x2556 rotation=0]",
+      '- Application app-id="com.apple.Preferences" [0,0][1179,2556]',
+      '  - Button text="Wi-Fi" id="wifi_cell" selected [60,300][1119,420]',
+      '  - Switch text="Airplane Mode" value="1" checked [60,440][1119,540]',
+      '  - SecureTextField hint="Passcode" focused password disabled [60,560][1119,660]',
+      "... truncated (reason=nodes nodes=4000)",
+    ].join("\n");
+
+    const parsed = parseCompactTree(
+      { app: "com.apple.Preferences", tree: iosTree },
+      { platform: "ios" },
+    );
+    expect(parsed.roots).toHaveLength(1);
+    const app = parsed.roots[0]!;
+    expect(app.children).toHaveLength(3);
+
+    const [btn, sw, pwd] = app.children;
+    for (const node of [app, btn!, sw!, pwd!]) {
+      expect("clickable" in node).toBe(false);
+      expect("focusable" in node).toBe(false);
+      expect("checkable" in node).toBe(false);
+      expect("longClickable" in node).toBe(false);
+      expect("inputType" in node).toBe(false);
+    }
+
+    expect(btn!.selected).toBe(true);
+    expect(btn!.disabled).toBe(false);
+    expect(sw!.value).toBe("1");
+    expect(sw!.checked).toBe(true);
+    expect(pwd!.focused).toBe(true);
+    expect(pwd!.password).toBe(true);
+    expect(pwd!.disabled).toBe(true);
+
+    // Passing { app, tree } without explicit opts also auto-detects iOS branching
+    const autoDetected = parseCompactTree({ app: "com.apple.Preferences", tree: iosTree });
+    expect("clickable" in autoDetected.roots[0]!.children[0]!).toBe(false);
+
+    // Android default branch keeps existing boolean flags untouched
+    const androidParsed = parseCompactTree(
+      '[1080x2400 rotation=0]\n- TextView text="OK" clickable [10,20][110,80]',
+    );
+    const tv = androidParsed.roots[0]!;
+    expect(tv.clickable).toBe(true);
+    expect(tv.focusable).toBe(false);
+    expect(tv.checkable).toBe(false);
+    expect(tv.longClickable).toBe(false);
+  });
 });

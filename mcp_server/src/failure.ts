@@ -52,15 +52,15 @@ const CATALOG: Partial<Record<FailureCode, { summary: string; next: string }>> =
   },
   not_editable: {
     summary: "The target or focused control does not accept direct text entry.",
-    next: "Locate an editable child/sibling node via `tea.uiTree()`, or focus the field and use `tea.paste(text)` for custom/WebView fields.",
+    next: "Locate an editable child/sibling node via `tea.uiTree()`, or use `tea.setClipboard(text)` and trigger paste via the platform's paste mechanism.",
   },
   set_text_rejected: {
     summary: "The target field rejected direct text entry.",
-    next: "Focus the field and call `tea.paste(text)` to deliver text via the clipboard instead.",
+    next: "Use `tea.setClipboard(text)` and trigger paste via the platform's paste mechanism instead.",
   },
   clipboard_failed: {
-    summary: "Could not stage text on the device clipboard.",
-    next: "Verify the device session is active and retry `tea.paste(text)`, or use `tea.inputText` on standard editable fields.",
+    summary: "Could not write text to the device clipboard.",
+    next: "Verify the device session is active and retry `tea.setClipboard(text)`, or use `tea.inputText` on supported fields.",
   },
   key_failed: {
     summary: "The device rejected the key event.",
@@ -99,8 +99,8 @@ const CATALOG: Partial<Record<FailureCode, { summary: string; next: string }>> =
     next: "Inspect `tea.uiTree()`, `inspect(await tea.screenshot())`, or the run `timeline:` to verify actual state before repeating any action.",
   },
   set_text_failed: {
-    summary: "Text entry or paste could not be delivered to the target field.",
-    next: "Confirm the input field is focused in `tea.uiTree()`, then retry `tea.paste(text)` or use `tea.inputText({ value, ...selector })` on supported fields.",
+    summary: "Text entry could not be delivered to the target field.",
+    next: "Verify the input field state in `tea.uiTree()`, then retry `tea.inputText(...)` or use `tea.setClipboard(text)` with the platform's paste flow.",
   },
   invalid_argument: {
     summary: "One or more arguments were invalid.",

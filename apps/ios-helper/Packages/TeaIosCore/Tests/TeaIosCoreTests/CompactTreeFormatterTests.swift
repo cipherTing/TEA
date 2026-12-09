@@ -40,7 +40,7 @@ final class CompactTreeFormatterTests: XCTestCase {
         XCTAssertEqual(lines[1], "- Application app-id=\"com.demo.app\" [0,0][1179,2556]")
         XCTAssertEqual(
             lines[2],
-            "  - Button text=\"Continue\" id=\"btn_continue\" hittable [60,2100][1119,2250]"
+            "  - Button text=\"Continue\" id=\"btn_continue\" [60,2100][1119,2250]"
         )
     }
 
@@ -166,7 +166,7 @@ final class CompactTreeFormatterTests: XCTestCase {
         let lines = tree.split(separator: "\n").map(String.init)
 
         XCTAssertTrue(lines[2].contains("- Switch text=\"Wi-Fi\" value=\"1\" checked"))
-        XCTAssertTrue(lines[2].contains("hittable"))
+        XCTAssertFalse(lines[2].contains("hittable"))
         XCTAssertTrue(lines[3].contains("- Switch text=\"Bluetooth\" value=\"0\""))
         XCTAssertFalse(lines[3].contains("checked"))
         XCTAssertTrue(lines[4].contains("- Slider text=\"Brightness\" value=\"50%\""))
@@ -228,7 +228,7 @@ final class CompactTreeFormatterTests: XCTestCase {
         XCTAssertEqual(lines[0], "[1179x2556 rotation=0]")
         XCTAssertEqual(lines[1], "[window type=system layer=100 bounds=[120,900][1059,1500] focused]")
         XCTAssertEqual(lines[2], "- Alert app-id=\"com.apple.springboard\" text=\"Allow Notifications\" [120,900][1059,1500]")
-        XCTAssertEqual(lines[3], "  - Button text=\"Allow\" hittable [600,1320][1020,1452]")
+        XCTAssertEqual(lines[3], "  - Button text=\"Allow\" [600,1320][1020,1452]")
         XCTAssertEqual(lines[4], "[window type=app layer=1 bounds=[0,0][1179,2556]]")
         XCTAssertEqual(lines[5], "- Application app-id=\"com.example.app\" [0,0][1179,2556]")
     }
@@ -450,5 +450,166 @@ final class CompactTreeFormatterTests: XCTestCase {
             collapseOffscreen: true
         )
         XCTAssertEqual(degenerateTree, "[0x0 rotation=0]")
+    }
+
+    func testHoistSemanticEmptyFlattensNestedOtherWrappers() {
+        let payButton = IosUiNode(
+            elementType: "Button",
+            label: "Pay Now",
+            frame: IosRectPt(x: 20, y: 400, width: 353, height: 48),
+            isHittable: true
+        )
+        let innerWrapper = IosUiNode(
+            elementType: "Other",
+            frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+            children: [payButton]
+        )
+        let midWrapper = IosUiNode(
+            elementType: "Group",
+            frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+            children: [innerWrapper]
+        )
+        let outerWrapper = IosUiNode(
+            elementType: "Other",
+            frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+            children: [
+                midWrapper,
+                IosUiNode(elementType: "LayoutArea", frame: IosRectPt(x: 0, y: 0, width: 100, height: 100)),
+            ]
+        )
+        let window = IosWindowSnapshot(
+            appId: "com.demo.shop",
+            type: .app,
+            layer: 1,
+            boundsPt: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+            focused: true,
+            root: IosUiNode(
+                elementType: "Application",
+                frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+                children: [outerWrapper]
+            )
+        )
+
+        let tree = CompactTreeFormatter.format(
+            windows: [window],
+            screenWidthPt: 393,
+            screenHeightPt: 852,
+            scale: 2,
+            rotation: 0,
+            collapseOffscreen: true
+        )
+        let lines = tree.split(separator: "\n").map(String.init)
+        XCTAssertEqual(lines.count, 3, "Expected Application + hoisted Button only, got:\n\(tree)")
+        XCTAssertEqual(lines[1], "- Application app-id=\"com.demo.shop\" [0,0][786,1704]")
+        XCTAssertEqual(lines[2], "  - Button text=\"Pay Now\" [40,800][746,896]")
+    }
+
+    func testHoistSemanticEmptyPreservesOtherWithIdentifier() {
+        let rnPressable = IosUiNode(
+            elementType: "Other",
+            identifier: "rn_pay_btn",
+            frame: IosRectPt(x: 20, y: 400, width: 353, height: 48),
+            children: [
+                IosUiNode(
+                    elementType: "StaticText",
+                    label: "Pay $9.99",
+                    frame: IosRectPt(x: 40, y: 410, width: 200, height: 28)
+                ),
+            ]
+        )
+        let window = IosWindowSnapshot(
+            appId: "com.demo.rn",
+            type: .app,
+            layer: 1,
+            boundsPt: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+            focused: true,
+            root: IosUiNode(
+                elementType: "Application",
+                frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+                children: [rnPressable]
+            )
+        )
+
+        let tree = CompactTreeFormatter.format(
+            windows: [window],
+            screenWidthPt: 393,
+            screenHeightPt: 852,
+            scale: 2,
+            rotation: 0,
+            collapseOffscreen: true
+        )
+        let lines = tree.split(separator: "\n").map(String.init)
+        XCTAssertEqual(lines.count, 4, "Other with non-empty id must be preserved:\n\(tree)")
+        XCTAssertEqual(lines[2], "  - Other id=\"rn_pay_btn\" [40,800][746,896]")
+        XCTAssertEqual(lines[3], "    - StaticText text=\"Pay $9.99\" [80,820][480,876]")
+    }
+
+    func testFormatOmitsHittableFlagAndEmitsTruncationFooter() {
+        let window = IosWindowSnapshot(
+            appId: "com.demo.app",
+            type: .app,
+            layer: 1,
+            boundsPt: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+            focused: true,
+            root: IosUiNode(
+                elementType: "Application",
+                frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+                children: [
+                    IosUiNode(
+                        elementType: "Button",
+                        label: "Save",
+                        frame: IosRectPt(x: 20, y: 100, width: 100, height: 44),
+                        isHittable: true
+                    ),
+                ]
+            )
+        )
+
+        let tree = CompactTreeFormatter.format(
+            windows: [window],
+            screenWidthPt: 393,
+            screenHeightPt: 852,
+            scale: 2,
+            rotation: 0,
+            collapseOffscreen: true,
+            truncation: TreeTruncationInfo(reason: "nodes", nodeCount: 4000)
+        )
+        let lines = tree.split(separator: "\n").map(String.init)
+        XCTAssertFalse(tree.contains("hittable"), "Tree lines must not emit hittable:\n\(tree)")
+        XCTAssertEqual(lines.last, "... truncated (reason=nodes nodes=4000)")
+    }
+
+    func testFormatOmitsRotationInHeaderWhenUnknown() {
+        let window = IosWindowSnapshot(
+            appId: "com.demo.app",
+            type: .app,
+            layer: 1,
+            boundsPt: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+            focused: true,
+            root: IosUiNode(
+                elementType: "Application",
+                frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+                children: []
+            )
+        )
+
+        let tree = CompactTreeFormatter.format(
+            windows: [window],
+            screenWidthPt: 393,
+            screenHeightPt: 852,
+            scale: 3,
+            rotation: nil,
+            collapseOffscreen: true
+        )
+        let lines = tree.split(separator: "\n").map(String.init)
+        XCTAssertEqual(lines.first, "[1179x2556]")
+
+        let matchesText = CompactTreeFormatter.formatMatches(
+            [],
+            screenWidthPx: 1179,
+            screenHeightPx: 2556,
+            rotation: nil
+        )
+        XCTAssertEqual(matchesText, "[1179x2556]")
     }
 }

@@ -71,7 +71,8 @@ public enum SelectorMatcher {
         windows: [IosWindowSnapshot],
         scale: Double,
         screenWidthPx: Int,
-        screenHeightPx: Int
+        screenHeightPx: Int,
+        visibleOnly: Bool = false
     ) -> MatchOutcome {
         if let validationError = validate(selector) {
             return .invalidSelector(message: validationError)
@@ -106,6 +107,7 @@ public enum SelectorMatcher {
                     windowIndex: winIdx,
                     window: win,
                     compiled: compiled,
+                    visibleOnly: visibleOnly,
                     into: &flatNodes
                 )
             }
@@ -239,10 +241,12 @@ public enum SelectorMatcher {
         windowIndex: Int,
         window: IosWindowSnapshot,
         compiled: CompiledSelector,
+        visibleOnly: Bool,
         into out: inout [FlatCandidate]
     ) {
         let idx = out.count
-        let isVisible = resolved.raw.isVisible && !resolved.rawBoundsPx.isEmpty
+        let hasGeometry = visibleOnly ? !resolved.boundsPx.isEmpty : !resolved.rawBoundsPx.isEmpty
+        let isVisible = resolved.raw.isVisible && hasGeometry
         let rawLabel = CompactTreeFormatter.nonBlank(resolved.raw.label)
         let effectiveLabel = resolved.fields.label ?? rawLabel
         let isTarget = isVisible && compiled.matches(resolved: resolved, effectiveLabel: effectiveLabel)
@@ -274,6 +278,7 @@ public enum SelectorMatcher {
                 windowIndex: windowIndex,
                 window: window,
                 compiled: compiled,
+                visibleOnly: visibleOnly,
                 into: &out
             )
         }

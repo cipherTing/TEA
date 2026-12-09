@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import type { McpServer, ServerContext } from "@modelcontextprotocol/server";
 import { DeviceError, TargetPlatform } from "./device/types.js";
-import { pageHeader } from "./execution.js";
+import { foregroundHeader } from "./execution.js";
 import { errorDetail } from "./failure.js";
 import { buildApiReference } from "./guidance.js";
 import {
@@ -69,7 +69,9 @@ export async function executePreflight(
       goal: params.goal,
       platform: session.platform,
       device: session.connection.serial,
-      page: session.currentPage,
+      ...(session.platform === "ios"
+        ? { app: session.currentApp }
+        : { page: session.currentPage }),
       vision_config_status: visionConfigStatus.status,
       ...(visionConfigStatus.status === "incomplete"
         ? {
@@ -87,7 +89,7 @@ export async function executePreflight(
       `started_at: ${session.runDir.startedAt}`,
       `platform: ${session.platform}`,
       `device: ${session.connection.serial}`,
-      pageHeader(session.currentPage),
+      foregroundHeader(session.platform, session.currentPage),
       session.runDir.notice(),
     ];
     if (session.warnings.length > 0) {
@@ -305,7 +307,7 @@ export function registerTeaTools(
     {
       title: "Start Test Session",
       description:
-        "Start a device testing session and workspace run directory (call after confirming the test plan with the user). Pass the caller's current workspace path as `workspace_root` (or a user-specified directory created first; never scan parent or home folders) plus a verifiable `goal`. Replaces any unclosed prior session (preserving the prior run directory and resetting runtime REPL variables if one was replaced), binds the session until `landing`, and returns the session metadata (`run_id`, `started_at`, device, page), run paths, warnings, and any environment reminders. Call `tea_get_api_reference` separately whenever you need the `tea.*` runtime API reference.",
+        "Start a device testing session and workspace run directory (call after confirming the test plan with the user). Pass the caller's current workspace path as `workspace_root` (or a user-specified directory created first; never scan parent or home folders) plus a verifiable `goal`. Replaces any unclosed prior session (preserving the prior run directory and resetting runtime REPL variables if one was replaced), binds the session until `landing`, and returns the session metadata (`run_id`, `started_at`, `platform`, `device`, current foreground), run paths, warnings, and any environment reminders. Call `tea_get_api_reference` separately whenever you need the `tea.*` runtime API reference.",
       inputSchema: toPortableMcpSchema(PreflightParamsSchema),
       annotations: {
         title: "Start Test Session",
