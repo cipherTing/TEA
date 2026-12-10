@@ -11,6 +11,7 @@ import {
   DeviceProvider,
   EnvBaseline,
   PrepareResult,
+  TargetPlatform,
   TransientWaitResult,
   UiSignals,
   WatchdogReport,
@@ -2037,10 +2038,10 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
     };
 
     const iosHarness = createMockHarness();
-    (iosHarness.provider as { platform: "android" | "ios" }).platform = "ios";
+    (iosHarness.provider as { platform: TargetPlatform }).platform = "ios-simulator";
     iosHarness.currentPage = "com.apple.Preferences";
     iosHarness.provider.capabilities = () => ({
-      platform: "ios",
+      platform: "ios-simulator",
       supportedKeys: ["home", "enter", "backspace"],
       supportsAppEntry: false,
       supportsInputAppend: false,
@@ -2056,7 +2057,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
 
     const server = new TeaServer({
       sessions: new SessionManager((platform) =>
-        platform === "ios" ? iosHarness.provider : androidHarness.provider,
+        platform === "ios-simulator" ? iosHarness.provider : androidHarness.provider,
       ),
     });
     const tools = createDirectToolHandlers(server);
@@ -2132,9 +2133,9 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
         element_type: "Button",
       });
 
-      // 3. Mock iOS session: capabilities + platform gates on openApp(entry), inputText(append), pressKey(unsupported_key)
+      // 3. Mock iOS Simulator session: capabilities + platform gates on openApp(entry), inputText(append), pressKey(unsupported_key)
       await server.sessions.start({
-        platform: "ios",
+        platform: "ios-simulator",
         goal: "Verify iOS Task 3 capabilities and platform gates",
         workspace_root: tmp,
       });
@@ -2167,7 +2168,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       });
       expect(iosRes.isError, textOf(iosRes)).toBe(false);
       const iosText = textOf(iosRes);
-      expect(iosText).toContain("platform: 'ios'");
+      expect(iosText).toContain("platform: 'ios-simulator'");
       expect(iosText).toContain("supportedKeys: [ 'home', 'enter', 'backspace' ]");
       expect(iosText).toContain("supportsAppEntry: false");
       expect(iosText).toContain("supportsInputAppend: false");
@@ -2413,7 +2414,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       const androidRef = textOf(await tools.get("tea_get_api_reference")!({}));
       expect(androidRef).toContain("user_interaction");
       await tools.get("landing")!({ note: "done" });
-      const iosRef = textOf(await tools.get("tea_get_api_reference")!({ platform: "ios" }));
+      const iosRef = textOf(await tools.get("tea_get_api_reference")!({ platform: "ios-simulator" }));
       expect(iosRef).not.toContain("user_interaction");
     } finally {
       await server.dispose();
@@ -2421,15 +2422,17 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
     }
   }, 30_000);
 
-  it("returns app on iOS uiTree/findElements/screenshot/getCapabilities and emits app_changed instead of page_changed", async () => {
+  it.each(["ios-simulator", "ios-device"] as const)(
+    "returns app on %s uiTree/findElements/screenshot/getCapabilities, keeps implicit parseTree(snap.tree) in iOS mode, and emits app_changed",
+    async (iosVariant) => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-ios-app-semantics-"));
     let activeBundle = "com.apple.Preferences";
     let pendingSignalEvents: Array<{ epochMs: number; kind: "notification"; pkg: string | null; component: null; pid: null; detail: string }> = [];
     let signalClockBiasMs = 0;
     const iosMock: DeviceProvider = {
-      platform: "ios",
+      platform: iosVariant,
       capabilities: () => ({
-        platform: "ios",
+        platform: iosVariant,
         supportedKeys: ["home", "enter", "backspace"],
         supportsAppEntry: false,
         supportsInputAppend: false,
@@ -2508,21 +2511,24 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
 
     try {
       const pre = await tools.get("preflight")!({
-        platform: "ios",
+        platform: iosVariant,
         goal: "Verify iOS app and app_changed semantics",
         workspace_root: tmp,
       });
       expect(pre.isError).toBeFalsy();
       const preText = textOf(pre);
+      expect(preText).toContain(`platform: ${iosVariant}`);
       expect(preText).toContain("app: com.apple.Preferences");
       expect(preText).not.toContain("\npage:");
       const { traceFile } = extractPreflightPaths(pre);
 
       const run1 = await tools.get("tea_run_code")!({
-        description: "Verify iOS return shapes, parseTree omits Android flags, and app_changed emits on app switch",
+        description: "Verify iOS return shapes, implicit parseTree(snap.tree) omits Android flags, and app_changed emits on app switch",
         code: `
           const caps = await tea.getCapabilities();
           const snap = await tea.uiTree();
+          const parsedFromRaw = parseTree(snap.tree);
+          const btnFromRaw = parsedFromRaw.find((n) => n.text === "General");
           const parsed = parseTree(snap);
           const btn = parsed.find((n) => n.text === "General");
           const found = await tea.findElements({ matchText: "General" });
@@ -2541,6 +2547,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
             shotHasPage: "page" in shot,
             afterApp: afterSnap.app,
             btnHasClickable: btn ? ("clickable" in btn) : null,
+            rawBtnHasClickable: btnFromRaw ? ("clickable" in btnFromRaw) : null,
           });
         `,
       });
@@ -2557,6 +2564,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(out1).toContain("shotHasPage: false");
       expect(out1).toContain("afterApp: 'com.apple.mobilesafari'");
       expect(out1).toContain("btnHasClickable: false");
+      expect(out1).toContain("rawBtnHasClickable: false");
       expect(out1).toContain("app_changed           com.apple.Preferences -> com.apple.mobilesafari");
       expect(out1).not.toContain("page_changed");
 
@@ -2599,6 +2607,11 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
         expect("app" in row, `iOS trace row for ${String(row.op)} must include app`).toBe(true);
         expect("page" in row, `iOS trace row for ${String(row.op)} must omit page`).toBe(false);
       }
+
+      // Landing closing reminder must guide result.md to record OS family `platform=ios`
+      const landRes = await tools.get("landing")!({ reason: "completed", note: "done" });
+      expect(landRes.isError).not.toBe(true);
+      expect(textOf(landRes)).toContain("platform=ios");
     } finally {
       await server.dispose();
       fs.rmSync(tmp, { recursive: true, force: true });

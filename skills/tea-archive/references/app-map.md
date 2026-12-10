@@ -19,7 +19,7 @@ App 档案是面向后续测试的**知识备份与快速寻路地图**（而非
 
 ## 文件路径与链接基准
 
-所有项目目录统一采用 **`projects/<项目名>-<platform>/`** 命名（后缀必须为 `-android` 或 `-ios`，例如 `projects/示例应用-android/`、`projects/示例应用-ios/`，由 `check_notes.py` 强校验）；项目内文件和 Wikilink 路径都从所属项目根目录开始计算：
+所有项目目录统一采用 **`projects/<项目名>-<platform>/`** 命名（后缀按系统家族必须为 `-android` 或 `-ios`，iOS 模拟器与真机共享 `projects/<项目名>-ios/`，例如 `projects/示例应用-android/`、`projects/示例应用-ios/`，由 `check_notes.py` 强校验）；项目内文件和 Wikilink 路径都从所属项目根目录开始计算：
 
 | 文件位置 | 用途与内容 | 从其他文档如何引用 |
 |---|---|---|

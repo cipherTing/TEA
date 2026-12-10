@@ -14,7 +14,7 @@
   <img src="https://img.shields.io/badge/Node.js-%3E%3D22-339933?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js >= 22" />
   <img src="https://img.shields.io/badge/MCP_SDK-v2-0EA5E9?style=flat-square" alt="MCP SDK v2" />
   <img src="https://img.shields.io/badge/Android-Ready-10B981?style=flat-square&logo=android&logoColor=white" alt="Android Ready" />
-  <img src="https://img.shields.io/badge/iOS-In_Development-F59E0B?style=flat-square&logo=apple&logoColor=white" alt="iOS In Development" />
+  <img src="https://img.shields.io/badge/iOS-Ready_(macOS)-10B981?style=flat-square&logo=apple&logoColor=white" alt="iOS Ready (macOS)" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue?style=flat-square" alt="License: Apache-2.0" /></a>
 </p>
 
@@ -118,10 +118,10 @@ Every App Map is stored as plain Markdown and Wikilinks that open directly in Ob
 
 ## Quick Start
 
-**Prerequisites**: Node.js `>= 22` · Android `adb` *(optional: Python 3 for doc checks — no JDK or Android SDK needed)*
+**Prerequisites**: Node.js `>= 22` · Android requires `adb` (no JDK or Android SDK needed); iOS (Simulator and physical devices) requires macOS + Xcode (real devices also require a local signing certificate and `.mobileprovision`; optional: Python 3 for archive validation)
 
 > [!NOTE]
-> `tea-mcp` bundles the signed Android Helper APK; `preflight` automatically installs and upgrades it on your connected device.
+> `tea-mcp` bundles the signed Android Helper APK. Run `node <tea_skill_dir>/scripts/setup-helper.mjs --platform <platform>` (`skills/tea/scripts/setup-helper.mjs` in a repo checkout) whenever installing, building, re-signing, or upgrading the helper with live progress; `preflight` stays lightweight and only verifies readiness and attaches.
 
 **1. Register the MCP server** (Cursor / Antigravity / standard MCP clients):
 
@@ -145,11 +145,13 @@ Every App Map is stored as plain Markdown and Wikilinks that open directly in Ob
 
 | Variable | Required | Description |
 |---|---|---|
-| `TEA_ADB` | **Yes** | Path to local `adb` binary (e.g. macOS `/Users/<you>/Library/Android/sdk/platform-tools/adb`) |
+| `TEA_ADB` | Android only | Path to local `adb` binary (e.g. macOS `/Users/<you>/Library/Android/sdk/platform-tools/adb`); omit for iOS-only setups |
 | `JEV_PROVIDER` | No | Visual locate provider (`typesafe` for System One format; `openrouter` also supported) — omit all 4 `JEV_*` keys if you don't need `tea.fastFindByImage` |
 | `JEV_API_KEY` | No | Visual locate API key (provide together with the other 3 `JEV_*` keys when enabling `tea.fastFindByImage`) |
 | `JEV_BASE_URL` | No | Endpoint URL (`https://api.typesafe.ai` for System One; `https://openrouter.ai` for OpenRouter) |
 | `JEV_MODEL` | No | Model name (`jev-latest` for System One; `typesafe/jev-latest` for OpenRouter) |
+
+*See [storage &amp; configuration](docs/development/storage.md) for optional iOS Simulator and real-device environment variables (`TEA_IOS_HELPER_CACHE_DIR`, `TEA_IOS_HELPER_IPA`, `TEA_IOS_PROVISIONING_PROFILE`, `TEA_IOS_DEVICE_LAUNCH_MODE`).*
 
 <details>
 <summary>Other MCP clients (Claude Code, VS Code, Codex CLI, OpenCode)</summary>
@@ -211,6 +213,8 @@ Requires Node.js `>= 22`, JDK 17, and Android SDK:
 git clone https://github.com/cipherTing/TEA.git && cd TEA
 npm install && npm run build
 cd apps/android-helper && ./gradlew assembleRelease && cd ../..
+# Optional (macOS, for iOS real devices): build the unsigned arm64 Helper .ipa
+# bash apps/ios-helper/scripts/build-device-unsigned.sh
 npm link --workspace=tea-mcp
 cp -R skills/tea skills/tea-archive ~/.claude/skills/
 ```
@@ -257,7 +261,7 @@ Audit and organize the App Map in this workspace: fix misplaced routes, group no
 </td>
 <td width="50%" valign="top">
 
-**`projects/<app>-<platform>/`** — *Reusable App Map*
+**`projects/<app>-<platform>/`** — *Reusable App Map (OS family suffix `-android` / `-ios`; iOS Simulator &amp; Device share `-ios`)*
 - `index.md` — app identity &amp; real launch entry points
 - `pages/**` — route hierarchy, HTML wireframes &amp; per-page tips
 - `features/*.md` — attached local panels, sections &amp; overlays
@@ -272,15 +276,16 @@ Audit and organize the App Map in this workspace: fix misplaced routes, group no
 
 ### Platform Support
 
-| Platform | Status | Notes |
-|---|---|---|
-| **Android** | ![Ready](https://img.shields.io/badge/Ready-10B981?style=flat-square) | API 26+, helper APK auto-installed and version-upgraded during `preflight` |
-| **iOS** | ![In Development](https://img.shields.io/badge/In_Development-F59E0B?style=flat-square) | In development (`apps/ios-helper/`, iOS Simulator XCTest driver) |
+| Platform | Runtime `platform` | Status | Notes |
+|---|---|---|---|
+| **Android** | `android` | ![Ready](https://img.shields.io/badge/Ready-10B981?style=flat-square) | API 26+, bundled signed Helper APK installed/upgraded via `setup-helper.mjs` and attached by lightweight `preflight` |
+| **iOS Simulator** | `ios-simulator` | ![Ready](https://img.shields.io/badge/Ready-10B981?style=flat-square) | macOS + Xcode, built &amp; pre-installed via `setup-helper.mjs` (source-hash cached) and launched by lightweight `preflight` (shares `-ios` App Maps with real devices) |
+| **iOS Device** | `ios-device` | ![Ready](https://img.shields.io/badge/Ready-10B981?style=flat-square) | macOS + Xcode, in-place re-signed &amp; installed via `setup-helper.mjs` from unsigned `arm64` `.ipa` + `.mobileprovision`, then attached by read-only `preflight` over pure Node.js `usbmuxd` and `xcrun devicectl` (shares `-ios` App Maps with simulators) |
 
 <details>
 <summary>Reference: 5 MCP tools &amp; <code>tea.*</code> script APIs</summary>
 
-**MCP Tools**: `preflight` (connect device &amp; prepare helper) · `tea_get_api_reference` (platform API signatures &amp; idiomatic orchestration patterns) · `tea_run_code` (run TS/JS test flow) · `tea_reset` (reset script session) · `landing` (end session &amp; preserve `runs/`)
+**MCP Tools**: `preflight` (verify helper readiness &amp; attach device) · `tea_get_api_reference` (platform API signatures &amp; idiomatic orchestration patterns) · `tea_run_code` (run TS/JS test flow) · `tea_reset` (reset script session) · `landing` (end session &amp; preserve `runs/`)
 
 | Category | Available inside `tea_run_code` |
 |---|---|

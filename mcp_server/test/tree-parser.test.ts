@@ -729,6 +729,22 @@ describe("parseCompactTree", () => {
     const autoDetected = parseCompactTree({ app: "com.apple.Preferences", tree: iosTree });
     expect("clickable" in autoDetected.roots[0]!.children[0]!).toBe(false);
 
+    // Explicit ios-simulator and ios-device runtime platform tokens both map to iOS mode
+    for (const iosVariant of ["ios-simulator", "ios-device"] as const) {
+      const variantParsed = parseCompactTree(iosTree, { platform: iosVariant });
+      expect(variantParsed.roots).toHaveLength(1);
+      const vApp = variantParsed.roots[0]!;
+      const [vBtn, vSw, vPwd] = vApp.children;
+      for (const node of [vApp, vBtn!, vSw!, vPwd!]) {
+        expect("clickable" in node).toBe(false);
+        expect("focusable" in node).toBe(false);
+        expect("checkable" in node).toBe(false);
+        expect("longClickable" in node).toBe(false);
+        expect("inputType" in node).toBe(false);
+      }
+      expect(vSw!.value).toBe("1");
+    }
+
     // Android default branch keeps existing boolean flags untouched
     const androidParsed = parseCompactTree(
       '[1080x2400 rotation=0]\n- TextView text="OK" clickable [10,20][110,80]',

@@ -1,15 +1,16 @@
 # TEA 多平台化迁移与 iOS 模拟器适配设计方案
 
-> **文档状态**：**全量对齐定稿（0 待决项）**。  
+> **文档状态**：**历史设计基线（2026-12-06 阶段一已落地；部分细节已由后续对齐修订）**。  
+> **最新现行基准**：2026-12-08–10 实施并合入 `dev/0.1.2` 的修订见 [ios-alignment-tracker.md](ios-alignment-tracker.md) 与 `docs/development/`（其中 `tea.paste` 已废弃并改为双端 `tea.setClipboard` + Android `pressKey("paste")`；iOS 已移除 `hittable` 与 `swipe` 安全区夹紧；iOS 前台字段已定稿为 `app` / `app_changed`；`device/ios-simulator.ts` 已拆分为 `device/ios/` 模块群；`ios-simulator` 截屏已统一走设备内 Helper `GET /screenshot`；首次构建/重签/装包已拆出 `preflight` 收口至 `setup-helper.mjs`；执行层 `platform` 枚举定稿拆分为 `ios-simulator` / `ios-device` 且归档输出统一 `projects/<name>-ios/`）。  
 > **设计基准日期**：2026-12-06  
 > **仓库代码基线**：`87aac8c`（`main`）  
 > **关联调研文档**：[ios-automation-ecosystem-survey.md](ios-automation-ecosystem-survey.md)
 
 ---
 
-## 一、目标范围与顶层设计原则（已确认）
+## 一、目标范围与顶层设计原则（2026-12-06 初始基线）
 
-1. **目标平台范围**：在保持现有 Android 真机/模拟器能力 **100% 可用**的前提下，迈向支持 **iOS 模拟器（Simulator）**；**明确不考虑 iOS 真机**（不引入真机签名、7 天过期、iOS 17+ CoreDevice/RemoteXPC/DDI 隧道、`pymobiledevice3` / `go-ios` 等真机栈）。
+1. **首期目标平台范围**：在保持现有 Android 真机/模拟器能力 **100% 可用**的前提下，首期先落地 **iOS 模拟器（Simulator）**，该阶段暂不引入 iOS 真机签名、CoreDevice/RemoteXPC 隧道、`pymobiledevice3` / `go-ios` 等真机栈（后续已确定在执行层扩展 `ios-device` 枚举并保持归档文档 `-ios` 统一）。
 2. **跨平台抽象的“度”**：
    - 不强行用一套话术抹平不同操作系统的本质差异，也不为了表面“双端交集”裁掉单平台真实有用的信号（如 Android 的 `clickable`）；
    - **通用骨架与无伤大雅的命名统一收口**（如 `appId`、`matchLabel`、`matchType`、统一物理像素坐标系）；

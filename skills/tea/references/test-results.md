@@ -34,15 +34,15 @@
 
 ## YAML Frontmatter 契约（必填，由 `check_notes.py` 强校验）
 
-每份 `runs/<run_id>/result.md` **必须以 YAML 头部开头**，直接承接 `preflight` 与 `landing` 返回的精确元信息（`run_id`、`started_at`、`ended_at`、`platform`、`device`、`goal`），字段约定如下：
+每份 `runs/<run_id>/result.md` **必须以 YAML 头部开头**，直接承接 `preflight` 与 `landing` 返回的精确元信息（`run_id`、`started_at`、`ended_at`、`device`、`goal` 及归档系统家族 `platform`——运行期为 `ios-simulator` 或 `ios-device` 时 `result.md` 均统一写 `platform: ios`），字段约定如下：
 
 | 字段 | 是否必填 | 格式 / 合法值 | 说明 |
 |---|---|---|---|
 | `run_id` | **必填** | `YYYY-MM-DD-<10位小写十六进制>` | 必须与所在 `runs/<run_id>` 目录名完全一致 |
 | `created_at` | **必填** | 电脑本地时间戳（如 `2026-12-03T12:10:00` 或 `2026-12-03 12:10:00`，不带 `Z` 或 `+08:00` 后缀） | 报告定稿/完成时间（精确到秒，便于同日多轮排序） |
 | `status` | **必填** | `passed` \| `failed` \| `partial` \| `blocked` \| `inconclusive` | 整轮测试总体定性（`passed` 全部通过、`failed` 存在失败、`partial` 部分完成或含未执行、`blocked` 阻塞、`inconclusive` 无法判定） |
-| `project` | **必填** | 非空单行字符串 | 所属项目名（对应 `projects/<项目名>-<platform>`，如 `示例应用-android`；尚无项目目录时填应用名） |
-| `platform` | **必填** | `android` \| `ios` | 被测平台（平台中立枚举） |
+| `project` | **必填** | 非空单行字符串 | 所属项目名（对应 `projects/<项目名>-<platform>`，如 `示例应用-android`、`示例应用-ios`；尚无项目目录时填应用名） |
+| `platform` | **必填** | `android` \| `ios` | 被测系统家族（归档层统一枚举：运行期 `ios-simulator` 与 `ios-device` 会话均写 `ios`） |
 | `goal` | **必填** | 非空单行字符串 | 本轮测试目标（对应 `preflight.goal`） |
 | `app_id` | 选填 | 非空单行字符串（如 `com.example.app`） | 实测已知应用标识；未知时省略，禁空字符串 |
 | `app_version` | 选填 | 非空单行字符串（如 `1.2.3`） | 实测已知应用版本；未知时省略 |

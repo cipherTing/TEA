@@ -1,4 +1,8 @@
-import type { TargetPlatform } from "./device/types.js";
+import {
+  HELPER_SETUP_COMMAND_TEMPLATE,
+  isIosPlatform,
+  type TargetPlatform,
+} from "./device/types.js";
 import type { TeaServer } from "./server.js";
 
 /**
@@ -13,16 +17,16 @@ export const SERVER_INSTRUCTIONS =
   "Use `tea_reset` to reset REPL and `landing` to close the session.";
 
 function buildCoreSection(platform: TargetPlatform, visionConfigured: boolean): string {
-  const fgField = platform === "ios" ? "app" : "page";
-  const currentFgField = platform === "ios" ? "currentApp" : "currentPage";
+  const isIos = isIosPlatform(platform);
+  const fgField = isIos ? "app" : "page";
+  const currentFgField = isIos ? "currentApp" : "currentPage";
   const observationCalls = visionConfigured
     ? "(`uiTree`, `findElements`, `waitTransient`, `screenshot`, `fastFindByImage`, `map.*`)"
     : "(`uiTree`, `findElements`, `waitTransient`, `screenshot`, `map.*`)";
   const clickTargetTail = visionConfigured
     ? "\n    | FastFindResult,"
     : ",";
-  const selectorAutoWaitNote =
-    platform === "ios"
+  const selectorAutoWaitNote = isIos
       ? "Selector actions (`tea.click(selector)` and `tea.inputText({ value, ...selector })`) already auto-wait on-device (default `1500ms`, extendable up to `2500ms` via `timeoutMs`), and `openApp` / `openUrl` / `swipe` wait for dispatch completion."
       : "Selector actions (`tea.click(selector)` and `tea.inputText({ value, ...selector })`) already auto-wait on-device (default `1500ms`, extendable up to `2500ms` via `timeoutMs`; `inputText` also waits for editable input focus both with and without a selector), and `openApp` / `openUrl` / `swipe` wait for dispatch completion.";
   return `# TEA Runtime API Reference
@@ -139,20 +143,63 @@ tea.waitTransient(opts: {
 \`\`\`
 `;
 
-const IOS_PLATFORM_SECTION = `
-## Platform Specification: iOS Simulator (\`platform: "ios"\`)
-- **Identifiers & \`app\` format**: \`appId\` is the **iOS bundle ID** (bundle identifier, e.g. \`"com.example.App"\`). \`matchType\` matches the iOS element type name (e.g. \`"Button"\`, \`"TextField"\`, \`"StaticText"\`). \`app\` reports the foreground \`bundleId\` (e.g. \`"com.apple.Preferences"\`, or \`null\` when unavailable), and foreground app transitions emit \`app_changed\` events in \`timeline:\`.
-- **Unified physical pixels**: All coordinates, \`parseTree\` \`.bounds\`, \`screenshot()\` dimensions, \`fastFindByImage\` outputs, and \`click\` / \`swipe\` pixel coordinates use physical pixels (\`px\`), 1:1 with screenshots.
-- **iOS \`uiTree\` & \`parseTree\` structure**: In addition to common node fields, iOS nodes expose \`.value\` (control value string such as switch/slider state). \`uiTree()\` merges the active app hierarchy with \`SpringBoard\` system windows (alerts, permission prompts, notification banners) and the on-screen keyboard in descending Z-order. Large hierarchies cap depth/nodes and append a \`... truncated (...)\` footer; when orientation is unknown, the tree header emits \`[WxH]\` and \`parseTree\` omits \`.rotation\`.
-- **Cross-window occlusion (\`target_occluded\`)**: Selector clicks, long-presses, and targeted \`inputText\` check higher Z-order windows (on-screen keyboard or \`SpringBoard\` overlays) and fail with \`target_occluded\` when the target is covered.
-- **iOS \`inputText\` & \`pressKey\` dispatch semantics**: \`tea.inputText\` and \`tea.pressKey("enter" | "backspace")\` dispatch keyboard events directly without auto-clearing existing text. They only report that the event was dispatched and do **not** guarantee text was accepted or modified—observe via \`uiTree()\` / \`screenshot()\` after waiting to verify the result. When a selector is passed to \`inputText\`, TEA locates the target, taps it if unfocused, re-verifies the target is still present after the tap, and then dispatches the text. To clear existing text, tap a clear button or call \`tea.pressKey("backspace", { count })\`.
-- **Clipboard pasting via \`tea.setClipboard\`**: \`tea.setClipboard(text)\` writes text to the simulator pasteboard with no UI side effects. To paste it into an input field, call \`tea.setClipboard(text)\`, then click or long-press (\`longPress: true\`) the target input to open the system edit menu and tap \`"Paste"\` / \`"粘贴"\` (if the system prompts \`"Allow Paste"\` / \`"允许粘贴"\`, tap to allow).
-- **iOS \`pressKey\` & \`openApp\`**: \`pressKey\` supports \`"home"\`, \`"enter"\`, and \`"backspace"\` (unsupported keys fail with \`unsupported_key\`; use on-screen controls or edge swipes to navigate back). \`openApp\` takes \`appId\`.
-- **iOS \`waitTransient\`**: Monitors system notification banners (\`kind: "notification"\`). Custom in-app toast views appear in the regular UI hierarchy—inspect them via \`uiTree()\` / \`findElements()\`.
-- **iOS Diagnostics**: \`.ips\` Crash reports and Watchdog terminations (\`0x8badf00d\`) write \`crash-*.log\` / \`watchdog-*.log\` under \`runs/<id>/logs/\`, appear in \`timeline:\`, and emit a trailing \`<system-reminder>\`.
+type IosPlatformVariant = "ios-simulator" | "ios-device";
+
+interface IosVariantNotes {
+  title: string;
+  prerequisitesLine?: string;
+  screenshotLine: string;
+  clipboardLine: string;
+  diagnosticsLine: string;
+  signatureComment: string;
+}
+
+const IOS_VARIANT_NOTES: Record<IosPlatformVariant, IosVariantNotes> = {
+  "ios-simulator": {
+    title: "iOS Simulator",
+    screenshotLine:
+      "- **Screenshots**: Captured directly on the simulator by the helper (`GET /screenshot`) as orientation-normalized JPEG at 1:1 physical pixels.",
+    clipboardLine:
+      '- **Clipboard pasting via `tea.setClipboard`**: `tea.setClipboard(text)` writes text to the simulator pasteboard with no UI side effects. To paste it into an input field, call `tea.setClipboard(text)`, then click or long-press (`longPress: true`) the target input to open the system edit menu and tap `"Paste"` / `"粘贴"` (if the system prompts `"Allow Paste"` / `"允许粘贴"`, tap to allow).',
+    diagnosticsLine:
+      "- **iOS Diagnostics**: `.ips` Crash reports and Watchdog terminations (`0x8badf00d`) are collected from host simulator diagnostic reports, write `crash-*.log` / `watchdog-*.log` under `runs/<id>/logs/`, appear in `timeline:`, and emit a trailing `<system-reminder>`.",
+    signatureComment: "// iOS Simulator-specific tea.* signatures",
+  },
+  "ios-device": {
+    title: "iOS Device",
+    prerequisitesLine:
+      "- **Device prerequisites & lock screen (`device_locked`)**: Before `preflight`, the connected physical device must be paired, unlocked, with Developer Mode enabled and the helper signing identity trusted in device settings. If the screen is locked during `preflight` or runtime, operations fail explicitly with `device_locked` rather than acting blindly—unlock the device before continuing.",
+    screenshotLine:
+      "- **Screenshots**: Captured directly on-device by the helper (`GET /screenshot`) as orientation-normalized JPEG at 1:1 physical pixels.",
+    clipboardLine:
+      '- **Clipboard pasting via `tea.setClipboard`**: `tea.setClipboard(text)` dispatches a write directly to the device `UIPasteboard` with zero UI side effects (no foreground switching) and does **not** verify whether the OS accepted a background pasteboard update. To paste it into an input field, call `tea.setClipboard(text)`, then click or long-press (`longPress: true`) the target input to open the system edit menu and tap `"Paste"` / `"粘贴"` (if the system prompts `"Allow Paste"` / `"允许粘贴"`, tap to allow), and observe via `uiTree()` / `screenshot()` to confirm.',
+    diagnosticsLine:
+      "- **iOS Diagnostics**: `.ips` Crash reports and Watchdog terminations (`0x8badf00d`) are pulled incrementally from the connected device's system crash logs, write `crash-*.log` / `watchdog-*.log` under `runs/<id>/logs/`, appear in `timeline:`, and emit a trailing `<system-reminder>`.",
+    signatureComment: "// iOS Device-specific tea.* signatures",
+  },
+};
+
+function buildIosPlatformSection(platform: IosPlatformVariant): string {
+  const variant = IOS_VARIANT_NOTES[platform];
+  const bullets = [
+    ...(variant.prerequisitesLine ? [variant.prerequisitesLine] : []),
+    '- **Identifiers & `app` format**: `appId` is the **iOS bundle ID** (bundle identifier, e.g. `"com.example.App"`). `matchType` matches the iOS element type name (e.g. `"Button"`, `"TextField"`, `"StaticText"`). `app` reports the foreground `bundleId` (e.g. `"com.apple.Preferences"`, or `null` when unavailable), and foreground app transitions emit `app_changed` events in `timeline:`.',
+    "- **Unified physical pixels**: All coordinates, `parseTree` `.bounds`, `screenshot()` dimensions, `fastFindByImage` outputs, and `click` / `swipe` pixel coordinates use physical pixels (`px`), 1:1 with screenshots.",
+    variant.screenshotLine,
+    "- **iOS `uiTree` & `parseTree` structure**: In addition to common node fields, iOS nodes expose `.value` (control value string such as switch/slider state). `uiTree()` merges the active app hierarchy with `SpringBoard` system windows (alerts, permission prompts, notification banners), out-of-process system permission prompts (such as iOS 18+ `ContactsUI.LimitedAccessPromptView`), and the on-screen keyboard in descending Z-order. Large hierarchies cap depth/nodes and append a `... truncated (...)` footer; when orientation is unknown, the tree header emits `[WxH]` and `parseTree` omits `.rotation`.",
+    "- **Cross-window occlusion (`target_occluded`)**: Selector clicks, long-presses, and targeted `inputText` check higher Z-order windows (on-screen keyboard or `SpringBoard` / system alert overlays) and fail with `target_occluded` when the target is covered.",
+    '- **iOS `inputText` & `pressKey` dispatch semantics**: `tea.inputText` and `tea.pressKey("enter" | "backspace")` dispatch keyboard events directly without auto-clearing existing text. They only report that the event was dispatched and do **not** guarantee text was accepted or modified—observe via `uiTree()` / `screenshot()` after waiting to verify the result. When a selector is passed to `inputText`, TEA locates the target, taps it if unfocused, re-verifies the target is still present after the tap, and then dispatches the text. To clear existing text, tap a clear button or call `tea.pressKey("backspace", { count })`.',
+    variant.clipboardLine,
+    '- **iOS `pressKey` & `openApp`**: `pressKey` supports `"home"`, `"enter"`, and `"backspace"` (unsupported keys fail with `unsupported_key`; use on-screen controls or edge swipes to navigate back). `openApp` takes `appId`.',
+    '- **iOS `waitTransient`**: Monitors system notification banners (`kind: "notification"`). Custom in-app toast views appear in the regular UI hierarchy—inspect them via `uiTree()` / `findElements()`.',
+    variant.diagnosticsLine,
+  ];
+  return `
+## Platform Specification: ${variant.title} (\`platform: "${platform}"\`)
+${bullets.join("\n")}
 
 \`\`\`ts
-// iOS Simulator-specific tea.* signatures
+${variant.signatureComment}
 tea.listApps(opts?: { includeSystemApps?: boolean; query?: string }): Promise<{
   total: number; matched: number; query?: string;
   apps: Array<{ appId: string; name: string | null }>;
@@ -173,10 +220,12 @@ tea.waitTransient(opts: {
 > // monitors system notification banners only
 \`\`\`
 `;
+}
 
 const PLATFORM_GUIDANCE: Record<TargetPlatform, string> = {
   android: ANDROID_PLATFORM_SECTION,
-  ios: IOS_PLATFORM_SECTION,
+  "ios-simulator": buildIosPlatformSection("ios-simulator"),
+  "ios-device": buildIosPlatformSection("ios-device"),
 };
 
 const VISION_CONFIGURED_GUIDANCE = `
@@ -230,7 +279,7 @@ const VISION_UNCONFIGURED_GUIDANCE = `
 `;
 
 function buildOrchestrationPatterns(platform: TargetPlatform, visionConfigured: boolean): string {
-  const fgField = platform === "ios" ? "app" : "page";
+  const fgField = isIosPlatform(platform) ? "app" : "page";
   const visualBlock = visionConfigured
     ? `
 
@@ -294,8 +343,7 @@ function buildRecoveryGuidance(platform: TargetPlatform, visionConfigured: boole
   const visionTargetRow = visionConfigured
     ? "\n| `vision_target_not_found` | Visual target absent, refused, or below threshold; pass the same `shot` to `inspect(shot)` to verify visually or switch to tree selectors. |"
     : "";
-  const inputErrorRows =
-    platform === "ios"
+  const inputErrorRows = isIosPlatform(platform)
       ? "| `not_editable` | Targeted control is disabled or cannot accept text entry; inspect `uiTree()` or select an enabled input field before typing. |"
       : "| `no_focus` | No editable control focused; pass a target selector to `inputText` or click the field first. |\n| `set_text_rejected` / `not_editable` | Control rejected or cannot accept direct text entry; focus it, stage text via `tea.setClipboard(text)`, and chain `tea.pressKey(\"paste\")`. |";
   return `
@@ -303,6 +351,7 @@ function buildRecoveryGuidance(platform: TargetPlatform, visionConfigured: boole
 | Code | Meaning & Next Step |
 |---|---|
 | \`session_missing\` | Call \`preflight\` first to bind a device and create a run directory. |
+| \`helper_setup_required\` | Device helper is missing, unbuilt, unsigned, or outdated; run \`${HELPER_SETUP_COMMAND_TEMPLATE}\` in a terminal to build/sign/install with live progress, then retry \`preflight\`. |
 | \`element_not_found\` | Selector missed in current hierarchy; inspect \`uiTree()\`, try \`tea.swipe({ direction: "up" })\` if content may lie off-screen, pass \`includeSystemUi: true\` only for unfocused system bars/overlays (such as status or navigation bars), ${notFoundTail}. |
 | \`ambiguous_element\` | Multiple elements matched; narrow with \`anchorText\`, \`matchId\`, \`matchLabel\`, \`matchType\`, or \`matchMode: "exact"\`, pick \`matchIndex\` after \`uiTree()\`/\`findElements()\`, ${ambiguousTail}. |
 | \`target_occluded\` | Obscured by a higher window or on-screen keyboard; read \`uiTree()\` or \`inspect(await tea.screenshot())\`, dismiss the blocker first, then retry. |
@@ -314,6 +363,7 @@ ${inputErrorRows}
 | \`vision_not_configured\` | \`tea.fastFindByImage()\` unavailable; use \`uiTree()\` or \`inspect(await tea.screenshot())\`. |
 | \`screen_geometry_changed\` | Display size/orientation changed since observation; re-read \`uiTree()\` or take a fresh \`tea.screenshot()\` before coordinate/located taps. |
 | \`invalid_selector\` | Check \`matchMode: "regex"\` portable subset or pair \`anchorText\` with a \`match*\` attribute. |
+| \`device_locked\` | Device screen is locked; unlock the device before retrying or re-running \`preflight\`. |
 | \`device_unreachable\` | Device transport disconnected; verify connection and re-run \`preflight\`. |
 `;
 }

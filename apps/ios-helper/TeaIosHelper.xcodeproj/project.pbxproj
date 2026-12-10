@@ -12,6 +12,10 @@
 		CC0000000000000000000003 /* XCTestDriver.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000005 /* XCTestDriver.swift */; };
 		CC0000000000000000000004 /* TeaIosHelperUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000006 /* TeaIosHelperUITests.swift */; };
 		CC0000000000000000000005 /* TeaIosCore in Frameworks */ = {isa = PBXBuildFile; productRef = 110000000000000000000002 /* TeaIosCore */; };
+		CC0000000000000000000006 /* EventSynthesizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000009 /* EventSynthesizer.swift */; };
+		CC0000000000000000000007 /* SnapshotEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB000000000000000000000A /* SnapshotEngine.swift */; };
+		CC0000000000000000000008 /* AppAndAlertObserver.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB000000000000000000000B /* AppAndAlertObserver.swift */; };
+		CC0000000000000000000009 /* DeviceMediaAndSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB000000000000000000000C /* DeviceMediaAndSystem.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -33,6 +37,10 @@
 		BB0000000000000000000006 /* TeaIosHelperUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TeaIosHelperUITests.swift; sourceTree = "<group>"; };
 		BB0000000000000000000007 /* TeaIosHelperHost.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = TeaIosHelperHost.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		BB0000000000000000000008 /* TeaIosHelperUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = TeaIosHelperUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		BB0000000000000000000009 /* EventSynthesizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EventSynthesizer.swift; sourceTree = "<group>"; };
+		BB000000000000000000000A /* SnapshotEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnapshotEngine.swift; sourceTree = "<group>"; };
+		BB000000000000000000000B /* AppAndAlertObserver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppAndAlertObserver.swift; sourceTree = "<group>"; };
+		BB000000000000000000000C /* DeviceMediaAndSystem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceMediaAndSystem.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -78,6 +86,10 @@
 				BB0000000000000000000004 /* LoopbackHttpServer.swift */,
 				BB0000000000000000000005 /* XCTestDriver.swift */,
 				BB0000000000000000000006 /* TeaIosHelperUITests.swift */,
+				BB0000000000000000000009 /* EventSynthesizer.swift */,
+				BB000000000000000000000A /* SnapshotEngine.swift */,
+				BB000000000000000000000B /* AppAndAlertObserver.swift */,
+				BB000000000000000000000C /* DeviceMediaAndSystem.swift */,
 				BB0000000000000000000003 /* Info.plist */,
 			);
 			path = Runner;
@@ -207,6 +219,10 @@
 				CC0000000000000000000002 /* LoopbackHttpServer.swift in Sources */,
 				CC0000000000000000000003 /* XCTestDriver.swift in Sources */,
 				CC0000000000000000000004 /* TeaIosHelperUITests.swift in Sources */,
+				CC0000000000000000000006 /* EventSynthesizer.swift in Sources */,
+				CC0000000000000000000007 /* SnapshotEngine.swift in Sources */,
+				CC0000000000000000000008 /* AppAndAlertObserver.swift in Sources */,
+				CC0000000000000000000009 /* DeviceMediaAndSystem.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

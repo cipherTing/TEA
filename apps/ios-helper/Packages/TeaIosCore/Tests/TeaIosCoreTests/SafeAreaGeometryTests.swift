@@ -42,8 +42,90 @@ final class SafeAreaGeometryTests: XCTestCase {
             .interrupted, .displayMetricsUnavailable, .screenGeometryChanged,
             .noTokenSet, .unauthorized, .internalError, .invalidSelector,
             .elementNotFound, .ambiguousElement, .elementIndexOutOfRange, .targetOccluded,
+            .screenshotFailed, .clipboardFailed, .deviceLocked,
         ]
-        XCTAssertEqual(errorCodes.count, 16)
+        XCTAssertEqual(errorCodes.count, 19)
+        XCTAssertEqual(HelperErrorCode.allCases.count, 19)
+    }
+
+    func testNewRealDeviceProtocolModelsRoundTrip() throws {
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+
+        XCTAssertEqual(HelperErrorCode.screenshotFailed.rawValue, "screenshot_failed")
+        XCTAssertEqual(HelperErrorCode.clipboardFailed.rawValue, "clipboard_failed")
+        XCTAssertEqual(HelperErrorCode.deviceLocked.rawValue, "device_locked")
+
+        for code in [HelperErrorCode.screenshotFailed, .clipboardFailed, .deviceLocked] {
+            let err = HelperErrorResponse(ok: false, error: HelperErrorInfo(code: code, message: "msg"))
+            let encoded = try encoder.encode(err)
+            let decoded = try decoder.decode(HelperErrorResponse.self, from: encoded)
+            XCTAssertEqual(decoded, err)
+        }
+
+        let clipReq = SetClipboardRequest(text: "hello clipboard")
+        XCTAssertEqual(try decoder.decode(SetClipboardRequest.self, from: try encoder.encode(clipReq)), clipReq)
+
+        let urlReq = OpenUrlRequest(url: "https://example.com/path?a=1")
+        XCTAssertEqual(try decoder.decode(OpenUrlRequest.self, from: try encoder.encode(urlReq)), urlReq)
+
+        let termReq = TerminateAppRequest(appId: "com.apple.Preferences")
+        let termEncoded = try encoder.encode(termReq)
+        let termJson = String(data: termEncoded, encoding: .utf8) ?? ""
+        XCTAssertTrue(termJson.contains("\"app_id\":\"com.apple.Preferences\""), "Expected app_id wire key: \(termJson)")
+        XCTAssertEqual(
+            try decoder.decode(TerminateAppRequest.self, from: Data(#"{"app_id":"com.apple.Preferences"}"#.utf8)),
+            termReq
+        )
+
+        let pingWithEpoch = PingResponse(
+            tokenSet: true,
+            width_pt: 393,
+            height_pt: 852,
+            scale: 3,
+            rotation: 0,
+            nowEpochMs: 1_700_000_999_123
+        )
+        let pingEncoded = try encoder.encode(pingWithEpoch)
+        let pingJson = String(data: pingEncoded, encoding: .utf8) ?? ""
+        XCTAssertTrue(pingJson.contains("\"now_epoch_ms\":1700000999123"), "Expected now_epoch_ms wire key: \(pingJson)")
+        XCTAssertEqual(try decoder.decode(PingResponse.self, from: pingEncoded), pingWithEpoch)
+
+        let pingWithoutEpoch = PingResponse(
+            tokenSet: true,
+            width_pt: 393,
+            height_pt: 852,
+            scale: 3,
+            rotation: nil,
+            nowEpochMs: nil
+        )
+        let pingNoEpochJson = String(data: try encoder.encode(pingWithoutEpoch), encoding: .utf8) ?? ""
+        XCTAssertFalse(pingNoEpochJson.contains("now_epoch_ms"), "nil nowEpochMs must be omitted: \(pingNoEpochJson)")
+
+        let unlockedState = StateResponse(
+            ok: true,
+            now_epoch_ms: 1_700_000_000_000,
+            keyboard_visible: false,
+            active_app: "com.apple.Preferences",
+            events: [],
+            locked: nil
+        )
+        let unlockedJson = String(data: try encoder.encode(unlockedState), encoding: .utf8) ?? ""
+        XCTAssertFalse(unlockedJson.contains("locked"), "nil locked must be omitted: \(unlockedJson)")
+        XCTAssertEqual(try decoder.decode(StateResponse.self, from: try encoder.encode(unlockedState)), unlockedState)
+
+        let lockedState = StateResponse(
+            ok: true,
+            now_epoch_ms: 1_700_000_000_001,
+            keyboard_visible: false,
+            active_app: nil,
+            events: [],
+            locked: true
+        )
+        let lockedEncoded = try encoder.encode(lockedState)
+        let lockedJson = String(data: lockedEncoded, encoding: .utf8) ?? ""
+        XCTAssertTrue(lockedJson.contains("\"locked\":true"), "Expected locked:true in JSON: \(lockedJson)")
+        XCTAssertEqual(try decoder.decode(StateResponse.self, from: lockedEncoded), lockedState)
     }
 
     func testActiveRequestAndResponseDtosCodableRoundTrip() throws {

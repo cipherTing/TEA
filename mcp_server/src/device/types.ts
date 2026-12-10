@@ -3,7 +3,29 @@ import type { PressKey } from "../params.js";
 import type { AppInfo } from "../reply.js";
 import { TimelineEvent } from "../timeline.js";
 
-export type TargetPlatform = "android" | "ios";
+export const TARGET_PLATFORMS = ["android", "ios-simulator", "ios-device"] as const;
+export type TargetPlatform = (typeof TARGET_PLATFORMS)[number];
+export type OsFamily = "android" | "ios";
+
+export function platformOsFamily(platform: TargetPlatform | OsFamily): OsFamily {
+  return platform === "android" ? "android" : "ios";
+}
+
+export function isIosPlatform(
+  platform: TargetPlatform | OsFamily | null | undefined,
+): boolean {
+  return platform === "ios" || platform === "ios-simulator" || platform === "ios-device";
+}
+
+export function normalizeOsFamily(raw: string | null | undefined): OsFamily | null {
+  const trimmed = raw?.trim().toLowerCase();
+  if (!trimmed) return null;
+  if (trimmed === "android") return "android";
+  if (trimmed === "ios" || trimmed === "ios-simulator" || trimmed === "ios-device") {
+    return "ios";
+  }
+  return null;
+}
 
 export interface PlatformCapabilities {
   readonly platform: TargetPlatform;
@@ -15,6 +37,7 @@ export interface PlatformCapabilities {
 export interface PrepareResult {
   connection: Connection;
   warnings: string[];
+  setupNotes?: string[];
 }
 
 export type DeviceOp =
@@ -23,7 +46,6 @@ export type DeviceOp =
   | "click_screen"
   | "long_press"
   | "input_text"
-  | "set_clipboard"
   | "swipe"
   | "press_key"
   | "wait_transient"
@@ -74,6 +96,33 @@ export class DeviceError extends Error {
   static failure(code: string, message: string): DeviceError {
     return new DeviceError("failure", code, message);
   }
+}
+
+export const HELPER_SETUP_SCRIPT_REL_PATH = "<tea_skill_dir>/scripts/setup-helper.mjs";
+export const HELPER_SETUP_COMMAND_TEMPLATE =
+  `node ${HELPER_SETUP_SCRIPT_REL_PATH} --platform <platform> [--device <id>]`;
+
+export function formatHelperSetupCommand(
+  platform: TargetPlatform,
+  deviceId?: string | null,
+): string {
+  const trimmedDevice = deviceId?.trim();
+  const deviceArg = trimmedDevice
+    ? ` --device ${/\s/.test(trimmedDevice) ? JSON.stringify(trimmedDevice) : trimmedDevice}`
+    : "";
+  return `node ${HELPER_SETUP_SCRIPT_REL_PATH} --platform ${platform}${deviceArg}`;
+}
+
+export function helperSetupRequiredError(
+  platform: TargetPlatform,
+  reason: string,
+  deviceId?: string | null,
+): DeviceError {
+  const cmd = formatHelperSetupCommand(platform, deviceId);
+  return DeviceError.failure(
+    "helper_setup_required",
+    `${reason} Run \`${cmd}\` in a terminal to prepare/install the helper with live progress, then retry \`preflight\`.`,
+  );
 }
 
 export interface EnvBaseline {
@@ -205,7 +254,6 @@ export interface DeviceEventBatch {
 export interface Connection {
   serial: string;
   token: string;
-  refreshing?: Promise<void> | null;
 }
 
 export interface DeviceProvider {

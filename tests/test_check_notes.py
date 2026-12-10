@@ -1709,6 +1709,73 @@ class MoveTests(unittest.TestCase):
             self.assertNotEqual(rc_bad, 0)
             self.assertIn("必须以 -android 或 -ios 结尾", err_bad)
 
+    def test_runtime_ios_variants_rejected_in_result_and_project_dir_with_os_family_hint(self):
+        self.assertEqual(CN.VALID_RESULT_PLATFORMS, {"android", "ios"})
+        self.assertEqual(CN.VALID_PROJECT_PLATFORM_SUFFIXES, ("-android", "-ios"))
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            run_id = "2026-12-09-a1b2c3d4e5"
+            run_dir = root / "runs" / run_id
+
+            # 1. result.md with runtime platform ios-device / ios-simulator is rejected with OS family 'ios' hint
+            for runtime_plat in ("ios-device", "ios-simulator"):
+                with self.subTest(result_platform=runtime_plat):
+                    write_text(
+                        run_dir / "result.md",
+                        (
+                            "---\n"
+                            f"run_id: {run_id}\n"
+                            "created_at: 2026-12-09T12:30:00\n"
+                            "status: passed\n"
+                            "project: DemoApp-ios\n"
+                            f"platform: {runtime_plat}\n"
+                            "goal: 验证归档平台校验\n"
+                            "---\n\n"
+                            "# 测试结果\n\n正文。\n"
+                        ),
+                    )
+                    res = run_cli("--run", str(run_dir))
+                    self.assertNotEqual(res.returncode, 0)
+                    self.assertIn(f"platform `{runtime_plat}` 非法", res.stderr)
+                    self.assertIn("OS family 'ios'", res.stderr)
+                    self.assertIn("platform: ios", res.stderr)
+
+            # Valid result.md with OS family platform: ios passes cleanly
+            write_text(
+                run_dir / "result.md",
+                (
+                    "---\n"
+                    f"run_id: {run_id}\n"
+                    "created_at: 2026-12-09T12:30:00\n"
+                    "status: passed\n"
+                    "project: DemoApp-ios\n"
+                    "platform: ios\n"
+                    "goal: 验证归档平台通过\n"
+                    "---\n\n"
+                    "# 测试结果\n\n正文。\n"
+                ),
+            )
+            res_ok = run_cli("--run", str(run_dir))
+            self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+
+            # 2. Project directories ending with -ios-device / -ios-simulator are rejected in both --init and validate
+            for bad_name in ("demo-ios-device", "demo-ios-simulator"):
+                with self.subTest(project_dir=bad_name):
+                    bad_dir = root / "projects" / bad_name
+                    init_res = run_cli("--init", str(bad_dir), "--name", "Demo", "--app-id", "com.demo")
+                    self.assertEqual(init_res.returncode, 2)
+                    self.assertIn("必须以 -android 或 -ios 结尾", init_res.stderr)
+                    self.assertIn("OS 家族", init_res.stderr)
+                    self.assertIn("projects/<项目名>-ios", init_res.stderr)
+
+                    write_text(bad_dir / "index.md", "---\nname: Demo\napp_id: com.demo\n---\n\n# Demo\n")
+                    rc_val, _, err_val = run_validate(bad_dir)
+                    self.assertEqual(rc_val, 1)
+                    self.assertIn("必须以 -android 或 -ios 结尾", err_val)
+                    self.assertIn("OS 家族", err_val)
+                    self.assertIn("projects/<项目名>-ios", err_val)
+
     def test_feature_link_in_page_jumps_section_is_rejected(self):
         with tempfile.TemporaryDirectory() as td:
             proj = build_valid_model2_project(Path(td))

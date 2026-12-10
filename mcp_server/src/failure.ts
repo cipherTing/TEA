@@ -1,6 +1,11 @@
 export type FailureCode =
   | "session_missing"
+  | "helper_setup_required"
   | "device_unreachable"
+  | "device_locked"
+  | "device_not_paired"
+  | "developer_mode_disabled"
+  | "signing_identity_missing"
   | "authentication_failed"
   | "timeout"
   | "element_not_found"
@@ -29,6 +34,10 @@ const CATALOG: Partial<Record<FailureCode, { summary: string; next: string }>> =
   session_missing: {
     summary: "No active device session exists.",
     next: "Call top-level `preflight` first to bind a device and open a session.",
+  },
+  helper_setup_required: {
+    summary: "The device helper is not built, signed, installed, or up to date for this target.",
+    next: "Run the helper setup command shown in `detail` in a terminal to build/sign/install with live progress, then retry `preflight`.",
   },
   element_not_found: {
     summary: "No matching UI element was found on the current screen.",
@@ -93,6 +102,22 @@ const CATALOG: Partial<Record<FailureCode, { summary: string; next: string }>> =
   device_unreachable: {
     summary: "The device connection or helper channel became unreachable.",
     next: "Verify device connectivity and call top-level `preflight` to reattach.",
+  },
+  device_locked: {
+    summary: "The device screen is locked.",
+    next: "Unlock the device screen, then retry or re-run `preflight`.",
+  },
+  device_not_paired: {
+    summary: "The device is not paired with this host computer.",
+    next: "Unlock the device, tap \"Trust This Computer\", verify pairing, and retry `preflight`.",
+  },
+  developer_mode_disabled: {
+    summary: "Developer Mode is disabled on the target device.",
+    next: "Enable Developer Mode in device Settings, reboot the device, unlock it, and retry `preflight`.",
+  },
+  signing_identity_missing: {
+    summary: "No valid code-signing certificate was found in the host Keychain.",
+    next: "Sign in to Xcode or install a valid Apple Development signing certificate in Keychain, run the helper setup script, and retry `preflight`.",
   },
   timeout: {
     summary: "The request timed out before completion; prior effects may still have occurred.",

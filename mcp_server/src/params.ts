@@ -1,9 +1,24 @@
 import type { StandardSchemaWithJSON } from "@modelcontextprotocol/server";
 import { z } from "zod/v4";
-import { DeviceError } from "./device/types.js";
+import { DeviceError, TARGET_PLATFORMS } from "./device/types.js";
 import { portablePattern } from "./text.js";
 
-export const PlatformSchema = z.enum(["android", "ios"]);
+export const PlatformSchema = z.enum(TARGET_PLATFORMS);
+
+export function validateOpenUrl(raw: string): string {
+  const url = raw.trim();
+  if (
+    !url ||
+    /[\s\x00-\x1f\x7f]/.test(url) ||
+    !/^[A-Za-z][A-Za-z0-9+.-]*:/.test(url)
+  ) {
+    throw DeviceError.failure(
+      "invalid_argument",
+      `Invalid URL ${JSON.stringify(raw)}: expected a non-empty URI with scheme and no whitespace or control characters.`,
+    );
+  }
+  return url;
+}
 
 export const MATCH_MODES = ["exact", "contains", "regex"] as const;
 export type MatchMode = (typeof MATCH_MODES)[number];

@@ -6,12 +6,6 @@
 - **禁止编写任何测试脚本**（Python / Shell / JS 等）来驱动设备。脚本只允许用于构建、安装、看日志等辅助工作。
 - 测试结束后必须给出**真实体验报告**：哪里好用、哪里卡住或变慢、有哪些坑（树缺节点、键盘、WebView、动画、等待时间等），基于实际调用记录，不许编造。
 
-## helper 安装策略
-
-- `preflight` 会比对设备端与本地 APK 的版本号：未安装时自动安装；已安装且版本号一致时不做操作；版本号不同时自动通过 `adb install -r` 覆盖安装。
-- **本地开发期**：修改 helper 代码但未提升版本号时，`preflight` 见同版本不会重装，重新 build 后需手动执行 `adb uninstall` + `adb install`（或同签名下 `adb install -r`）替换，再调用 `preflight`。
-- **正式发版期**：发版必须递增 APK 版本号（`versionCode` / `versionName`）并使用固定 Release Keystore 签名，确保用户升级时由 `preflight` 自动覆盖安装，无需手动卸载。
-
 ## Git 操作规则（硬性）
 
 - 只读操作可以直接执行：`git status`、`git log`、`git diff`、`git show` 等。

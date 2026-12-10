@@ -14,7 +14,7 @@
   <img src="https://img.shields.io/badge/Node.js-%3E%3D22-339933?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js >= 22" />
   <img src="https://img.shields.io/badge/MCP_SDK-v2-0EA5E9?style=flat-square" alt="MCP SDK v2" />
   <img src="https://img.shields.io/badge/Android-已可用-10B981?style=flat-square&logo=android&logoColor=white" alt="Android 已可用" />
-  <img src="https://img.shields.io/badge/iOS-开发中-F59E0B?style=flat-square&logo=apple&logoColor=white" alt="iOS 开发中" />
+  <img src="https://img.shields.io/badge/iOS-已可用_(macOS)-10B981?style=flat-square&logo=apple&logoColor=white" alt="iOS 已可用 (macOS)" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue?style=flat-square" alt="License: Apache-2.0" /></a>
 </p>
 
@@ -118,10 +118,10 @@ App 档案以纯 Markdown 与 Wikilink 保存，可直接用 Obsidian 打开成�
 
 ## 安装与上手
 
-**环境要求**：Node.js `>= 22` · Android `adb` *（可选：Python 3，用于运行档案校验脚本；无需安装 JDK 或 Android SDK）*
+**环境要求**：Node.js `>= 22` · Android 需 `adb`（无需安装 JDK 或 Android SDK）；iOS（模拟器与真机）需 macOS + Xcode（真机另需本机签名证书与 `.mobileprovision`；可选：Python 3，用于运行档案校验脚本）
 
 > [!NOTE]
-> `tea-mcp` 已内置签名后的 Android Helper APK；执行 `preflight` 时会自动安装并按版本覆盖升级设备端 Helper。
+> `tea-mcp` 已内置签名后的 Android Helper APK；首次为设备准备或升级三端 Helper（Android / iOS 模拟器 / iOS 真机）时，运行 `node <tea_skill_dir>/scripts/setup-helper.mjs --platform <platform>`（源码仓库内路径为 `skills/tea/scripts/setup-helper.mjs`）即可查看实时进度并完成构建/重签/安装，`preflight` 保持轻量化校验与连接。
 
 **1. 注册 MCP 服务**（Cursor / Antigravity / 标准 MCP 客户端）：
 
@@ -145,11 +145,13 @@ App 档案以纯 Markdown 与 Wikilink 保存，可直接用 Obsidian 打开成�
 
 | 环境变量 | 必填 | 说明 |
 |---|---|---|
-| `TEA_ADB` | **是** | 本机 `adb` 可执行文件路径（如 macOS `/Users/<用户名>/Library/Android/sdk/platform-tools/adb`） |
+| `TEA_ADB` | Android 必填 | 本机 `adb` 可执行文件路径（如 macOS `/Users/<用户名>/Library/Android/sdk/platform-tools/adb`）；仅测试 iOS 时可省略 |
 | `JEV_PROVIDER` | 否 | 视觉定位服务商（按 System One 格式填 `typesafe`，亦支持 `openrouter`）；不用 `tea.fastFindByImage` 时可删除 4 个 `JEV_*` 字段 |
 | `JEV_API_KEY` | 否 | 视觉定位服务 API 密钥（启用 `tea.fastFindByImage` 时与其余 3 项一起填写） |
 | `JEV_BASE_URL` | 否 | 服务地址（System One 格式填 `https://api.typesafe.ai`；OpenRouter 填 `https://openrouter.ai`） |
 | `JEV_MODEL` | 否 | 模型名称（System One 格式填 `jev-latest`；OpenRouter 填 `typesafe/jev-latest`） |
+
+*iOS 模拟器与真机可选环境变量（`TEA_IOS_HELPER_CACHE_DIR`、`TEA_IOS_HELPER_IPA`、`TEA_IOS_PROVISIONING_PROFILE`、`TEA_IOS_DEVICE_LAUNCH_MODE`）及自动探测规则见 [工作目录与运行配置](docs/development/storage.md)。*
 
 <details>
 <summary>其他客户端配置（Claude Code、VS Code、Codex CLI、OpenCode）</summary>
@@ -211,6 +213,8 @@ unzip tea-skills-v0.1.1.zip -d ~/.claude/skills/
 git clone https://github.com/cipherTing/TEA.git && cd TEA
 npm install && npm run build
 cd apps/android-helper && ./gradlew assembleRelease && cd ../..
+# 可选（macOS，如需 iOS 真机）：构建未签名 arm64 Helper .ipa
+# bash apps/ios-helper/scripts/build-device-unsigned.sh
 npm link --workspace=tea-mcp
 cp -R skills/tea skills/tea-archive ~/.claude/skills/
 ```
@@ -257,7 +261,7 @@ cp -R skills/tea skills/tea-archive ~/.claude/skills/
 </td>
 <td width="50%" valign="top">
 
-**`projects/<app>-<platform>/`** — *长期复用的 App 档案*
+**`projects/<app>-<platform>/`** — *长期复用的 App 档案（按 OS 家族使用 `-android` / `-ios`，iOS 模拟器与真机共享 `-ios`）*
 - `index.md` — 应用身份与真实启动入口
 - `pages/**` — 页面路由树、HTML 空间线框与单页 `## 测试注意`
 - `features/*.md` — 依附宿主页的局部面板、分区与浮层
@@ -272,15 +276,16 @@ cp -R skills/tea skills/tea-archive ~/.claude/skills/
 
 ### 平台支持
 
-| 平台 | 状态 | 说明 |
-|---|---|---|
-| **Android** | ![已可用](https://img.shields.io/badge/已可用-10B981?style=flat-square) | API 26+，`preflight` 时自动安装并按版本升级设备端 Helper APK |
-| **iOS** | ![开发中](https://img.shields.io/badge/开发中-F59E0B?style=flat-square) | 开发中（`apps/ios-helper/`，支持 iOS Simulator XCTest 驱动） |
+| 平台 | 运行时 `platform` | 状态 | 说明 |
+|---|---|---|---|
+| **Android** | `android` | ![已可用](https://img.shields.io/badge/已可用-10B981?style=flat-square) | API 26+，内置签名 Helper APK，通过 `setup-helper.mjs` 安装/升级、`preflight` 轻量校验连接 |
+| **iOS 模拟器** | `ios-simulator` | ![已可用](https://img.shields.io/badge/已可用-10B981?style=flat-square) | macOS + Xcode，经 `setup-helper.mjs` 按源码哈希构建并预装至目标模拟器、`preflight` 轻量拉起 XCTest Runner（与真机共享 `-ios` 档案） |
+| **iOS 真机** | `ios-device` | ![已可用](https://img.shields.io/badge/已可用-10B981?style=flat-square) | macOS + Xcode，经 `setup-helper.mjs` 基于未签名 `arm64` `.ipa` 与 `.mobileprovision` 原地重签并装机，`preflight` 只读校验后经纯 Node.js `usbmuxd` 转发与 `xcrun devicectl` 拉起（与模拟器共享 `-ios` 档案） |
 
 <details>
 <summary>速查手册：5 个 MCP 工具与 <code>tea.*</code> 脚本 API</summary>
 
-**MCP 工具**：`preflight`（连接设备并准备 Helper）· `tea_get_api_reference`（获取平台 API 手册与通用编排模式）· `tea_run_code`（运行 TS/JS 测试脚本）· `tea_reset`（重置脚本环境）· `landing`（结束会话并完整保留 `runs/`）
+**MCP 工具**：`preflight`（校验 Helper 就绪并连接设备）· `tea_get_api_reference`（获取平台 API 手册与通用编排模式）· `tea_run_code`（运行 TS/JS 测试脚本）· `tea_reset`（重置脚本环境）· `landing`（结束会话并完整保留 `runs/`）
 
 | 分类 | `tea_run_code` 内部可用方法 |
 |---|---|

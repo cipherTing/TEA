@@ -426,11 +426,10 @@ export function sortRunTimelineEntries(
 }
 
 export function resolveTimelineAnchorMs(
-  sortedEntries: readonly RunTimelineEntry[],
-  fallbackAnchorMs: number,
+  _sortedEntries: readonly RunTimelineEntry[],
+  runStartEpochMs: number,
 ): number {
-  const firstAction = sortedEntries.find((e) => e.kind === "action");
-  return firstAction ? firstAction.epochMs : fallbackAnchorMs;
+  return runStartEpochMs;
 }
 
 const DEFAULT_MAX_EVENTS = 10_000;

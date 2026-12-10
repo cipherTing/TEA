@@ -762,16 +762,18 @@ ${PROV}
 
       const cache = new MapCache();
 
-      const iosOv = handleMapOverview(
-        cache,
-        { workspace_root: tmp },
-        { activePlatform: "ios", currentApp: "com.example.shop" },
-      );
-      expect(iosOv.ok).toBe(true);
-      if (iosOv.ok) {
-        expect(iosOv.data.multiple).toBeUndefined();
-        expect(iosOv.data.project).toBe("Shop iOS");
-        expect(iosOv.data.project_dir).toBe("projects/shop-ios");
+      for (const iosVariant of ["ios-simulator", "ios-device"] as const) {
+        const iosOv = handleMapOverview(
+          cache,
+          { workspace_root: tmp },
+          { activePlatform: iosVariant, currentApp: "com.example.shop" },
+        );
+        expect(iosOv.ok).toBe(true);
+        if (iosOv.ok) {
+          expect(iosOv.data.multiple).toBeUndefined();
+          expect(iosOv.data.project).toBe("Shop iOS");
+          expect(iosOv.data.project_dir).toBe("projects/shop-ios");
+        }
       }
 
       const androidOv = handleMapOverview(
@@ -809,15 +811,17 @@ ${PROV}
         path.join(otherDir, "pages/home.md"),
         `---\n${PROV}\n---\n# Other Home\n## UI 示意\n<div>o</div>\n## 页面功能\n- o\n## 页面跳转\n- 无\n`,
       );
-      const mismatchOv = handleMapOverview(
-        cache,
-        { workspace_root: tmp },
-        { activePlatform: "ios", currentApp: "com.example.shop" },
-      );
-      expect(mismatchOv.ok).toBe(true);
-      if (mismatchOv.ok) {
-        expect(mismatchOv.data.multiple).toBe(true);
-        expect(mismatchOv.data.project).toBeUndefined();
+      for (const iosVariant of ["ios-simulator", "ios-device"] as const) {
+        const mismatchOv = handleMapOverview(
+          cache,
+          { workspace_root: tmp },
+          { activePlatform: iosVariant, currentApp: "com.example.shop" },
+        );
+        expect(mismatchOv.ok).toBe(true);
+        if (mismatchOv.ok) {
+          expect(mismatchOv.data.multiple).toBe(true);
+          expect(mismatchOv.data.project).toBeUndefined();
+        }
       }
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });

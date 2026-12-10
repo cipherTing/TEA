@@ -128,12 +128,19 @@ const parseCompactTree = vm.runInContext(
   context,
 );
 
+function normalizeWorkerPlatform(raw) {
+  if (raw === "ios" || raw === "ios-simulator" || raw === "ios-device" || raw === "android") {
+    return raw;
+  }
+  return null;
+}
+
 function sandboxParseTree(input, opts) {
   if (opts !== undefined) {
     return parseCompactTree(input, opts);
   }
-  const activePlatform = currentRun && currentRun.platform;
-  if (activePlatform === "ios" || activePlatform === "android") {
+  const activePlatform = currentRun && normalizeWorkerPlatform(currentRun.platform);
+  if (activePlatform !== null) {
     return parseCompactTree(input, { platform: activePlatform });
   }
   return parseCompactTree(input);
@@ -347,7 +354,7 @@ async function handleRun(msg) {
   const { runId, compiledJs, platform } = msg;
   const runState = {
     runId,
-    platform: platform === "ios" || platform === "android" ? platform : null,
+    platform: normalizeWorkerPlatform(platform),
     timers: new Map(),
     assignedImageNums: new Map(),
     nextImageNum: 1,

@@ -7,6 +7,7 @@ import {
   statSync,
 } from "node:fs";
 import path from "node:path";
+import { normalizeOsFamily, type OsFamily } from "../device/types.js";
 import { parseFrontmatter } from "./frontmatter.js";
 import { FsAuditContext, ProjectGraph } from "./graph.js";
 import { ParsedDoc, parseMarkdownDoc } from "./parser.js";
@@ -113,8 +114,8 @@ function readIndexAppId(projectDir: string): string | null {
   return readIndexMeta(projectDir).appId;
 }
 
-function inferProjectPlatform(projectDir: string): string | null {
-  const fromMeta = readIndexMeta(projectDir).platform;
+function inferProjectPlatform(projectDir: string): OsFamily | null {
+  const fromMeta = normalizeOsFamily(readIndexMeta(projectDir).platform);
   if (fromMeta) return fromMeta;
   const base = path.basename(projectDir).normalize("NFC").toLowerCase();
   if (base.endsWith("-ios")) return "ios";
@@ -126,7 +127,7 @@ function narrowByPlatform(
   matches: readonly string[],
   activePlatform?: string | null,
 ): string[] {
-  const plat = activePlatform?.trim().toLowerCase();
+  const plat = normalizeOsFamily(activePlatform);
   if (!plat || matches.length === 0) return [...matches];
   const compatible = matches.filter((dir) => {
     const projPlat = inferProjectPlatform(dir);

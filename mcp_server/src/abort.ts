@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
-const abortStorage = new AsyncLocalStorage<AbortSignal>();
+const abortStorage = new AsyncLocalStorage<AbortSignal | undefined>();
 
 /** Returns the AbortSignal bound to the active async execution turn, if any. */
 export function currentAbortSignal(): AbortSignal | undefined {
@@ -30,11 +30,45 @@ export function runWithAbortSignal<T>(
   return abortStorage.run(combined, fn);
 }
 
+/** Runs `fn` detached from any ambient aborted signal (for rollback / teardown cleanup). */
+export function runWithoutAbortSignal<T>(fn: () => Promise<T>): Promise<T> {
+  if (abortStorage.getStore() === undefined) return fn();
+  return abortStorage.run(undefined, fn);
+}
+
 /** True when `err` represents an abort or timeout interruption from AbortSignal/execFile/fetch. */
 export function isAbortLikeError(err: unknown): boolean {
   if (!(err instanceof Error)) return false;
   const code = (err as NodeJS.ErrnoException).code;
   return err.name === "AbortError" || err.name === "TimeoutError" || code === "ABORT_ERR";
+}
+
+function defaultAbortError(): Error {
+  const err = new Error("Operation aborted.");
+  err.name = "AbortError";
+  return err;
+}
+
+/** Sleeps for `ms` milliseconds, rejecting early via `onAbort()` if `signal` aborts. */
+export function abortableSleep(
+  ms: number,
+  signal?: AbortSignal,
+  onAbort: () => Error = defaultAbortError,
+): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(onAbort());
+  }
+  return new Promise<void>((resolve, reject) => {
+    const handleAbort = () => {
+      clearTimeout(timer);
+      reject(onAbort());
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", handleAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", handleAbort, { once: true });
+  });
 }
 
 /** Rejects promptly via `onAbort()` if `signal` aborts before `promise` settles. */

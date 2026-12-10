@@ -1,8 +1,41 @@
+import { isAbortLikeError } from "../abort.js";
+import type { Frame } from "../observation.js";
 import { DeviceError, TransientWaitResult } from "./types.js";
 
-function isTimeoutError(err: unknown): boolean {
-  if (!(err instanceof Error)) return false;
-  return err.name === "TimeoutError" || err.name === "AbortError";
+export function computePerformBudgetMs(body: Record<string, unknown>): number {
+  const wait = Math.min(
+    typeof body.timeout_ms === "number" ? body.timeout_ms : 1500,
+    30_000,
+  );
+  const rawDuration =
+    typeof body.duration_ms === "number"
+      ? body.duration_ms
+      : typeof body.duration === "number"
+        ? body.duration
+        : 0;
+  const duration = Math.min(rawDuration, 10_000);
+  return Math.max(wait + duration + 3000, 6000);
+}
+
+export function parseScreenshotResponse(res: Response, bytes: Buffer): Frame {
+  if (bytes.length === 0) {
+    throw DeviceError.failure("screenshot_failed", "Helper returned an empty screenshot response.");
+  }
+  const numHeader = (name: string): number => {
+    const raw = res.headers.get(name);
+    if (!raw) return 0;
+    const n = Number.parseInt(raw.trim(), 10);
+    return Number.isFinite(n) && n >= 0 ? n : 0;
+  };
+  const format = res.headers.get("X-Tea-Format")?.trim() || "jpeg";
+  return {
+    bytes,
+    meta: {
+      width: numHeader("X-Tea-Width"),
+      height: numHeader("X-Tea-Height"),
+      format,
+    },
+  };
 }
 
 export function requestError(
@@ -16,7 +49,7 @@ export function requestError(
       `Request ${endpointPath} cancelled; the device session is retained.`,
     );
   }
-  if (isTimeoutError(err)) {
+  if (isAbortLikeError(err)) {
     return DeviceError.timeout(
       `Request ${endpointPath} timed out after ${budgetMs} ms; the device session is retained.`,
     );
@@ -50,6 +83,10 @@ export function responseError(status: number, text: string): DeviceError | null 
     switch (code) {
       case "screenshot_failed":
         return "The device could not capture a screenshot.";
+      case "clipboard_failed":
+        return "Could not write text to the device clipboard.";
+      case "device_locked":
+        return "The device screen is locked; unlock it before continuing.";
       case "no_focus":
         return "No editable field has input focus.";
       case "not_editable":

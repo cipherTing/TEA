@@ -1,7 +1,7 @@
 # iOS 模拟器底层机制、分发模式与轻度界面树深度调研报告
 
 > **文档性质**：基于 Context7 官方文档库与头部项目源码核查的**纯客观技术调研存档**，不含任何选型结论或主观倾向。  
-> **调研日期**：2026-12-08  
+> **调研日期**：2026-12-09  
 > **对标项目（仅一线活跃大项目）**：`mobile-dev-inc/Maestro`、`appium/appium-xcuitest-driver` & `appium/WebDriverAgent`、`mobile-next/mobile-mcp`（`mobilecli` / `devicekit-ios` / `mobilewright`）、`web-infra-dev/midscene`（`@midscene/ios`）、`droidrun/mobilerun`、`getsentry/MobileBuildMCP` & `cameroncooke/AXe`。  
 > **主要 Context7 文档源**：`/appium/appium-xcuitest-driver`、`/mobile-dev-inc/maestro`（辅以各项目 2025–2026 GitHub 源码与发布说明交叉核实）。
 
@@ -51,9 +51,10 @@
    - 维护者/CI 运行 `build-maestro-ios-runner.sh`，把 3 个免签名模拟器产物直接打进 CLI 发布 JAR：`maestro-driver-ios.zip`、`maestro-driver-iosUITests-Runner.zip`、`maestro-driver-ios-config.xctestrun`。
    - 用户端**不编译源码**；运行时解压到系统临时目录，用 `xcodebuild test-without-building` 或 `xcrun simctl launch` 拉起。
    - **跨 Xcode 实况**：多数小版本平滑通用，但遇到 Xcode 16 / Xcode 26 等大版本升级时，预编译 `.xctestrun` 会偶发退出/超时，需要维护者重编发新 CLI 版本。
-2. **`mobile-next/mobile-mcp` + `mobilecli` + `devicekit-ios`（分架构 CLI + 预编译模拟器包，用户零编译）**：
+2. **`mobile-next/mobile-mcp` + `mobilecli` + `devicekit-ios`（分架构 CLI + 预编译模拟器/真机包，用户零编译）**：
    - `@mobilenext/mobilecli` 通过 npm `optionalDependencies` 按 OS/CPU 分包（如 `@mobilenext/mobilecli-darwin-arm64`）。
    - 2026-05 起模拟器用自研 Swift XCTest JSON-RPC 服务端 `devicekit-ios` 替代 WDA；发布构建按架构打预编译 zip（`devicekit-ios-Sim-arm64.zip` / `x86_64.zip`），**显式指定低目标版本 `IPHONEOS_DEPLOYMENT_TARGET=14.0`** 以获得向上兼容新 iOS 运行时的二进制兼容能力；用户首次连接时自动安装，几秒就绪。
+   - 2026-09 起真机也同步切至 `devicekit-ios-unsigned.ipa` + `mobilecli` 自动读取 `.mobileprovision` 重签部署与后台隧道守护，并彻底移除外部 `go-ios` CLI 依赖（真机拆解见 [ios-real-device-architecture-comparison.md](ios-real-device-architecture-comparison.md)）。
 3. **`appium/appium-xcuitest-driver` + WDA（双模式：默认源码本地编 / v11.5+ 预编译免 `xcodebuild`）**：
    - **默认模式**：npm 里只放 `WebDriverAgent.xcodeproj` 源码，首次在用户本机执行 `xcodebuild build-for-testing` 缓存进 `DerivedData`（冷启动 ~20–40s+），后续复用缓存。
    - **v11.5.0+ / WDA v13+ 预编译模式（要求 iOS 17+）**：CI 在 GitHub Releases 发布预编译模拟器 `.app`（注：模拟器包因需内嵌 XCTest 框架，体积大于真机包）；用户通过 `download-wda --kind=sim` 拉取后配 `usePreinstalledWDA: true` + `prebuiltWDAPath`，**启动会话时完全跳过 `xcodebuild`**（因 XCTest 包无 `CFBundleVersion`，每次会话重新安装 `.app`）。
@@ -79,7 +80,7 @@
 1. **TEA 现有 Android 紧凑树（基线参考，[TreeDumper.kt](../../apps/android-helper/app/src/main/java/dev/tea/androidhelper/helper/TreeDumper.kt)）**：
    - 结构化缩进文本 + 物理像素边界 `[l,t][r,b]` + 头部 `[WxH rotation=R]` + `[window ...]` + 方向性屏外折叠 `... off-screen below (N): "sample"`。
    - 已做两遍裁剪：`mergeDecorativeSiblings`（合并可交互父节点下的文字叶与纯装饰图标）+ `hoistSemanticEmpty`（压扁无文本、非交互、非图像的纯空壳容器）。
-   - TEA 现有 iOS [CompactTreeFormatter.swift](../../apps/ios-helper/Packages/TeaIosCore/Sources/TeaIosCore/CompactTreeFormatter.swift) 复用同一文本语法与屏外折叠，但**尚未做空壳压扁与装饰兄弟合并**。
+   - TEA 现有 iOS [CompactTreeFormatter.swift](../../apps/ios-helper/Packages/TeaIosCore/Sources/TeaIosCore/CompactTreeFormatter.swift) 复用同一文本语法与屏外折叠，并已落地 `hoistSemanticEmpty` 空壳压扁（同时保留带非空 `id` 的 `Other` 防误删 React Native `testID`）与截断尾行 `... truncated (...)`（未引入 `mergeDecorativeSiblings`）。
 2. **Maestro MCP `inspect_screen`（`ViewHierarchyFormatters.kt` 紧凑 JSON）**：
    - 保留嵌套树结构，键名缩写：`b`（bounds）、`txt`（text）、`a11y`（accessibilityText）、`val`（value）、`rid`（resource-id）、`cls`（class）、`hint`（hintText）、`c`（children）；省略空字段与默认值。
    - **剪枝规则**：`compactTreeData` 压扁零尺寸或全默认值壳节点（`hasZeroSize || !hasNonDefaultValues`）；已知痛点（Issue #3574）：仅带 `b` 与 `c` 的结构壳仍会占 ~4k–6k Token。
@@ -106,7 +107,7 @@
 | **唯一标识** | `viewIdResourceName` | `identifier`（含 RN `testID`） | `resource-id` (`rid`) | `identifier` / `testid` | `resourceId` / `identifier` | `id`（已统一命名） |
 | **大小与方位** | `boundsInScreen` (px) | `frame` (pt → ×`scale` 得 px) | `bounds` (`b`) | `rect: {x,y,w,h}` | `bounds` / `rect` | `bounds` `[l,t][r,b]`（双端统一物理像素 + `clipped=`） |
 | **通用状态** | `enabled`, `focused`, `checked`, `selected`, `password` | `isEnabled`, `hasFocus`, `Switch`+`value=="1"`, `isSelected`, `SecureTextField` | `enabled`, `focused`, `checked`, `selected` | `disabled`, `focused`, `checked`, `selected` | `isEnabled`, `isFocused`, `isChecked`, `isSelected`, `isPassword` | `disabled`, `focused`, `checked`, `selected`, `password`（已统一） |
-| **平台独有交互位（各项目均不强行拉齐）** | `clickable`, `longClickable`, `focusable`, `checkable`, `inputType` | `hittable`（WDA 默认关闭整树计算，按需开启） | **iOS 明确将 `clickable` 置 `null` 省略** | 不强行输出 `clickable` | Android 保留 `clickable`，iOS 省略 | Android 输出 `clickable` 等；iOS 输出 `hittable`（但 `tree-parser.ts` 目前在 iOS 节点上仍填充了恒为 `false` 的 Android 布尔位） |
+| **平台独有交互位（各项目均不强行拉齐）** | `clickable`, `longClickable`, `focusable`, `checkable`, `inputType` | `hittable`（WDA 默认关闭整树计算，按需开启） | **iOS 明确将 `clickable` 置 `null` 省略** | 不强行输出 `clickable` | Android 保留 `clickable`，iOS 省略 | `tree-parser.ts` 已按 `platform` 分叉：Android 保留 `clickable` 等；iOS 省略 `hittable` 与全部 Android 专属布尔位 |
 
 ### 3.3 剪枝与安全上限共性规律
 

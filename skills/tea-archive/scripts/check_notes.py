@@ -111,6 +111,15 @@ def is_valid_project_dir_name(name: str) -> bool:
     return False
 
 
+def _project_dir_name_error(name: str) -> str:
+    base = f"项目目录名必须以 -android 或 -ios 结尾（例如 projects/示例应用-android），当前为：{name}"
+    if name.endswith(("-ios-simulator", "-ios-device")):
+        return (
+            f"{base}（归档目录按 OS 家族统一使用 -ios，ios-simulator 与 ios-device 共享 projects/<项目名>-ios）"
+        )
+    return base
+
+
 def _is_ignorable_credential_value(val: str) -> bool:
     trimmed = val.strip()
     if len(trimmed) < 3:
@@ -838,7 +847,7 @@ def init_project(project_dir: Path, name: str, app_id: str) -> int:
 
     if not is_valid_project_dir_name(resolved.name):
         print(
-            f"错误：项目目录名必须以 -android 或 -ios 结尾（例如 projects/示例应用-android），当前为：{resolved.name}",
+            f"错误：{_project_dir_name_error(resolved.name)}",
             file=sys.stderr,
         )
         return 2
@@ -1236,7 +1245,16 @@ def _scan_run_result_md(
                         error(loc, f"status `{val_str}` 非法（仅允许：{' / '.join(sorted(VALID_RESULT_STATUSES))}）")
                 elif req_key == "platform":
                     if val_str not in VALID_RESULT_PLATFORMS:
-                        error(loc, f"platform `{val_str}` 非法（仅允许：{' / '.join(sorted(VALID_RESULT_PLATFORMS))}）")
+                        if val_str in {"ios-simulator", "ios-device"}:
+                            error(
+                                loc,
+                                (
+                                    f"platform `{val_str}` 非法（仅允许：{' / '.join(sorted(VALID_RESULT_PLATFORMS))}；"
+                                    "archive reports use OS family 'ios' — 运行期 ios-simulator / ios-device 归档均写 platform: ios）"
+                                ),
+                            )
+                        else:
+                            error(loc, f"platform `{val_str}` 非法（仅允许：{' / '.join(sorted(VALID_RESULT_PLATFORMS))}）")
 
             for opt_key in RESULT_OPTIONAL_FIELDS:
                 if opt_key not in fm:
@@ -1333,7 +1351,7 @@ def validate_project(
     if is_app_project and not is_valid_project_dir_name(project.name):
         error(
             project.name,
-            f"项目目录名必须以 -android 或 -ios 结尾（例如 projects/示例应用-android），当前为：{project.name}",
+            _project_dir_name_error(project.name),
         )
 
     if is_app_project and not (project / INDEX).is_file():

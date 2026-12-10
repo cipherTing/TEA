@@ -18,6 +18,9 @@ public enum HelperErrorCode: String, Codable, Equatable, Sendable, CaseIterable 
     case ambiguousElement = "ambiguous_element"
     case elementIndexOutOfRange = "element_index_out_of_range"
     case targetOccluded = "target_occluded"
+    case screenshotFailed = "screenshot_failed"
+    case clipboardFailed = "clipboard_failed"
+    case deviceLocked = "device_locked"
 }
 
 /// Wire error payload inside `HelperErrorResponse`.
@@ -244,6 +247,34 @@ public struct WaitTransientRequest: Codable, Equatable, Sendable {
     }
 }
 
+public struct SetClipboardRequest: Codable, Equatable, Sendable {
+    public var text: String
+
+    public init(text: String) {
+        self.text = text
+    }
+}
+
+public struct OpenUrlRequest: Codable, Equatable, Sendable {
+    public var url: String
+
+    public init(url: String) {
+        self.url = url
+    }
+}
+
+public struct TerminateAppRequest: Codable, Equatable, Sendable {
+    public var appId: String
+
+    public init(appId: String) {
+        self.appId = appId
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case appId = "app_id"
+    }
+}
+
 // MARK: - Route Response DTOs
 
 /// Generic action response: `{"ok":true,"detail":"...","warning":"..."}`.
@@ -259,7 +290,7 @@ public struct SimpleResponse: Codable, Equatable, Sendable {
     }
 }
 
-/// Unauthenticated `GET /ping` response carrying simulator display geometry.
+/// Unauthenticated `GET /ping` response carrying iOS display geometry and device clock.
 public struct PingResponse: Codable, Equatable, Sendable {
     public var ok: Bool
     public var service: String
@@ -268,6 +299,7 @@ public struct PingResponse: Codable, Equatable, Sendable {
     public var height_pt: Double
     public var scale: Double
     public var rotation: Int?
+    public var nowEpochMs: Int64?
 
     public init(
         ok: Bool = true,
@@ -276,7 +308,8 @@ public struct PingResponse: Codable, Equatable, Sendable {
         width_pt: Double,
         height_pt: Double,
         scale: Double,
-        rotation: Int? = nil
+        rotation: Int? = nil,
+        nowEpochMs: Int64? = nil
     ) {
         self.ok = ok
         self.service = service
@@ -285,6 +318,18 @@ public struct PingResponse: Codable, Equatable, Sendable {
         self.height_pt = height_pt
         self.scale = scale
         self.rotation = rotation
+        self.nowEpochMs = nowEpochMs
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case ok
+        case service
+        case tokenSet
+        case width_pt
+        case height_pt
+        case scale
+        case rotation
+        case nowEpochMs = "now_epoch_ms"
     }
 }
 
@@ -303,6 +348,8 @@ public struct HelperEventDto: Codable, Equatable, Sendable {
     }
 }
 
+public typealias TransientEventDTO = HelperEventDto
+
 /// `GET /state` response.
 public struct StateResponse: Codable, Equatable, Sendable {
     public var ok: Bool
@@ -310,19 +357,22 @@ public struct StateResponse: Codable, Equatable, Sendable {
     public var keyboard_visible: Bool
     public var active_app: String?
     public var events: [HelperEventDto]
+    public var locked: Bool?
 
     public init(
         ok: Bool = true,
         now_epoch_ms: Int64 = 0,
         keyboard_visible: Bool,
         active_app: String? = nil,
-        events: [HelperEventDto] = []
+        events: [HelperEventDto] = [],
+        locked: Bool? = nil
     ) {
         self.ok = ok
         self.now_epoch_ms = now_epoch_ms
         self.keyboard_visible = keyboard_visible
         self.active_app = active_app
         self.events = events
+        self.locked = locked
     }
 }
 
@@ -374,6 +424,27 @@ public struct IosPointPt: Codable, Equatable, Sendable {
 
     public func adding(_ other: IosPointPt) -> IosPointPt {
         IosPointPt(x: x + other.x, y: y + other.y)
+    }
+}
+
+/// 2D size in iOS logical points (`pt`).
+public struct IosSizePt: Codable, Equatable, Sendable {
+    public var width: Double
+    public var height: Double
+
+    public static let zero = IosSizePt(width: 0, height: 0)
+
+    public init(width: Double, height: Double) {
+        self.width = width
+        self.height = height
+    }
+
+    public var isFinite: Bool {
+        width.isFinite && height.isFinite
+    }
+
+    public var isEmpty: Bool {
+        !isFinite || width <= 0 || height <= 0
     }
 }
 
@@ -434,7 +505,7 @@ public struct PixelBounds: Codable, Equatable, Sendable {
     }
 
     /// Safely rounds a finite `Double` to `Int`, avoiding overflow traps on `NaN`, `.infinity`, or extreme values.
-    internal static func safeRoundedInt(_ value: Double) -> Int? {
+    public static func safeRoundedInt(_ value: Double) -> Int? {
         guard value.isFinite else { return nil }
         let rounded = value.rounded()
         let bound = Double(Int.max / 4)

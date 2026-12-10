@@ -1,4 +1,5 @@
 import vm from "node:vm";
+import type { OsFamily, TargetPlatform } from "./device/types.js";
 
 export interface ParsedBounds {
   left: number;
@@ -47,7 +48,7 @@ export interface ParsedUiNode {
 }
 
 export interface ParseCompactTreeOptions {
-  platform?: "android" | "ios";
+  platform?: TargetPlatform | OsFamily;
 }
 
 export interface ParsedUiTree {
@@ -273,10 +274,18 @@ const parseCompactTree = (function () {
       );
     }
 
-    const resolvedPlatform =
-      opts && typeof opts === "object" && (opts.platform === "ios" || opts.platform === "android")
-        ? opts.platform
-        : inferredPlatform || "android";
+    const normalizePlatformFamily = (raw) => {
+      if (raw === "ios" || raw === "ios-simulator" || raw === "ios-device") {
+        return "ios";
+      }
+      if (raw === "android") {
+        return "android";
+      }
+      return null;
+    };
+    const explicitPlatform =
+      opts && typeof opts === "object" ? normalizePlatformFamily(opts.platform) : null;
+    const resolvedPlatform = explicitPlatform || inferredPlatform || "android";
     const isIos = resolvedPlatform === "ios";
 
     const tree = new UiTree();

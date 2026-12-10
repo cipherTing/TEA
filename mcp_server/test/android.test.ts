@@ -538,7 +538,14 @@ describe("Android adapter parsers and guards", () => {
   it("setClipboard_stages_clipboard_only_and_pressKey_paste_sends_adb_keyevent_279", async () => {
     const provider = new AndroidProvider("adb");
     const conn33: AndroidConnection = { serial: "S33", token: "T", sdkInt: 33 };
-    const performSpy = vi.spyOn(provider, "perform").mockResolvedValue('{"ok":true}');
+    const reqSpy = vi
+      .spyOn(
+        provider as unknown as {
+          requestText: (c: AndroidConnection, p: string, b: unknown, budget: number) => Promise<string>;
+        },
+        "requestText",
+      )
+      .mockResolvedValue('{"ok":true}');
     const shellSpy = vi
       .spyOn(provider as unknown as { adbShell: (s: string, c: string) => Promise<string> }, "adbShell")
       .mockResolvedValue("");
@@ -546,10 +553,10 @@ describe("Android adapter parsers and guards", () => {
     await expect(provider.setClipboard(conn33, "")).rejects.toMatchObject({ code: "invalid_argument" });
 
     expect(await provider.setClipboard(conn33, "你好 TEA")).toBe("clipboard set (6 chars)");
-    expect(performSpy).toHaveBeenCalledWith(conn33, "set_clipboard", { text: "你好 TEA" });
+    expect(reqSpy).toHaveBeenCalledWith(conn33, "/clipboard", { text: "你好 TEA" }, 6000);
     expect(shellSpy).not.toHaveBeenCalled();
 
-    performSpy.mockRejectedValueOnce(DeviceError.failure("clipboard_failed", "denied"));
+    reqSpy.mockRejectedValueOnce(DeviceError.failure("clipboard_failed", "denied"));
     await expect(provider.setClipboard(conn33, "abc")).rejects.toMatchObject({ code: "clipboard_failed" });
 
     expect(await provider.pressKey(conn33, "paste")).toBe("key paste");
@@ -1279,10 +1286,10 @@ describe("Android adapter parsers and guards", () => {
       ).installedVersion("SER1");
       expect(parsed).toEqual({ versionCode: 100, versionName: "0.1.0" });
 
-      // 2. Mismatched versionCode triggers adb install -r even when versionName matches
+      // 2. Helper missing or version mismatch fails gently with helper_setup_required (never runs adb install inside preflight)
       const makePrepareProvider = (
-        installed: ApkVersionInfo,
-        installResult: { success: boolean; stdout: string; stderr: string },
+        installed: ApkVersionInfo | null,
+        isPkgInstalled = true,
       ) => {
         const spawnedProcs: SpawnedInputProcess[] = [];
         const provider = new AndroidProvider("adb", {
@@ -1307,15 +1314,14 @@ describe("Android adapter parsers and guards", () => {
             },
             "adbCmd",
           )
-          .mockImplementation(async (args) => {
-            if (args.includes("install")) return installResult;
-            return { success: true, stdout: "", stderr: "" };
-          });
+          .mockResolvedValue({ success: true, stdout: "", stderr: "" });
         vi.spyOn(
           provider as unknown as { adbShell: (s: string, c: string) => Promise<string> },
           "adbShell",
         ).mockImplementation(async (_s, cmd) => {
-          if (cmd.startsWith("pm list packages")) return "package:dev.tea.androidhelper\n";
+          if (cmd.startsWith("pm list packages")) {
+            return isPkgInstalled ? "package:dev.tea.androidhelper\n" : "";
+          }
           if (cmd.startsWith("settings get secure")) return "dev.tea.androidhelper/.Svc\n";
           return "";
         });
@@ -1326,51 +1332,35 @@ describe("Android adapter parsers and guards", () => {
         return { provider, adbCmdSpy, spawnedProcs };
       };
 
-      const { provider: pUpgrade, adbCmdSpy: upgradeSpy, spawnedProcs: upgradeProcs } =
-        makePrepareProvider(
-          { versionCode: 1, versionName: "0.1.0" },
-          { success: true, stdout: "Success\n", stderr: "" },
-        );
-      const upRes = await pUpgrade.prepare("SER1");
-      expect(upgradeSpy).toHaveBeenCalledWith(["-s", "SER1", "install", "-r", "-t", "-g", apkPath]);
-      expect(upgradeProcs).toHaveLength(1);
-      await pUpgrade.dispose(upRes.connection);
-      expect(upgradeProcs[0]!.kill).toHaveBeenCalledWith("SIGTERM");
+      // 2a. Missing package -> helper_setup_required pointing to setup-helper.mjs, zero adb install
+      const { provider: pMissing, adbCmdSpy: missingSpy } = makePrepareProvider(null, false);
+      await expect(pMissing.prepare("SER1")).rejects.toMatchObject({
+        code: "helper_setup_required",
+        message: expect.stringMatching(/not installed[\s\S]*setup-helper\.mjs --platform android --device SER1/),
+      });
+      expect(missingSpy).not.toHaveBeenCalledWith(expect.arrayContaining(["install"]));
 
-      // 3. Matching versionCode AND versionName skips reinstall
-      const { provider: pSame, adbCmdSpy: sameSpy } = makePrepareProvider(
+      // 2b. Mismatched versionCode -> helper_setup_required even when versionName matches
+      const { provider: pMismatch, adbCmdSpy: mismatchSpy } = makePrepareProvider(
+        { versionCode: 1, versionName: "0.1.0" },
+        true,
+      );
+      await expect(pMismatch.prepare("SER1")).rejects.toMatchObject({
+        code: "helper_setup_required",
+        message: expect.stringMatching(/does not match local APK[\s\S]*setup-helper\.mjs --platform android --device SER1/),
+      });
+      expect(mismatchSpy).not.toHaveBeenCalledWith(expect.arrayContaining(["install"]));
+
+      // 3. Matching versionCode AND versionName attaches cleanly without install
+      const { provider: pSame, adbCmdSpy: sameSpy, spawnedProcs: sameProcs } = makePrepareProvider(
         { versionCode: 100, versionName: "0.1.0" },
-        { success: true, stdout: "Success\n", stderr: "" },
+        true,
       );
       const sameRes = await pSame.prepare("SER1");
       expect(sameSpy).not.toHaveBeenCalledWith(expect.arrayContaining(["install"]));
+      expect(sameProcs).toHaveLength(1);
       await pSame.dispose(sameRes.connection);
-
-      // 4. INSTALL_FAILED_UPDATE_INCOMPATIBLE surfaces actionable uninstall-once instruction
-      const { provider: pSig } = makePrepareProvider(
-        { versionCode: 1, versionName: "1.0" },
-        {
-          success: false,
-          stdout: "",
-          stderr: "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: Existing package signatures do not match]",
-        },
-      );
-      await expect(pSig.prepare("SER1")).rejects.toThrow(
-        /different signing key[\s\S]*adb -s SER1 uninstall dev\.tea\.androidhelper/i,
-      );
-
-      // 5. INSTALL_FAILED_VERSION_DOWNGRADE surfaces clear downgrade guidance
-      const { provider: pDown } = makePrepareProvider(
-        { versionCode: 200, versionName: "0.2.0" },
-        {
-          success: false,
-          stdout: "",
-          stderr: "Failure [INSTALL_FAILED_VERSION_DOWNGRADE]",
-        },
-      );
-      await expect(pDown.prepare("SER1")).rejects.toThrow(
-        /newer helper version[\s\S]*adb -s SER1 uninstall dev\.tea\.androidhelper/i,
-      );
+      expect(sameProcs[0]!.kill).toHaveBeenCalledWith("SIGTERM");
     } finally {
       if (prevApk === undefined) delete process.env.TEA_HELPER_APK;
       else process.env.TEA_HELPER_APK = prevApk;

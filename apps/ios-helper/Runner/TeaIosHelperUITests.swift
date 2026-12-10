@@ -28,6 +28,8 @@ final class TeaIosHelperUITests: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = true
         disableControlHaltIfSupported()
+        configureXCTestTimeoutsIfSupported()
+        SnapshotEngine.installBoundedDefaultParametersOnce()
     }
 
     override func record(_ issue: XCTIssue) {
@@ -52,6 +54,41 @@ final class TeaIosHelperUITests: XCTestCase {
         typealias SetBoolFn = @convention(c) (AnyObject, Selector, ObjCBool) -> Void
         let imp = unsafeBitCast(method_getImplementation(method), to: SetBoolFn.self)
         imp(self, sel, ObjCBool(false))
+    }
+
+    private func configureXCTestTimeoutsIfSupported() {
+        typealias ClassSetTimeoutFn = @convention(c) (AnyClass, Selector, TimeInterval) -> Void
+        typealias InstanceSetTimeoutFn = @convention(c) (NSObject, Selector, TimeInterval) -> Void
+
+        if let timeoutControlsClass = NSClassFromString("XCTTimeoutControls") as? NSObject.Type {
+            let mainThreadSel = NSSelectorFromString("setDefaultMainThreadResponsivenessTimeout:")
+            if timeoutControlsClass.responds(to: mainThreadSel),
+               let method = class_getClassMethod(timeoutControlsClass, mainThreadSel)
+            {
+                let imp = unsafeBitCast(method_getImplementation(method), to: ClassSetTimeoutFn.self)
+                imp(timeoutControlsClass, mainThreadSel, 3.0)
+            }
+
+            let querySel = NSSelectorFromString("setDefaultQueryExecutionTimeout:")
+            if timeoutControlsClass.responds(to: querySel),
+               let method = class_getClassMethod(timeoutControlsClass, querySel)
+            {
+                let imp = unsafeBitCast(method_getImplementation(method), to: ClassSetTimeoutFn.self)
+                imp(timeoutControlsClass, querySel, 5.0)
+            }
+        }
+
+        let sharedDevice = XCUIDevice.shared as NSObject
+        let axInterfaceSel = NSSelectorFromString("accessibilityInterface")
+        let setAXTimeoutSel = NSSelectorFromString("setAXTimeout:")
+        if sharedDevice.responds(to: axInterfaceSel),
+           let axClient = sharedDevice.perform(axInterfaceSel)?.takeUnretainedValue() as? NSObject,
+           axClient.responds(to: setAXTimeoutSel),
+           let method = class_getInstanceMethod(type(of: axClient), setAXTimeoutSel)
+        {
+            let imp = unsafeBitCast(method_getImplementation(method), to: InstanceSetTimeoutFn.self)
+            imp(axClient, setAXTimeoutSel, 5.0)
+        }
     }
 
     func testRunner() throws {

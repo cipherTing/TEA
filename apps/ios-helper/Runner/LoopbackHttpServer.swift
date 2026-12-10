@@ -6,6 +6,7 @@ internal struct HttpResponse: Sendable {
     let statusCode: Int
     let reasonPhrase: String
     let contentType: String
+    let extraHeaders: [String: String]
     let body: Data
     let onSent: (@Sendable () -> Void)?
 
@@ -13,12 +14,14 @@ internal struct HttpResponse: Sendable {
         statusCode: Int = 200,
         reasonPhrase: String? = nil,
         contentType: String,
+        extraHeaders: [String: String] = [:],
         body: Data,
         onSent: (@Sendable () -> Void)? = nil
     ) {
         self.statusCode = statusCode
         self.reasonPhrase = reasonPhrase ?? Self.defaultReason(for: statusCode)
         self.contentType = contentType
+        self.extraHeaders = extraHeaders
         self.body = body
         self.onSent = onSent
     }
@@ -50,6 +53,21 @@ internal struct HttpResponse: Sendable {
         )
     }
 
+    static func jpeg(
+        _ data: Data,
+        widthPx: Int,
+        heightPx: Int,
+        onSent: (@Sendable () -> Void)? = nil
+    ) -> HttpResponse {
+        HttpResponse(
+            statusCode: 200,
+            contentType: "image/jpeg",
+            extraHeaders: SnapshotPolicy.screenshotHeaders(widthPx: widthPx, heightPx: heightPx),
+            body: data,
+            onSent: onSent
+        )
+    }
+
     static func error(
         code: HelperErrorCode,
         message: String,
@@ -75,7 +93,7 @@ internal struct HttpResponse: Sendable {
             return 401
         case .badRequest:
             return 400
-        case .internalError:
+        case .internalError, .screenshotFailed:
             return 500
         default:
             return 200
@@ -368,7 +386,7 @@ internal final class LoopbackHttpServer: @unchecked Sendable {
         guard let expected else {
             return HttpResponse.error(
                 code: .noTokenSet,
-                message: "No helper token configured; pass TEST_RUNNER_TEA_HELPER_TOKEN when starting the test runner.",
+                message: "No helper token configured; pass TEA_HELPER_TOKEN or TEST_RUNNER_TEA_HELPER_TOKEN when starting the test runner.",
                 statusCode: 401
             )
         }
@@ -388,6 +406,9 @@ internal final class LoopbackHttpServer: @unchecked Sendable {
         var header = "HTTP/1.1 \(response.statusCode) \(response.reasonPhrase)\r\n"
         header += "Content-Type: \(response.contentType)\r\n"
         header += "Content-Length: \(response.body.count)\r\n"
+        for (key, value) in response.extraHeaders.sorted(by: { $0.key < $1.key }) {
+            header += "\(key): \(value)\r\n"
+        }
         header += "Connection: close\r\n"
         header += "\r\n"
 

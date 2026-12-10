@@ -1,4 +1,4 @@
-import { DeviceError } from "./device/types.js";
+import { DeviceError, isIosPlatform } from "./device/types.js";
 import { inspectJevConfig, type JevConfigStatus } from "./jev/config.js";
 import { JevService } from "./jev/service.js";
 import { TeaKernel } from "./kernel.js";
@@ -62,7 +62,7 @@ export class TeaServer {
       clientRoot: this.clientRoot,
       activePlatform: active?.platform ?? null,
       currentPage: active?.platform === "android" ? active.currentPage : null,
-      currentApp: active?.platform === "ios" ? active.currentApp : null,
+      currentApp: isIosPlatform(active?.platform) ? active!.currentApp : null,
     };
   }
 

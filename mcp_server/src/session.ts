@@ -4,9 +4,10 @@ import {
   currentAbortSignal,
   raceWithAbort,
   runWithAbortSignal,
+  runWithoutAbortSignal,
 } from "./abort.js";
 import { AndroidProvider } from "./device/android.js";
-import { IosSimulatorProvider } from "./device/ios-simulator.js";
+import { IosDeviceProvider, IosSimulatorProvider } from "./device/ios/index.js";
 import {
   Connection,
   DeviceError,
@@ -21,6 +22,7 @@ import {
   formatCrashLogFile,
   formatWatchdogDetail,
   formatWatchdogLogFile,
+  isIosPlatform,
 } from "./device/types.js";
 import { ObservationState } from "./observation.js";
 import { PreflightParams } from "./params.js";
@@ -51,6 +53,7 @@ export class Session {
   readonly trackedPackages: Set<string>;
   readonly observedPages = new Set<string>();
   readonly warnings: string[];
+  readonly setupNotes: readonly string[];
 
   currentPage: string | null = null;
   eventBaselinePage: string | null = null;
@@ -69,7 +72,7 @@ export class Session {
   private disposePromise: Promise<void> | null = null;
 
   get currentApp(): string | null {
-    return this.platform === "ios" ? this.currentPage : null;
+    return isIosPlatform(this.platform) ? this.currentPage : null;
   }
 
   constructor(opts: {
@@ -82,6 +85,7 @@ export class Session {
     trackedPackages: Set<string>;
     epochMs: number;
     warnings: string[];
+    setupNotes?: readonly string[];
   }) {
     this.id = opts.id;
     this.platform = opts.platform;
@@ -92,6 +96,7 @@ export class Session {
     this.goal = opts.goal;
     this.trackedPackages = opts.trackedPackages;
     this.warnings = opts.warnings;
+    this.setupNotes = opts.setupNotes ? [...opts.setupNotes] : [];
     this.timeline = new TimelineBuffer();
     this.observation = new ObservationState();
     this.crashWatermarkMs = opts.epochMs;
@@ -158,8 +163,10 @@ export class Session {
     this.issuedShots.clear();
     this.closeController.abort(new Error("Session closed"));
     try {
-      const p = this.provider.dispose?.(this.connection);
-      this.disposePromise = p ? Promise.resolve(p).catch(() => {}) : Promise.resolve();
+      const p = runWithoutAbortSignal(() =>
+        Promise.resolve(this.provider.dispose?.(this.connection)),
+      );
+      this.disposePromise = p.catch(() => {});
     } catch {
       this.disposePromise = Promise.resolve();
     }
@@ -203,7 +210,7 @@ export class Session {
     this.currentPage = normalized;
     if (normalized !== null) {
       this.observedPages.add(normalized);
-      if (this.platform === "ios") {
+      if (isIosPlatform(this.platform)) {
         this.trackPackage(normalized);
       }
       this.pageObservedEpochMs = this.estimateDeviceEpochMs();
@@ -335,7 +342,7 @@ export class Session {
     collected.push(...sysBatch.events, ...signals.events, ...bufferedEvents);
     collected.sort((a, b) => a.epochMs - b.epochMs);
 
-    if (this.platform === "ios") {
+    if (isIosPlatform(this.platform)) {
       const signalApp =
         typeof signals.activeApp === "string" && signals.activeApp.trim().length > 0
           ? signals.activeApp.trim()
@@ -467,8 +474,10 @@ export function createDefaultProvider(platform: TargetPlatform): DeviceProvider 
   switch (platform) {
     case "android":
       return new AndroidProvider();
-    case "ios":
+    case "ios-simulator":
       return new IosSimulatorProvider();
+    case "ios-device":
+      return new IosDeviceProvider();
     default:
       throw DeviceError.failure(
         "invalid_argument",
@@ -512,28 +521,34 @@ export class SessionManager {
 
       let replacedRunDir: string | null = null;
       if (this.active && !this.active.closed) {
-        replacedRunDir = this.active.runDir.relative;
-        this.active.runDir.appendTrace({
+        const prev = this.active;
+        this.active = null;
+        replacedRunDir = prev.runDir.relative;
+        prev.runDir.appendTrace({
           type: "session_end",
           reason: "replaced",
         });
-        this.active.close();
-        this.active = null;
+        await prev.close();
+      }
+      if (signal?.aborted) {
+        throw DeviceError.timeout("Preflight cancelled before starting session.");
       }
 
       return runWithAbortSignal(signal, async () => {
         const prepareResult = await provider.prepare(params.device ?? null);
         const connection = prepareResult.connection;
-        const disposePrepared = () => {
+        const disposePrepared = async () => {
           try {
-            void provider.dispose?.(connection)?.catch(() => {});
+            await runWithoutAbortSignal(() =>
+              Promise.resolve(provider.dispose?.(connection)),
+            );
           } catch {
             // Best-effort cleanup
           }
         };
 
         if (signal?.aborted) {
-          disposePrepared();
+          await disposePrepared();
           throw DeviceError.timeout("Preflight cancelled.");
         }
 
@@ -549,18 +564,18 @@ export class SessionManager {
         try {
           epochMs = (await provider.deviceEpochMs(connection)) ?? Date.now();
         } catch (err) {
-          disposePrepared();
+          await disposePrepared();
           throw err;
         }
         if (signal?.aborted) {
-          disposePrepared();
+          await disposePrepared();
           throw DeviceError.timeout("Preflight cancelled.");
         }
         let runDir: RunDir;
         try {
           runDir = RunDir.create(params.workspace_root);
         } catch (err) {
-          disposePrepared();
+          await disposePrepared();
           throw err;
         }
         const session = new Session({
@@ -573,20 +588,21 @@ export class SessionManager {
           trackedPackages: new Set<string>(),
           epochMs,
           warnings,
+          setupNotes: prepareResult.setupNotes,
         });
 
         try {
           await session.refreshPage();
         } catch (err) {
           if (signal?.aborted) {
-            session.close();
+            await session.close();
             throw DeviceError.timeout("Preflight cancelled.");
           }
           // Non-fatal at startup
         }
 
         if (signal?.aborted) {
-          session.close();
+          await session.close();
           throw DeviceError.timeout("Preflight cancelled.");
         }
         this.active = session;

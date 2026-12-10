@@ -11,7 +11,7 @@ description: 使用 TEA 驱动移动设备执行应用自动化测试、问题�
 
 任何操作设备的任务，在调用 `preflight` 前必须依次完成三步：
 
-1. **查本地已有资料**：先通过 `tea_run_code` 执行 `inspect((await tea.map.overview({ workspaceRoot, includeAudit: true })).report)` 查清当前工作区已有项目与页面树（无需先 `preflight`；多项目时按返回清单补传 `project`）；页面较多或需规划跨页路径时，直接用 `tea.map.route({ from, to })` 获取实测最短路径与触发入口、用 `tea.map.inspect(...)` 查目标页邻域、`back_action` 与关联 `features/`，再按返回路径精读 `projects/<项目名>-<platform>/`（`index.md`、相关 `pages/`/`features/` 含 `## 测试注意`、`notes/general.md`）与 `credentials.yaml` 键摘要——本地能查清的一律自查，不抛给用户，不盲翻目录树，不扫描上级或主目录。
+1. **查本地已有资料**：先通过 `tea_run_code` 执行 `inspect((await tea.map.overview({ workspaceRoot, includeAudit: true })).report)` 查清当前工作区已有项目与页面树（无需先 `preflight`；多项目时按返回清单补传 `project`）；页面较多或需规划跨页路径时，直接用 `tea.map.route({ from, to })` 获取实测最短路径与触发入口、用 `tea.map.inspect(...)` 查目标页邻域、`back_action` 与关联 `features/`，再按返回路径精读 `projects/<项目名>-<android|ios>/`（`index.md`、相关 `pages/`/`features/` 含 `## 测试注意`、`notes/general.md`）与 `credentials.yaml` 键摘要——本地能查清的一律自查，不抛给用户，不盲翻目录树，不扫描上级或主目录。
 2. **有歧义先问清**：若任务目标、账号、环境前提或操作禁区本身不明确，先简洁向用户提问确认；未定稿前**严禁提前调用 `preflight` 或任何设备工具**。
 3. **按严格固定格式输出确认方案并等待确认**：
    - **硬性格式契约**：`MUST` 原样保留下方二级标题、全部 5 个加粗字段名与顺序以及结尾确认句；**禁止改写成口语散文、无标题段落或自定义表格，禁止删减或合并任何字段**（即便目标简单，每个字段也须用 1～2 句简洁填齐）。
@@ -42,6 +42,7 @@ description: 使用 TEA 驱动移动设备执行应用自动化测试、问题�
 
 ## 二、核心执行与收尾流程
 
+0. **设备端 Helper 未就绪时走独立准备脚本**：若 `preflight` 返回 `helper_setup_required`（缺包、未构建、未重签或版本不一致），先在终端执行 `node <tea_skill_dir>/scripts/setup-helper.mjs --platform <platform> [--device <id>]`（可传 `--help` 查看参数，`--force` 强制重装/重构），按实时输出的进度与报错完成准备后再重试 `preflight`。
 1. **像写程序一样批处理，减少无意义回合往返**
    - 只要当前已知信息或脚本内实时观察能决定下一步，就把连贯动作、条件分支、等待与核对收拢在**单次 `tea_run_code`** 中完成；仅遇未知界面分支、异常报错或人工接管门时才交回主模型。界面树里有明确文案或 ID 时优先用带端侧等待的选择器串联多步，避免退化成裸坐标加盲等。
    - **严禁绕过 TEA 驱动设备**：所有点击、滑动、输入、按键必须走 `tea.*`，禁止用命令行直接发手势/按键替代被测操作。
@@ -61,4 +62,4 @@ description: 使用 TEA 驱动移动设备执行应用自动化测试、问题�
 4. **收尾必做闭环（`landing` → 归档本轮笔记 → 交付报告与校验）**
    - **结束设备会话**：本轮目标完成、或遇阻经用户确认终止且不再需要操作设备时，调用 `landing` 结束设备会话、清空 REPL 并获取 `ended_at` 与 `duration_s`（`runs/<run_id>/` 下的 `trace.jsonl`、`shots/`、`trees/`、`logs/` 会完整保留）。
    - **复盘并归档本轮档案与笔记（MUST，无一例外）**：无论本轮任务大小，收尾时**必须**对照 `runs/<run_id>/trace.jsonl`、`trees/` 与 `shots/` 复盘本轮真实经过的页面、跳转与踩坑，加载 [tea-archive](../tea-archive/SKILL.md) 按其归档流程更新本轮涉及的页面档案、路由结构、UI 示意、`unexplored` 核销与单页/全局测试注意点（如经逐项核对确无任何新页面、新规则、失真项或新注意点，在结果中如实说明无需更新）。
-   - **写结果报告并校验格式**：动笔写 `runs/<run_id>/result.md` 前必读 [references/test-results.md](references/test-results.md)，确保档案、`result.md` 与 `landing.note` 绝不含 `credentials.yaml` 明文凭据；完成后运行 `python3 <tea-archive_dir>/scripts/check_notes.py projects/<项目名>-<platform> --run runs/<run_id>`（无项目目录时仅传 `--run runs/<run_id>`）确认 **0 Error**。
+   - **写结果报告并校验格式**：动笔写 `runs/<run_id>/result.md` 前必读 [references/test-results.md](references/test-results.md)，确保档案、`result.md` 与 `landing.note` 绝不含 `credentials.yaml` 明文凭据；完成后运行 `python3 <tea-archive_dir>/scripts/check_notes.py projects/<项目名>-<android|ios> --run runs/<run_id>`（无项目目录时仅传 `--run runs/<run_id>`）确认 **0 Error**。

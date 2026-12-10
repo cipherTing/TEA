@@ -1,13 +1,14 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
+  abortableSleep,
   combineAbortSignals,
   currentAbortSignal,
   isAbortLikeError,
 } from "../abort.js";
 import { type ApkVersionInfo, apkVersionInfo, resolveAdb, resolveApk } from "../config.js";
 import { Frame } from "../observation.js";
-import type { PressKey } from "../params.js";
+import { type PressKey, validateOpenUrl } from "../params.js";
 import { AppInfo } from "../reply.js";
 import { truncateChars } from "../text.js";
 import { TimelineEvent, formatPageTransition, simpleTimelineEvent } from "../timeline.js";
@@ -16,6 +17,8 @@ import {
   type InputProcessSpawner,
 } from "./android-input-monitor.js";
 import {
+  computePerformBudgetMs,
+  parseScreenshotResponse,
   parseTransientWaitResult,
   requestError,
   responseError,
@@ -35,6 +38,7 @@ import {
   UiSignals,
   basePackageName,
   emptyUiSignals,
+  helperSetupRequiredError,
   pkgMatchesTracked,
 } from "./types.js";
 
@@ -50,6 +54,7 @@ export {
 export interface AndroidConnection extends Connection {
   sdkInt?: number | null;
   inputMonitor?: AndroidUserInputMonitor;
+  refreshing?: Promise<void> | null;
 }
 
 export interface AndroidPrepareResult extends PrepareResult {
@@ -59,8 +64,60 @@ export interface AndroidPrepareResult extends PrepareResult {
 export const HELPER_PORT = 18888;
 export const HELPER_PKG = "dev.tea.androidhelper";
 const XIAOMI_APP_LIST_OP = "10022";
-const HELPER_SERVICE =
+export const HELPER_SERVICE =
   "dev.tea.androidhelper/dev.tea.androidhelper.helper.HelperAccessibilityService";
+
+export function parseDumpsysPackageVersion(out: string): ApkVersionInfo | null {
+  let versionCode: number | null = null;
+  let versionName: string | null = null;
+  for (const line of out.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (versionCode === null) {
+      const m = /\bversionCode=(\d+)/.exec(trimmed);
+      if (m) {
+        const parsed = Number.parseInt(m[1]!, 10);
+        if (Number.isInteger(parsed) && parsed > 0) versionCode = parsed;
+      }
+    }
+    if (versionName === null) {
+      const m = /\bversionName=(\S+)/.exec(trimmed);
+      if (m?.[1]) versionName = m[1].trim();
+    }
+    if (versionCode !== null && versionName !== null) break;
+  }
+  if (versionCode !== null || versionName !== null) {
+    return { versionCode, versionName };
+  }
+  return null;
+}
+
+export function parseAdbDevicesList(stdout: string): string[] {
+  const lines = stdout.split(/\r?\n/).slice(1);
+  const serials: string[] = [];
+  for (const line of lines) {
+    const parts = line.trim().split(/\s+/);
+    if (parts.length >= 2 && parts[1] === "device" && parts[0]) {
+      serials.push(parts[0]);
+    }
+  }
+  return serials;
+}
+
+export function isAndroidApkVersionMismatch(
+  installedVer: ApkVersionInfo | null,
+  localVer: ApkVersionInfo | null,
+): boolean {
+  if (!installedVer || !localVer) return false;
+  const codeMismatch =
+    installedVer.versionCode !== null &&
+    localVer.versionCode !== null &&
+    installedVer.versionCode !== localVer.versionCode;
+  const nameMismatch =
+    installedVer.versionName !== null &&
+    localVer.versionName !== null &&
+    installedVer.versionName !== localVer.versionName;
+  return codeMismatch || nameMismatch;
+}
 const PRE_CRASH_LOG_LINES = 200;
 const CRASH_STACK_MAX_LINES = 80;
 const CRASH_LOG_LINE_MAX_CHARS = 500;
@@ -100,8 +157,6 @@ function opPath(op: DeviceOp): string {
       return "/long_press_element";
     case "input_text":
       return "/text";
-    case "set_clipboard":
-      return "/clipboard";
     case "swipe":
       return "/swipe";
     case "press_key":
@@ -114,20 +169,7 @@ function opPath(op: DeviceOp): string {
 }
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
-  if (signal?.aborted) {
-    return Promise.reject(DeviceError.timeout("Device operation cancelled."));
-  }
-  return new Promise((resolve, reject) => {
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(DeviceError.timeout("Device operation cancelled."));
-    };
-    const timer = setTimeout(() => {
-      signal?.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    signal?.addEventListener("abort", onAbort, { once: true });
-  });
+  return abortableSleep(ms, signal, () => DeviceError.timeout("Device operation cancelled."));
 }
 
 interface ExecResult {
@@ -191,7 +233,7 @@ export class AndroidProvider implements DeviceProvider {
   }
 
   private async response(
-    c: Connection,
+    c: AndroidConnection,
     endpointPath: string,
     body: unknown | null,
     budgetMs: number,
@@ -301,20 +343,6 @@ export class AndroidProvider implements DeviceProvider {
       );
     }
 
-    const numHeader = (name: string): number => {
-      const raw = res.headers.get(name);
-      if (!raw) return 0;
-      const n = Number.parseInt(raw.trim(), 10);
-      return Number.isFinite(n) && n >= 0 ? n : 0;
-    };
-
-    const format = res.headers.get("X-Tea-Format")?.trim() || "jpeg";
-    const meta = {
-      width: numHeader("X-Tea-Width"),
-      height: numHeader("X-Tea-Height"),
-      format,
-    };
-
     let buf: Buffer;
     try {
       buf = Buffer.from(await res.arrayBuffer());
@@ -322,7 +350,7 @@ export class AndroidProvider implements DeviceProvider {
       throw requestError(err, endpointPath, budgetMs, extSignal);
     }
 
-    return { bytes: buf, meta };
+    return parseScreenshotResponse(res, buf);
   }
 
   async adbScreencap(serial: string): Promise<Frame> {
@@ -403,18 +431,7 @@ export class AndroidProvider implements DeviceProvider {
     op: DeviceOp,
     body: Record<string, unknown>,
   ): Promise<string> {
-    const wait = Math.min(
-      typeof body.timeout_ms === "number" ? body.timeout_ms : 1500,
-      30_000,
-    );
-    const rawDuration =
-      typeof body.duration_ms === "number"
-        ? body.duration_ms
-        : typeof body.duration === "number"
-          ? body.duration
-          : 0;
-    const duration = Math.min(rawDuration, 10_000);
-    const budgetMs = Math.max(wait + duration + 3000, 6000);
+    const budgetMs = computePerformBudgetMs(body);
     return this.requestText(c, opPath(op), body, budgetMs);
   }
 
@@ -688,16 +705,7 @@ export class AndroidProvider implements DeviceProvider {
   }
 
   async openUrl(c: Connection, rawUrl: string): Promise<string> {
-    const url = rawUrl.trim();
-    if (
-      !url ||
-      /[\s\x00-\x1f\x7f]/.test(url) ||
-      !/^[A-Za-z][A-Za-z0-9+.-]*:/.test(url)
-    ) {
-      throw DeviceError.command(
-        `Invalid URL ${JSON.stringify(rawUrl)}: expected a non-empty URI with scheme and no whitespace or control characters.`,
-      );
-    }
+    const url = validateOpenUrl(rawUrl);
     const escaped = url.replace(/'/g, "'\\''");
     let out: string;
     try {
@@ -720,7 +728,7 @@ export class AndroidProvider implements DeviceProvider {
     if (!text) {
       throw DeviceError.failure("invalid_argument", "Clipboard text must not be empty.");
     }
-    await this.perform(c, "set_clipboard", { text });
+    await this.requestText(c, "/clipboard", { text }, 6000);
     return `clipboard set (${text.length} chars)`;
   }
 
@@ -795,54 +803,30 @@ export class AndroidProvider implements DeviceProvider {
     }
 
     const apk = resolveApk();
-    let needsInstall = !installed;
-    if (installed && apk) {
+    if (!installed) {
+      throw helperSetupRequiredError(
+        "android",
+        `Helper ${HELPER_PKG} is not installed on Android device ${serial}.`,
+        serial,
+      );
+    }
+
+    if (apk) {
       const installedVer = await this.installedVersion(serial);
       if (extSignal?.aborted) {
         throw DeviceError.timeout("Device preparation cancelled.");
       }
       const localVer = apkVersionInfo(apk);
-      if (installedVer && localVer) {
-        const codeMismatch =
-          installedVer.versionCode !== null &&
-          localVer.versionCode !== null &&
-          installedVer.versionCode !== localVer.versionCode;
-        const nameMismatch =
-          installedVer.versionName !== null &&
-          localVer.versionName !== null &&
-          installedVer.versionName !== localVer.versionName;
-        if (codeMismatch || nameMismatch) {
-          needsInstall = true;
-        }
-      }
-    }
-
-    if (needsInstall) {
-      if (!apk) {
-        throw DeviceError.command(
-          "Helper APK not found; reinstall tea-mcp, build apps/android-helper, or set TEA_HELPER_APK.",
+      if (isAndroidApkVersionMismatch(installedVer, localVer)) {
+        const formatVer = (v: ApkVersionInfo | null) =>
+          v
+            ? `${v.versionName ?? "unknown"} (versionCode=${v.versionCode ?? "unknown"})`
+            : "unknown";
+        throw helperSetupRequiredError(
+          "android",
+          `Installed helper ${HELPER_PKG} on Android device ${serial} (${formatVer(installedVer)}) does not match local APK (${formatVer(localVer)}).`,
+          serial,
         );
-      }
-      let out: ExecResult;
-      try {
-        out = await this.adbCmd(["-s", serial, "install", "-r", "-t", "-g", apk]);
-      } catch (err) {
-        if (err instanceof DeviceError && err.kind === "timeout") throw err;
-        throw DeviceError.unreachable(err instanceof Error ? err.message : String(err));
-      }
-      if (!out.success) {
-        const combined = `${out.stderr}\n${out.stdout}`.trim();
-        if (combined.includes("INSTALL_FAILED_UPDATE_INCOMPATIBLE")) {
-          throw DeviceError.command(
-            `Helper installation failed because the existing ${HELPER_PKG} on device ${serial} was signed with a different signing key (for example, switching from a local debug build to an official release). Run \`adb -s ${serial} uninstall ${HELPER_PKG}\` once, then retry preflight.`,
-          );
-        }
-        if (combined.includes("INSTALL_FAILED_VERSION_DOWNGRADE")) {
-          throw DeviceError.command(
-            `Helper installation failed because a newer helper version is already installed on device ${serial}. Upgrade tea-mcp or run \`adb -s ${serial} uninstall ${HELPER_PKG}\` once, then retry preflight.`,
-          );
-        }
-        throw DeviceError.command(`Helper installation failed: ${combined || "unknown error"}`);
       }
     }
 
@@ -1161,26 +1145,7 @@ export class AndroidProvider implements DeviceProvider {
   private async installedVersion(serial: string): Promise<ApkVersionInfo | null> {
     try {
       const out = await this.adbShell(serial, `dumpsys package ${HELPER_PKG}`);
-      let versionCode: number | null = null;
-      let versionName: string | null = null;
-      for (const line of out.split(/\r?\n/)) {
-        const trimmed = line.trim();
-        if (versionCode === null) {
-          const m = /\bversionCode=(\d+)/.exec(trimmed);
-          if (m) {
-            const parsed = Number.parseInt(m[1]!, 10);
-            if (Number.isInteger(parsed) && parsed > 0) versionCode = parsed;
-          }
-        }
-        if (versionName === null) {
-          const m = /\bversionName=(\S+)/.exec(trimmed);
-          if (m?.[1]) versionName = m[1].trim();
-        }
-        if (versionCode !== null && versionName !== null) break;
-      }
-      if (versionCode !== null || versionName !== null) {
-        return { versionCode, versionName };
-      }
+      return parseDumpsysPackageVersion(out);
     } catch {
       // Ignore
     }
@@ -1189,15 +1154,7 @@ export class AndroidProvider implements DeviceProvider {
 
   private async listDevices(): Promise<string[]> {
     const out = await this.adbCmd(["devices"]);
-    const lines = out.stdout.split(/\r?\n/).slice(1);
-    const serials: string[] = [];
-    for (const line of lines) {
-      const parts = line.trim().split(/\s+/);
-      if (parts.length >= 2 && parts[1] === "device" && parts[0]) {
-        serials.push(parts[0]);
-      }
-    }
-    return serials;
+    return parseAdbDevicesList(out.stdout);
   }
 
   private async launchPackage(

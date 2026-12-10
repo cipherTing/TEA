@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { z } from "zod/v4";
-import { combineAbortSignals } from "./abort.js";
+import { abortableSleep, combineAbortSignals } from "./abort.js";
 import { DeviceError } from "./device/types.js";
-import { HOLD_MS } from "./execution.js";
+import { HOLD_MS, currentForegroundField, foregroundField } from "./execution.js";
 import { errorDetail } from "./failure.js";
 import { handleMapInspect, handleMapOverview, handleMapRoute } from "./map/index.js";
 import {
@@ -437,24 +437,9 @@ const ALL_SWIPE_KEYS = [
 ] as const;
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
-  if (signal?.aborted) {
-    return Promise.reject(
-      DeviceError.failure("timeout", "Operation cancelled because the run or session ended."),
-    );
-  }
-  return new Promise((resolve, reject) => {
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(
-        DeviceError.failure("timeout", "Operation cancelled because the run or session ended."),
-      );
-    };
-    const timer = setTimeout(() => {
-      signal?.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    signal?.addEventListener("abort", onAbort, { once: true });
-  });
+  return abortableSleep(ms, signal, () =>
+    DeviceError.failure("timeout", "Operation cancelled because the run or session ended."),
+  );
 }
 
 function throwIfCancelled(signal: AbortSignal | undefined, session: Session): void {
@@ -769,9 +754,10 @@ export class TeaKernel {
             rec.traceCtx.args !== undefined
               ? rec.traceCtx.args
               : compactTraceValue(rec.args.length <= 1 ? (rec.args[0] ?? {}) : rec.args),
-          ...(rec.boundSession.platform === "ios"
-            ? { app: rec.traceCtx.page !== undefined ? rec.traceCtx.page : rec.boundSession.currentApp }
-            : { page: rec.traceCtx.page !== undefined ? rec.traceCtx.page : rec.boundSession.currentPage }),
+          ...foregroundField(
+            rec.boundSession.platform,
+            rec.traceCtx.page !== undefined ? rec.traceCtx.page : rec.boundSession.currentPage,
+          ),
           ok: false,
           duration_ms: durationMs,
           ...(rec.traceCtx.shot ? { shot: rec.traceCtx.shot } : {}),
@@ -842,9 +828,10 @@ export class TeaKernel {
             traceCtx.args !== undefined
               ? traceCtx.args
               : compactTraceValue(args.length <= 1 ? (args[0] ?? {}) : args),
-          ...(boundSession.platform === "ios"
-            ? { app: traceCtx.page !== undefined ? traceCtx.page : boundSession.currentApp }
-            : { page: traceCtx.page !== undefined ? traceCtx.page : boundSession.currentPage }),
+          ...foregroundField(
+            boundSession.platform,
+            traceCtx.page !== undefined ? traceCtx.page : boundSession.currentPage,
+          ),
           ok: true,
           duration_ms: durationMs,
           ...(traceCtx.shot ? { shot: traceCtx.shot } : {}),
@@ -891,9 +878,10 @@ export class TeaKernel {
             traceCtx.args !== undefined
               ? traceCtx.args
               : compactTraceValue(args.length <= 1 ? (args[0] ?? {}) : args),
-          ...(boundSession.platform === "ios"
-            ? { app: traceCtx.page !== undefined ? traceCtx.page : boundSession.currentApp }
-            : { page: traceCtx.page !== undefined ? traceCtx.page : boundSession.currentPage }),
+          ...foregroundField(
+            boundSession.platform,
+            traceCtx.page !== undefined ? traceCtx.page : boundSession.currentPage,
+          ),
           ok: false,
           duration_ms: durationMs,
           ...(traceCtx.shot ? { shot: traceCtx.shot } : {}),
@@ -986,14 +974,13 @@ export class TeaKernel {
   getCapabilities(traceCtx?: TraceCallContext) {
     const active = this.server.sessions.getActive();
     const caps = active ? active.provider.capabilities() : null;
-    const foregroundField =
-      active?.platform === "ios"
-        ? { currentApp: active.currentApp }
-        : { currentPage: active?.currentPage ?? null };
+    const fgField = active
+      ? currentForegroundField(active.platform, active.currentPage)
+      : { currentPage: null };
     const out = {
       platform: active?.platform ?? null,
       activeSession: active !== null,
-      ...foregroundField,
+      ...fgField,
       runDir: active?.runDir.relative ?? null,
       visionConfigured: this.server.hasJevService(),
       supportedKeys: caps ? [...caps.supportedKeys] : ([] as PressKey[]),
@@ -1216,17 +1203,11 @@ export class TeaKernel {
           const delaySuffix = delayedMs > 0 ? `, ${formatUiTreeThrottleDelay(delayedMs)}` : "";
           traceCtx.callSummary = `${saved.relPath} (${treeLines} lines${delaySuffix})`;
         }
-        return session.platform === "ios"
-          ? {
-              app: page,
-              tree,
-              savedPath: saved.absPath,
-            }
-          : {
-              page,
-              tree,
-              savedPath: saved.absPath,
-            };
+        return {
+          ...foregroundField(session.platform, page),
+          tree,
+          savedPath: saved.absPath,
+        };
       } catch (err) {
         const devErr =
           err instanceof DeviceError
@@ -1287,17 +1268,11 @@ export class TeaKernel {
           traceCtx.result = { count };
           traceCtx.callSummary = `${describeCriteria(criteria)} -> ${count} matched`;
         }
-        return session.platform === "ios"
-          ? {
-              app: session.currentApp,
-              matches,
-              count,
-            }
-          : {
-              page: session.currentPage,
-              matches,
-              count,
-            };
+        return {
+          ...foregroundField(session.platform, session.currentPage),
+          matches,
+          count,
+        };
       } catch (err) {
         const devErr =
           err instanceof DeviceError
@@ -1351,25 +1326,15 @@ export class TeaKernel {
           traceCtx.callSummary = `${saved.relPath} (${frame.meta.width}x${frame.meta.height})`;
         }
 
-        return session.platform === "ios"
-          ? {
-              __teaImageId: imageId,
-              __teaRelPath: saved.relPath,
-              app: page,
-              width: frame.meta.width,
-              height: frame.meta.height,
-              format: frame.meta.format,
-              savedPath: saved.absPath,
-            }
-          : {
-              __teaImageId: imageId,
-              __teaRelPath: saved.relPath,
-              page,
-              width: frame.meta.width,
-              height: frame.meta.height,
-              format: frame.meta.format,
-              savedPath: saved.absPath,
-            };
+        return {
+          __teaImageId: imageId,
+          __teaRelPath: saved.relPath,
+          ...foregroundField(session.platform, page),
+          width: frame.meta.width,
+          height: frame.meta.height,
+          format: frame.meta.format,
+          savedPath: saved.absPath,
+        };
       } catch (err) {
         const devErr =
           err instanceof DeviceError

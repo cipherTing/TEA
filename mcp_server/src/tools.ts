@@ -1,8 +1,8 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import type { McpServer, ServerContext } from "@modelcontextprotocol/server";
-import { DeviceError, TargetPlatform } from "./device/types.js";
-import { foregroundHeader } from "./execution.js";
+import { DeviceError, TargetPlatform, platformOsFamily } from "./device/types.js";
+import { foregroundField, foregroundHeader } from "./execution.js";
 import { errorDetail } from "./failure.js";
 import { buildApiReference } from "./guidance.js";
 import {
@@ -36,7 +36,7 @@ export async function executePreflight(
     const { session, replacedRunDir } = await server.sessions.start(params, signal);
     if (signal?.aborted) {
       if (server.sessions.getActive() === session) {
-        server.sessions.stop();
+        await server.sessions.stopAsync();
       }
       return errorReply(errorDetail(DeviceError.timeout("preflight cancelled."), "preflight"));
     }
@@ -44,7 +44,7 @@ export async function executePreflight(
       await server.repl.reset(signal);
       if (signal?.aborted) {
         if (server.sessions.getActive() === session) {
-          server.sessions.stop();
+          await server.sessions.stopAsync();
         }
         return errorReply(errorDetail(DeviceError.timeout("preflight cancelled."), "preflight"));
       }
@@ -69,9 +69,7 @@ export async function executePreflight(
       goal: params.goal,
       platform: session.platform,
       device: session.connection.serial,
-      ...(session.platform === "ios"
-        ? { app: session.currentApp }
-        : { page: session.currentPage }),
+      ...foregroundField(session.platform, session.currentPage),
       vision_config_status: visionConfigStatus.status,
       ...(visionConfigStatus.status === "incomplete"
         ? {
@@ -80,6 +78,7 @@ export async function executePreflight(
           }
         : {}),
       ...(replacedRunDir !== null ? { replaced_run_dir: replacedRunDir } : {}),
+      ...(session.setupNotes.length > 0 ? { setup_notes: [...session.setupNotes] } : {}),
       ...(preflightWarnings.length > 0 ? { warnings: preflightWarnings } : {}),
     });
 
@@ -92,6 +91,9 @@ export async function executePreflight(
       foregroundHeader(session.platform, session.currentPage),
       session.runDir.notice(),
     ];
+    if (session.setupNotes.length > 0) {
+      lines.push("setup_notes:", ...session.setupNotes.map((note) => `- ${note}`));
+    }
     if (session.warnings.length > 0) {
       lines.push(...session.warnings);
     }
@@ -161,7 +163,7 @@ export async function executeLanding(
     note: truncatedNote,
   });
 
-  server.sessions.stop();
+  await server.sessions.stopAsync();
   await server.repl.reset();
 
   const endedAtMs = Date.now();
@@ -177,7 +179,7 @@ export async function executeLanding(
     `Session closed for goal ("${session.goal}"). Follow the TEA Skill closing workflow to finalize ${resultRel} and any App Map updates, reconciling facts against ${traceFile}, ${shotsDir}, ${treesDir}, and ${logsDir}.`,
     ...(!hasResultMd
       ? [
-          `${resultRel} is not present yet; write it using run_id=${session.runDir.runId}, started_at=${session.runDir.startedAt}, ended_at=${endedAt}.`,
+          `${resultRel} is not present yet; write it using run_id=${session.runDir.runId}, platform=${platformOsFamily(session.platform)}, started_at=${session.runDir.startedAt}, ended_at=${endedAt}.`,
         ]
       : []),
   ];

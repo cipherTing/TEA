@@ -20,7 +20,7 @@ import { filterAppsByQuery } from "../src/reply.js";
 import { TeaServer } from "../src/server.js";
 import { SessionManager } from "../src/session.js";
 import { extractLocateClickTarget } from "../src/vision.js";
-import type { DeviceProvider } from "../src/device/types.js";
+import type { DeviceProvider, TargetPlatform } from "../src/device/types.js";
 import { connectInMemoryMcpClient, createDirectToolHandlers } from "./helpers/tea-tools.js";
 import { createSolidPng } from "./png-fixture.js";
 
@@ -212,6 +212,14 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
         }
         expect((tool.description ?? "").toLowerCase()).not.toContain("android");
         expect((tool.description ?? "").toLowerCase()).not.toContain("ios");
+        const propEntries = Object.entries(
+          (tool.inputSchema.properties ?? {}) as Record<string, Record<string, unknown>>,
+        );
+        for (const [propName, propSchema] of propEntries) {
+          const propDesc = String(propSchema?.description ?? "").toLowerCase();
+          expect(propDesc, `${tool.name}.${propName} description leaked android`).not.toContain("android");
+          expect(propDesc, `${tool.name}.${propName} description leaked ios`).not.toContain("ios");
+        }
       }
 
       const byName = new Map(tools.map((t) => [t.name, t]));
@@ -228,12 +236,12 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
         Record<string, unknown>
       >;
       expect(byName.get("preflight")?.inputSchema).not.toHaveProperty("$schema");
-      expect(preProps.platform?.enum).toEqual(["android", "ios"]);
+      expect(preProps.platform?.enum).toEqual(["android", "ios-simulator", "ios-device"]);
       const refProps = byName.get("tea_get_api_reference")?.inputSchema.properties as Record<
         string,
         Record<string, unknown>
       >;
-      expect(refProps.platform?.enum).toEqual(["android", "ios"]);
+      expect(refProps.platform?.enum).toEqual(["android", "ios-simulator", "ios-device"]);
       expect(preProps.goal).toMatchObject({ type: "string" });
       expect(preProps.goal).not.toHaveProperty("minLength");
       expect(String(preProps.goal?.description ?? "")).toMatch(/non-empty/i);
@@ -312,10 +320,12 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
     const serverConfigured = new TeaServer({ jevService: fakeJev });
     const refAndroidUnconfigured = buildApiReference(serverUnconfigured, "android");
     const refAndroidConfigured = buildApiReference(serverConfigured, "android");
-    const refIosUnconfigured = buildApiReference(serverUnconfigured, "ios");
-    const refIosConfigured = buildApiReference(serverConfigured, "ios");
+    const refIosSimUnconfigured = buildApiReference(serverUnconfigured, "ios-simulator");
+    const refIosSimConfigured = buildApiReference(serverConfigured, "ios-simulator");
+    const refIosDevUnconfigured = buildApiReference(serverUnconfigured, "ios-device");
+    const refIosDevConfigured = buildApiReference(serverConfigured, "ios-device");
 
-    for (const ref of [refAndroidUnconfigured, refIosUnconfigured]) {
+    for (const ref of [refAndroidUnconfigured, refIosSimUnconfigured, refIosDevUnconfigured]) {
       expect(ref).toContain("Not Configured");
       expect(ref).toContain("tea.fastFindByImage");
       expect(ref).toContain("vision_not_configured");
@@ -333,7 +343,7 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       expect(ambiguousRow).not.toContain("fastFindByImage");
       expect(ambiguousRow).toContain("inspect(await tea.screenshot())");
     }
-    for (const ref of [refAndroidConfigured, refIosConfigured]) {
+    for (const ref of [refAndroidConfigured, refIosSimConfigured, refIosDevConfigured]) {
       expect(ref).toContain("tea.fastFindByImage(");
       expect(ref).toContain("FastFindResult");
       expect(ref).toContain("vision_target_not_found");
@@ -349,8 +359,10 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
     for (const ref of [
       refAndroidUnconfigured,
       refAndroidConfigured,
-      refIosUnconfigured,
-      refIosConfigured,
+      refIosSimUnconfigured,
+      refIosSimConfigured,
+      refIosDevUnconfigured,
+      refIosDevConfigured,
     ]) {
       expect(ref).toContain("tea.openUrl");
       expect(ref).toContain("tea.setClipboard");
@@ -436,7 +448,12 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
     }
 
     const iosForbiddenTerms = FORBIDDEN_CONTRACT_TERMS.filter((t) => t !== "iOS");
-    for (const ref of [refIosUnconfigured, refIosConfigured]) {
+    for (const ref of [
+      refIosSimUnconfigured,
+      refIosSimConfigured,
+      refIosDevUnconfigured,
+      refIosDevConfigured,
+    ]) {
       expect(ref).toContain("iOS bundle ID");
       expect(ref).toContain('"home" | "enter" | "backspace"');
       expect(ref).toContain("tea.setClipboard(");
@@ -448,7 +465,9 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       expect(ref).toContain("currentApp");
       expect(ref).toContain("snap.app");
       expect(ref).toContain("SpringBoard");
+      expect(ref).toContain("ContactsUI.LimitedAccessPromptView");
       expect(ref).toContain("target_occluded");
+      expect(ref).toContain("device_locked");
       expect(ref).toContain("bundleId");
       expect(ref).toContain(".ips");
       expect(ref).toContain("Watchdog");
@@ -475,8 +494,11 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
         "snap.page",
         "append?: boolean",
         "entry?: string",
+        "7 天",
+        "1 年",
+        "$99",
       ]) {
-        expect(ref, `iOS API reference leaked Android-only or retired term ${androidOnly}`).not.toContain(
+        expect(ref, `iOS API reference leaked forbidden term ${androidOnly}`).not.toContain(
           androidOnly,
         );
       }
@@ -484,12 +506,32 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
         expect(ref, `iOS API reference leaked ${term}`).not.toContain(term);
       }
     }
+
+    // Per-variant differentiation: ios-simulator vs ios-device
+    for (const simRef of [refIosSimUnconfigured, refIosSimConfigured]) {
+      expect(simRef).toContain('platform: "ios-simulator"');
+      expect(simRef).toContain("iOS Simulator");
+      expect(simRef).toContain("GET /screenshot");
+      expect(simRef).toContain("simulator pasteboard");
+      expect(simRef).not.toContain("simctl");
+      expect(simRef).not.toContain("UIPasteboard");
+      expect(simRef).not.toContain("Developer Mode");
+    }
+    for (const devRef of [refIosDevUnconfigured, refIosDevConfigured]) {
+      expect(devRef).toContain('platform: "ios-device"');
+      expect(devRef).toContain("iOS Device");
+      expect(devRef).toContain("Developer Mode");
+      expect(devRef).toContain("UIPasteboard");
+      expect(devRef).toContain("zero UI side effects");
+      expect(devRef).toContain("GET /screenshot");
+      expect(devRef).not.toContain("simctl");
+    }
   });
 
-  it("enforces all 4 tea_get_api_reference session/platform states and mismatch notice", async () => {
+  it("enforces all tea_get_api_reference session/platform states, cross-variant mismatch notices, and preflight setupNotes", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-api-ref-states-"));
     try {
-      const makeProviderFor = (platform: "android" | "ios"): DeviceProvider =>
+      const makeProviderFor = (platform: TargetPlatform, setupNotes?: string[]): DeviceProvider =>
         ({
           platform,
           capabilities: () =>
@@ -501,7 +543,7 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
                   supportsInputAppend: true,
                 }
               : {
-                  platform: "ios",
+                  platform,
                   supportedKeys: ["home", "enter", "backspace"],
                   supportsAppEntry: false,
                   supportsInputAppend: false,
@@ -509,6 +551,7 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
           prepare: async () => ({
             connection: { serial: `${platform}-dev`, token: "tok" },
             warnings: [],
+            ...(setupNotes ? { setupNotes } : {}),
           }),
           deviceEpochMs: async () => Date.now(),
           page: async () => (platform === "android" ? "com.demo/.MainActivity" : "com.demo.ios"),
@@ -547,17 +590,28 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       expect(offlineAndroidText).toContain("inputType");
       expect(offlineAndroidText).toContain('"toast" | "notification"');
 
-      // Offline iOS request through real PlatformSchema
-      const offlineIos = await offlineTools.get("tea_get_api_reference")!({
-        platform: "ios",
+      // Offline ios-simulator & ios-device requests through real PlatformSchema
+      const offlineIosSim = await offlineTools.get("tea_get_api_reference")!({
+        platform: "ios-simulator",
       });
-      expect(offlineIos.isError).not.toBe(true);
-      const offlineIosText = (offlineIos.content[0] as { text: string }).text;
-      expect(offlineIosText).toContain("iOS bundle ID");
-      expect(offlineIosText).toContain("tea.setClipboard(");
-      expect(offlineIosText).toContain("app_changed");
-      expect(offlineIosText).not.toContain("tea.paste(");
-      expect(offlineIosText).not.toContain("Android");
+      expect(offlineIosSim.isError).not.toBe(true);
+      const offlineIosSimText = (offlineIosSim.content[0] as { text: string }).text;
+      expect(offlineIosSimText).toContain('platform: "ios-simulator"');
+      expect(offlineIosSimText).toContain("iOS bundle ID");
+      expect(offlineIosSimText).toContain("tea.setClipboard(");
+      expect(offlineIosSimText).toContain("app_changed");
+      expect(offlineIosSimText).not.toContain("tea.paste(");
+      expect(offlineIosSimText).not.toContain("Android");
+
+      const offlineIosDev = await offlineTools.get("tea_get_api_reference")!({
+        platform: "ios-device",
+      });
+      expect(offlineIosDev.isError).not.toBe(true);
+      const offlineIosDevText = (offlineIosDev.content[0] as { text: string }).text;
+      expect(offlineIosDevText).toContain('platform: "ios-device"');
+      expect(offlineIosDevText).toContain("UIPasteboard");
+      expect(offlineIosDevText).toContain("Developer Mode");
+      expect(offlineIosDevText).not.toContain("Android");
 
       // State 3: Active Android session with {}
       await offlineTools.get("preflight")!({
@@ -572,34 +626,78 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       expect(activeAndroidText).not.toContain("Platform Mismatch Notice");
       await offlineServer.dispose();
 
-      // State 4: Active injected iOS session + { platform: "android" } through real PlatformSchema
-      const iosServer = new TeaServer({
+      // State 4: Active ios-simulator session + mismatches against android and ios-device
+      const iosSimServer = new TeaServer({
         sessions: new SessionManager((p) => makeProviderFor(p)),
       });
-      await iosServer.sessions.start({
-        platform: "ios",
-        goal: "Test active iOS tea_get_api_reference mismatch",
+      await iosSimServer.sessions.start({
+        platform: "ios-simulator",
+        goal: "Test active ios-simulator tea_get_api_reference mismatch",
         workspace_root: tmp,
       });
-      const iosTools = createDirectToolHandlers(iosServer);
+      const iosSimTools = createDirectToolHandlers(iosSimServer);
 
-      const iosWithMismatch = await iosTools.get("tea_get_api_reference")!({
+      const iosWithAndroidMismatch = await iosSimTools.get("tea_get_api_reference")!({
         platform: "android",
       });
-      expect(iosWithMismatch.isError).not.toBe(true);
-      const iosMismatchText = (iosWithMismatch.content[0] as { text: string }).text;
+      expect(iosWithAndroidMismatch.isError).not.toBe(true);
+      const iosMismatchText = (iosWithAndroidMismatch.content[0] as { text: string }).text;
+      expect(iosMismatchText).toContain("Platform Mismatch Notice");
       expect(iosMismatchText).toContain("android");
-      expect(iosMismatchText).toContain("ios");
+      expect(iosMismatchText).toContain("ios-simulator");
       expect(iosMismatchText).toContain("iOS bundle ID");
       expect(iosMismatchText).toContain("SpringBoard");
       expect(iosMismatchText).not.toContain("ACTION_SET_TEXT");
 
-      const iosNoArg = await iosTools.get("tea_get_api_reference")!({});
+      const simVsDevMismatch = await iosSimTools.get("tea_get_api_reference")!({
+        platform: "ios-device",
+      });
+      expect(simVsDevMismatch.isError).not.toBe(true);
+      const simVsDevText = (simVsDevMismatch.content[0] as { text: string }).text;
+      expect(simVsDevText).toContain("Platform Mismatch Notice");
+      expect(simVsDevText).toContain("ios-device");
+      expect(simVsDevText).toContain("ios-simulator");
+      expect(simVsDevText).toContain('platform: "ios-simulator"');
+
+      const iosNoArg = await iosSimTools.get("tea_get_api_reference")!({});
       expect(iosNoArg.isError).not.toBe(true);
       const iosNoArgText = (iosNoArg.content[0] as { text: string }).text;
       expect(iosNoArgText).toContain("iOS bundle ID");
       expect(iosNoArgText).not.toContain("Platform Mismatch Notice");
-      await iosServer.dispose();
+      await iosSimServer.dispose();
+
+      // State 5: preflight surfaces PrepareResult.setupNotes verbatim in reply text and trace.jsonl session_start
+      const sampleNotes = [
+        "ipa: /opt/tea/TeaIosHelper-unsigned-arm64.ipa (sha256=abcdef012345)",
+        "provisioning_profile: auto-scanned MyDevProfile (uuid=11111111-2222-3333-4444-555555555555)",
+        "runner_bundle_id: com.example.team.tea-helper-runner",
+        "resign: cache-hit (key=deadbeef)",
+        "launch_mode: devicectl",
+        "usbmuxd_forward: 127.0.0.1:19889 -> device:18889",
+      ];
+      const deviceServer = new TeaServer({
+        sessions: new SessionManager((p) => makeProviderFor(p, sampleNotes)),
+      });
+      const deviceTools = createDirectToolHandlers(deviceServer);
+      const devPre = await deviceTools.get("preflight")!({
+        platform: "ios-device",
+        goal: "Verify setupNotes transparency in preflight and trace",
+        workspace_root: tmp,
+      });
+      expect(devPre.isError).not.toBe(true);
+      const devPreText = (devPre.content[0] as { text: string }).text;
+      for (const note of sampleNotes) {
+        expect(devPreText).toContain(note);
+      }
+      const traceRel = devPreText.match(/^Trace log: (.+)$/m)?.[1];
+      expect(traceRel).toBeTruthy();
+      const firstTrace = JSON.parse(
+        fs.readFileSync(path.join(tmp, traceRel!), "utf8").trim().split("\n")[0]!,
+      ) as Record<string, unknown>;
+      expect(firstTrace.type).toBe("session_start");
+      expect(firstTrace.platform).toBe("ios-device");
+      expect(firstTrace.setup_notes).toEqual(sampleNotes);
+      await deviceServer.dispose();
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
@@ -903,7 +1001,13 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
                 jsonrpc: "2.0",
                 id: 32,
                 method: "tools/call",
-                params: { name: "tea_get_api_reference", arguments: { platform: "ios" } },
+                params: { name: "tea_get_api_reference", arguments: { platform: "ios-simulator" } },
+              });
+              await rpc({
+                jsonrpc: "2.0",
+                id: 33,
+                method: "tools/call",
+                params: { name: "tea_get_api_reference", arguments: { platform: "ios-device" } },
               });
               await rpc({
                 jsonrpc: "2.0",
@@ -1022,10 +1126,26 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
         expect(refIosResp?.result?.isError).not.toBe(true);
         expect(refIosResp?.result?.structuredContent).toBeUndefined();
         const refIosText = refIosResp?.result?.content?.[0]?.text ?? "";
+        expect(refIosText).toContain('platform: "ios-simulator"');
         expect(refIosText).toContain("iOS bundle ID");
         expect(refIosText).toContain("tea.setClipboard(");
         expect(refIosText).not.toContain("tea.paste(");
         expect(refIosText).not.toContain("Android");
+
+        const refIosDevResp = responses.find((m) => m.id === 33) as {
+          result?: {
+            isError?: boolean;
+            structuredContent?: unknown;
+            content?: Array<{ type: string; text?: string }>;
+          };
+        };
+        expect(refIosDevResp?.result?.isError).not.toBe(true);
+        expect(refIosDevResp?.result?.structuredContent).toBeUndefined();
+        const refIosDevText = refIosDevResp?.result?.content?.[0]?.text ?? "";
+        expect(refIosDevText).toContain('platform: "ios-device"');
+        expect(refIosDevText).toContain("iOS bundle ID");
+        expect(refIosDevText).toContain("UIPasteboard");
+        expect(refIosDevText).not.toContain("Android");
 
         const run1 = responses.find((m) => m.id === 4) as {
           result?: {

@@ -19,13 +19,17 @@ import {
 } from "../src/params.js";
 import { RunDir } from "../src/run-dir.js";
 import { AndroidProvider } from "../src/device/android.js";
-import { IosSimulatorProvider } from "../src/device/ios-simulator.js";
+import { IosDeviceProvider, IosSimulatorProvider } from "../src/device/ios/index.js";
 import { Session, SessionManager, createDefaultProvider } from "../src/session.js";
 import {
   DeviceProvider,
+  TARGET_PLATFORMS,
   TargetPlatform,
   emptyEnvBaseline,
   emptyUiSignals,
+  isIosPlatform,
+  normalizeOsFamily,
+  platformOsFamily,
 } from "../src/device/types.js";
 import {
   parseCompactTreeDimensions,
@@ -441,18 +445,22 @@ describe("core stateless utilities", () => {
 
     const unified: RunTimelineEntry[] = sortRunTimelineEntries([
       { kind: "device", epochMs: events[0]!.epochMs, orderSeq: 100, event: events[0]! },
-      { kind: "action", epochMs: anchor, orderSeq: 1, label: 'click(text="Login")', ok: true, durationMs: 200 },
+      { kind: "call", epochMs: anchor, orderSeq: 1, op: "findElements", detail: '(text="Login") -> 1 match' },
+      { kind: "action", epochMs: anchor + 200, orderSeq: 2, label: 'click(text="Login")', ok: true, durationMs: 200 },
       { kind: "device", epochMs: events[1]!.epochMs, orderSeq: 101, event: events[1]! },
-      { kind: "action", epochMs: anchor + 400, orderSeq: 2, label: 'click(text="Missing")', ok: false, errorCode: "element_not_found", durationMs: 1500 },
+      { kind: "action", epochMs: anchor + 400, orderSeq: 3, label: 'click(text="Missing")', ok: false, errorCode: "element_not_found", durationMs: 1500 },
     ]);
-    const tlAnchor = resolveTimelineAnchorMs(unified, anchor - 500);
+    // Anchor stays strictly at runStartEpochMs (anchor) so script calls before the first action
+    // are monotonically >= +0.0s, while pre-run passive device events still show negative offsets.
+    const tlAnchor = resolveTimelineAnchorMs(unified, anchor);
     expect(tlAnchor).toBe(anchor);
     const rendered = unified
       .map((e) => formatRunTimelineEntry(formatTimelineDelta(tlAnchor, e.epochMs), e))
       .join("\n");
     expect(rendered).toContain("-0.2s  notification");
     expect(rendered).toContain("(heads_up)");
-    expect(rendered).toContain('+0.0s  >>> click(text="Login")  ok 0.2s');
+    expect(rendered).toContain('+0.0s  findElements');
+    expect(rendered).toContain('+0.2s  >>> click(text="Login")  ok 0.2s');
     expect(rendered).toContain("+0.1s  page_changed");
     expect(rendered).toContain('+0.4s  >>> click(text="Missing")  error element_not_found 1.5s');
 
@@ -646,20 +654,21 @@ describe("core stateless utilities", () => {
         ),
       ).toBe(true);
 
-      // Internal SessionManager.start supports platform: "ios" via providerFactory
+      // Internal SessionManager.start supports platform: "ios-simulator" via providerFactory
       await sm.start({
-        platform: "ios",
+        platform: "ios-simulator",
         goal: "test ios routing",
         workspace_root: tmpDir,
       });
-      expect(seenPlatforms).toEqual(["android", "ios"]);
+      expect(seenPlatforms).toEqual(["android", "ios-simulator"]);
       expect(disposedConn).toEqual({ serial: "emu-1", token: "tok" });
 
       sm.stop();
 
-      // Default providerFactory resolves Android & iOS providers and rejects unsupported platforms without leaving orphan runs/
+      // Default providerFactory resolves Android, iOS Simulator & iOS Device providers and rejects unsupported platforms without leaving orphan runs/
       expect(createDefaultProvider("android")).toBeInstanceOf(AndroidProvider);
-      expect(createDefaultProvider("ios")).toBeInstanceOf(IosSimulatorProvider);
+      expect(createDefaultProvider("ios-simulator")).toBeInstanceOf(IosSimulatorProvider);
+      expect(createDefaultProvider("ios-device")).toBeInstanceOf(IosDeviceProvider);
       const unsupportedTmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-sm-unsupported-"));
       try {
         const defaultSm = new SessionManager();
@@ -688,7 +697,7 @@ describe("core stateless utilities", () => {
     const server = new TeaServer();
     expect(SERVER_INSTRUCTIONS.length).toBeLessThanOrEqual(600);
 
-    const iosRef = buildApiReference(server, "ios");
+    const iosRef = buildApiReference(server, "ios-simulator");
     expect(iosRef).toContain("appId");
     expect(iosRef).toContain("bundle ID");
     expect(iosRef).toContain('"home" | "enter" | "backspace"');
@@ -733,9 +742,9 @@ describe("core stateless utilities", () => {
     }
 
     const androidWithMismatch = buildApiReference(server, "android", {
-      requestedPlatform: "ios",
+      requestedPlatform: "ios-simulator",
     });
-    expect(androidWithMismatch).toContain("ios");
+    expect(androidWithMismatch).toContain("ios-simulator");
     expect(androidWithMismatch).toContain("android");
     expect(androidWithMismatch).toContain("ACTION_SET_TEXT");
     expect(androidWithMismatch).toContain("package name");
@@ -969,6 +978,106 @@ describe("core stateless utilities", () => {
         else process.env[k] = v;
       }
       fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("maps runtime TargetPlatform values to archive OsFamily cleanly via platformOsFamily/isIosPlatform/normalizeOsFamily", () => {
+    expect(TARGET_PLATFORMS).toEqual(["android", "ios-simulator", "ios-device"]);
+    expect(platformOsFamily("android")).toBe("android");
+    expect(platformOsFamily("ios")).toBe("ios");
+    expect(platformOsFamily("ios-simulator")).toBe("ios");
+    expect(platformOsFamily("ios-device")).toBe("ios");
+
+    expect(isIosPlatform("android")).toBe(false);
+    expect(isIosPlatform("ios")).toBe(true);
+    expect(isIosPlatform("ios-simulator")).toBe(true);
+    expect(isIosPlatform("ios-device")).toBe(true);
+    expect(isIosPlatform(null)).toBe(false);
+    expect(isIosPlatform(undefined)).toBe(false);
+
+    expect(normalizeOsFamily("android")).toBe("android");
+    expect(normalizeOsFamily(" ANDROID ")).toBe("android");
+    expect(normalizeOsFamily("ios")).toBe("ios");
+    expect(normalizeOsFamily("ios-simulator")).toBe("ios");
+    expect(normalizeOsFamily("IOS-DEVICE")).toBe("ios");
+    expect(normalizeOsFamily("web")).toBeNull();
+    expect(normalizeOsFamily("")).toBeNull();
+    expect(normalizeOsFamily(null)).toBeNull();
+    expect(normalizeOsFamily(undefined)).toBeNull();
+  });
+
+  it("SessionManager.start awaits previous session dispose() before calling next provider.prepare()", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tea-sm-dispose-order-"));
+    try {
+      const order: string[] = [];
+      let callIdx = 0;
+      const makeProvider = (platform: TargetPlatform): DeviceProvider => ({
+        platform,
+        capabilities: () => ({
+          platform,
+          supportedKeys: ["home", "enter", "backspace"],
+          supportsAppEntry: false,
+          supportsInputAppend: false,
+        }),
+        prepare: async () => {
+          callIdx += 1;
+          if (callIdx === 2) {
+            order.push("prepare:start");
+          }
+          return {
+            connection: { serial: `dev-${callIdx}`, token: `tok-${callIdx}` },
+            warnings: [],
+            setupNotes: callIdx === 2 ? ["runner: fresh"] : undefined,
+          };
+        },
+        dispose: async () => {
+          order.push("dispose:start");
+          await new Promise((r) => setTimeout(r, 30));
+          order.push("dispose:end");
+        },
+        deviceEpochMs: async () => Date.now(),
+        page: async () => "com.example.App",
+        tree: async () => "[1179x2556]",
+        shot: async () => ({
+          bytes: Buffer.from([0xff, 0xd8, 0xff, 0xd9]),
+          meta: { width: 1, height: 1, format: "jpeg" },
+        }),
+        apps: async () => [],
+        launch: async (_c, appId) => appId,
+        stop: async () => {},
+        openUrl: async (_c, url) => url,
+        setClipboard: async (_c, t) => t,
+        pressKey: async (_c, k) => k,
+        perform: async () => "ok",
+        waitTransient: async () => ({ matched: false, timedOut: true, elapsedMs: 10 }),
+        uiSignals: async () => emptyUiSignals(),
+        pollCrashes: async () => ({ reports: [], maxEpochMs: null }),
+        pollSystemEvents: async (_c, _since, _tracked, _page, env) => ({
+          events: [],
+          anrs: [],
+          maxEpochMs: null,
+          updatedEnv: env,
+          discoveredPackages: [],
+        }),
+      });
+
+      const sm = new SessionManager((platform) => makeProvider(platform));
+      await sm.start({
+        platform: "ios-device",
+        goal: "first session",
+        workspace_root: tmpDir,
+      });
+      const { session: second } = await sm.start({
+        platform: "ios-device",
+        goal: "second session",
+        workspace_root: tmpDir,
+      });
+
+      expect(order).toEqual(["dispose:start", "dispose:end", "prepare:start"]);
+      expect(second.setupNotes).toEqual(["runner: fresh"]);
+      await sm.stopAsync();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });

@@ -1,4 +1,4 @@
-# helper 协议（MCP ↔ Android APK）
+# helper 协议（MCP ↔ Android APK / iOS Helper）
 
 > 实现：`apps/android-helper/.../helper/CommandServer.kt`、`HelperCommandExecutor.kt`、
 > `protocol/Commands.kt`、`protocol/Responses.kt`、`protocol/Errors.kt`；
@@ -126,12 +126,36 @@ HTTP 状态码基本固定为 200，例外映射：
 
 同一套机制下的 `double_tap` / `drag` / `pinch` 已实现，只是没有对应的 MCP 工具。
 
-## iOS Simulator Helper 协议差异速览
+## iOS Helper 协议（Simulator 与真机共享）
 
-> 权威实现与线协议模型见 `apps/ios-helper/Packages/TeaIosCore/Sources/TeaIosCore/ProtocolModels.swift`、`apps/ios-helper/Runner/XCTestDriver.swift` 与 `mcp_server/src/device/ios-simulator.ts`；以下仅列相对 Android 协议的差异。
+> 权威实现与线协议模型见：
+> - 纯 Swift 核心：`apps/ios-helper/Packages/TeaIosCore/Sources/TeaIosCore/`（`ProtocolModels.swift`、`CompactTreeFormatter.swift`、`OrientationGeometry.swift`、`SafeAreaGeometry.swift`、`WindowPartitioner.swift`、`OcclusionChecker.swift`、`TransientEventBuffer.swift`、`PointerGesturePlanner.swift`、`SnapshotPolicy.swift`、`SelectorMatcher.swift`、`HttpRequestParser.swift`、`XCTIssueCollector.swift`）；
+> - 模块化 XCTest Runner：`apps/ios-helper/Runner/`（`LoopbackHttpServer.swift`、`TeaIosHelperUITests.swift`、`XCTestDriver.swift`、`EventSynthesizer.swift`、`SnapshotEngine.swift`、`AppAndAlertObserver.swift`、`DeviceMediaAndSystem.swift`）；
+> - 宿主侧调用实现：`mcp_server/src/device/ios/helper-client.ts`（由 `device/ios/simulator-provider.ts` 与 `device/ios/device/device-provider.ts` 共享）。
 
-- **通道与动态端口**：由主机 `xcodebuild test-without-building` 启动 XCTest Runner 并在 `127.0.0.1` 绑定动态分配端口（通过 `TEST_RUNNER_TEA_HELPER_PORT` / `TEST_RUNNER_TEA_HELPER_TOKEN` 环境变量注入，不复用固定端口 `18888` 或广播刷新）；`/ping` 额外返回 `width_pt` / `height_pt` / `scale` 及可选 `rotation`（未知朝向时省略，不返回 `safe_area`）；除 `/ping` 外的全部路由经 FIFO `AsyncSerialGate` 串行化并包裹全路由 `XCTIssue` 作用域拦截。
-- **复用的 12 条路由**：`GET /ping`、`GET /tree[?system=1]`、`GET /state`、`POST /find_elements`、`POST /click_element`、`POST /long_press_element`、`POST /click_screen`、`POST /swipe`、`POST /text`、`POST /key`、`POST /wait_transient`、`POST /landing`。
-- **主机侧 `simctl` 接管项**：不暴露 Helper `/screenshot`、`/apps`、`/clipboard` 路由；截图、应用清单/启停/URL 跳转及剪贴板写入分别由 `IosSimulatorProvider` 经 `xcrun simctl io screenshot`、`listapps` / `launch` / `terminate` / `openurl` 与 `pbcopy` 完成。
-- **前台应用、树与遮挡边界**：`/state` 返回真实系统探针查到的 `active_app: string | null`（查不到时诚实返回 `null`，绝不伪造 `com.apple.springboard`；`/tree` 查不到前台应用直接报错）；树头在朝向未知时省略 `rotation=` 输出 `[WxH]`，大树在末尾附 `... truncated (...)`；跨进程偏移采用 Maestro 三信号 KVC（`windowContextID` 切换 + `isRemote` + `visibleFrame`）；遮挡校验仅基于快照高 Z-layer 窗口做跨窗口拦截（不做 live `XCUIElement.isHittable` 二次反查）。
-- **手势与键盘事件边界**：`POST /swipe` 零安全区估算与夹紧，按原样物理像素坐标换算 `pt`（含横屏反演）后以 `thenHoldForDuration: 0.0` 派发；`POST /key` 仅支持 `home`、`enter`、`backspace`（其他键直报 `unsupported_key`）；`POST /text` 与 `enter`/`backspace` 走 Maestro/WDA 一次性私有键盘事件合成，无 `target` 时不做焦点预检，带 `target` 时定位、跨窗口遮挡与 `isEnabled` 校验，未聚焦则点击并在短暂等待后重匹配确认目标仍在（不复用点击前旧匹配）再一次性派发。
+### 通道、拉起与转发
+
+- **`ios-simulator`**：由宿主机 `xcodebuild test-without-building` 启动 XCTest Runner 并在 `127.0.0.1` 绑定动态分配端口（经 `TEST_RUNNER_TEA_HELPER_PORT` / `TEST_RUNNER_TEA_HELPER_TOKEN` 环境变量注入，不复用固定端口 `18888` 或广播刷新）。
+- **`ios-device`**：基于 `apps/ios-helper/scripts/build-device-unsigned.sh` 产出的预编译未签名 `arm64` `.ipa`（已剥离 `Frameworks/XC*.framework`、`Frameworks/Testing.framework`、`Frameworks/_Testing_Foundation.framework`、`Frameworks/libXCTestSwiftSupport.dylib`、`PlugIns/TeaIosHelperUITests.xctest/Frameworks/XC*.framework`、`_CodeSignature` 与 `*.dSYM`），由准备脚本 `skills/tea/scripts/setup-helper.mjs`（底层调用 `device/setup.ts` 与 `device/ios/device/resigner.ts`）按 `.mobileprovision` 推导具体 Bundle ID 与具体 `application-identifier` 权限原地由内向外 `codesign` 重签并经 `devicectl` 安装；`preflight` 仅只读核对重签缓存与设备已装状态后，按真机 `osMajorVersion` 确定性选择拉起方式（`< 27` 走 `xcrun devicectl device process launch --no-activate`，`>= 27` 或显式 `TEA_IOS_DEVICE_LAUNCH_MODE=xctestrun` 走临时 `.xctestrun` + `xcodebuild test-without-building`——两者均零编译、零 `sudo`）；宿主机 `device/ios/device/usbmuxd.ts` 通过纯 Node.js 原生 Unix Socket 连接 `/var/run/usbmuxd`（plist v1、USB 优先、`htons` 端口字节序翻转、粘包尾字节无损透传）将本地动态端口转发至设备端 Runner。
+- **串行与错误拦截**：除 `GET /ping` 外，全部路由经 FIFO `AsyncSerialGate` 串行化并包裹全路由 `XCTIssue` 作用域拦截；鉴权头同样使用 `X-Tea-Token`（报错提示指向 `TEA_HELPER_TOKEN` / `TEST_RUNNER_TEA_HELPER_TOKEN`）。
+
+### 完整 16 条路由与响应扩展
+
+- **既有 12 条路由（模拟器与真机共用）**：`GET /ping`、`GET /tree[?system=1]`、`GET /state`、`POST /find_elements`、`POST /click_element`、`POST /long_press_element`、`POST /click_screen`、`POST /swipe`、`POST /text`、`POST /key`、`POST /wait_transient`、`POST /landing`。
+  - `GET /ping`（免鉴权）：返回 `width_pt` / `height_pt` / `scale`、可选 `rotation`（未知朝向省略，不返回 `safe_area`）及 **`now_epoch_ms`**（设备真实时钟毫秒数，供真机校准主机-设备时钟偏移与 `.ips` 水位线）。
+  - `GET /state`：轻量状态探针（绝不扫描 `springboard.descendants` 全树），返回设备真实时钟 `now_epoch_ms`、真实系统探针查到的 `active_app: string | null`（查不到时诚实返回 `null`，绝不伪造 `com.apple.springboard`）、`keyboard_visible`、增量 `events`，以及可选 **`locked: true`**（进程内 `isProtectedDataAvailable` 检测到锁屏时输出，未锁省略）。通知横幅仅在 `POST /wait_transient` 轮询或完整 `captureSnapshotContext` 抓树期间通过有界 `springboard.snapshot()` + `WindowPartitioner` 采集。
+- **新增 4 条设备内路由**：
+  - `GET /screenshot[?quality=1..100]`（默认 `80`）：在 `autoreleasepool` 内通过公开 `XCUIScreen.main.screenshot()` 截屏，若 `imageOrientation != .up` 经 `UIGraphicsImageRenderer` 归一化为正向像素并编码 JPEG，返回 `Content-Type: image/jpeg` + `X-Tea-Width` / `X-Tea-Height` / `X-Tea-Format: jpeg`；失败返回 `screenshot_failed`。
+  - `POST /clipboard`（`{"text":"..."}`）：遵循 DSH 纯派发原则（`Dispatched != Verified Effect`）——校验非空后直接执行 `UIPasteboard.general.string = text`，**绝不暗切前台、不做后台回读猜测**，返回 `{"ok":true,"detail":"clipboard dispatched (N chars)"}`（空串报 `bad_request`，运行时异常报 `clipboard_failed`）。
+  - `POST /open_url`（`{"url":"..."}`）：校验非空且含合法 scheme、无空白控制符，调用公开 `XCUIDevice.shared.system.open(url)`。
+  - `POST /terminate_app`（`{"app_id":"..."}`）：调用 `XCUIApplication(bundleIdentifier:).terminate()`（对未运行应用保持幂等返回 `ok: true`）。
+- **新增错误码**：`HelperErrorCode` 除共享错误码外新增 `screenshot_failed`、`clipboard_failed`、`device_locked`。
+
+### Provider 侧分工与设备端交互内核
+
+- **Simulator vs Device 路由分工**：
+  - `ios-simulator`（`IosSimulatorProvider`）：截图统一走设备内 Helper `GET /screenshot`（`XCUIScreen.main.screenshot()`）；应用清单/启停/URL 打开与剪贴板由宿主机 `xcrun simctl`（`listapps`、`launch`、`terminate`、`openurl`、`pbcopy`）执行；`.ips` 诊断扫描宿主机模拟器报告目录（`platform === 7`）。
+  - `ios-device`（`IosDeviceProvider`）：截图（`GET /screenshot`）、剪贴板（`POST /clipboard`）、URL 打开（`POST /open_url`）与应用终止（`POST /terminate_app`）均经设备内 Helper HTTP 路由执行；应用清单（`--include-all-apps`，自动过滤动态重签的 `runnerBundleId` 与 `dev.tea.ioshelper.*`）、应用启动（`launchProcess`）、锁屏前置检查（`device info lockState`）及增量 `.ips` 崩溃拉取（`--domain-type systemCrashLogs`，`platform === 2`）经 `xcrun devicectl` 执行。
+- **有界快照与超时探测（`SnapshotEngine` + `SnapshotPolicy`）**：启动期配置 `XCTTimeoutControls`（主线程响应 `3.0s` / 查询执行 `5.0s`）与 `XCAXClient_iOS.setAXTimeout(5.0)`，并一次性安全 swizzle `-[XCAXClient_iOS defaultParameters]` 在 IPC 层硬截断深度与子节点数（默认 `maxDepth = 50` 硬上限 `62`、`maxChildren = 2000`、`maxArrayCount = 2000`）；抓前景 App 快照前执行轻量 `accessibilityDeadline` 单属性响应探测，超时直抛结构化错误而不挂死 `testmanagerd`；跨进程偏移保留 Maestro 三信号 KVC（`windowContextID` 切换 + `isRemote` + `visibleFrame`）；大树在末尾附 `... truncated (...)`。
+- **单通道触控与文本合成（`EventSynthesizer` + `PointerGesturePlanner`）**：点击、长按、滑动与文本输入统一走 `XCPointerEventPath` + `XCSynthesizedEventRecord` + `XCTRunnerDaemonSession.synthesizeEvent:completion:`（传入竖屏系坐标与 `interfaceOrientation = 1`；`initForTouchAtPoint:offset:` 已内置 touch-down，严禁重复调用 `pressDownAtOffset:`；`POST /swipe` 零安全区夹紧且终点无防飞滚停顿；若私有符号缺失直抛 `internal` 错误，绝不静默降级至 `XCUICoordinate`）；遮挡校验仅基于快照高 Z-layer 窗口做跨窗口拦截（不做 live `XCUIElement.isHittable` 二次反查）。
+- **多进程权限弹窗、锁屏与按键边界（`AppAndAlertObserver` + `WindowPartitioner`）**：除 SpringBoard 外，独立探测 iOS 18+ 独立系统权限弹窗（`com.apple.ContactsUI.LimitedAccessPromptView`）并以 `type=system, layer=100, focused=true` 归并至前景 App 之上；结合 `UIApplication.shared.isProtectedDataAvailable` 与 SpringBoard CoverSheet/`lockscreen-date-view` 标记检测锁屏（锁屏时 `/state` 输出 `locked: true`，`/tree` 与全部交互动作直接报错 `device_locked`）；`POST /key` 支持 `home`、`enter`、`backspace`（其他键直报 `unsupported_key`）；`POST /text` 无 `target` 时直接派发键盘事件，带 `target` 时定位、跨窗口遮挡与 `isEnabled` 校验，未聚焦则点击并在短暂等待后重匹配确认目标仍在再一次性派发。

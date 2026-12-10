@@ -3,15 +3,20 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+  IosHelperClient,
+  IosHelperConnection,
   IosSimDeps,
   IosSimulatorConnection,
   IosSimulatorProvider,
   IosSpawnedProcess,
+  IpsDiagnosticsScanner,
+  iosCapabilities,
   parseBootedSimulators,
   parseIpsDiagnosticReport,
   parseJpegDimensions,
   parseSimctlAppsPlistJson,
-} from "../src/device/ios-simulator.js";
+} from "../src/device/ios/index.js";
+import { resolveSimulatorCacheDir } from "../src/device/ios/simulator-build.js";
 import { DeviceError, emptyEnvBaseline } from "../src/device/types.js";
 import { TeaServer } from "../src/server.js";
 import { SessionManager } from "../src/session.js";
@@ -204,6 +209,7 @@ function createFakeRunnerProcess(): IosSpawnedProcess & {
 function createMockSimHarness(opts?: {
   bootedJson?: string;
   cachedXctestrun?: boolean;
+  runnerInstalled?: boolean;
   pingSequence?: Array<Record<string, unknown> | Error>;
   appsPlistJson?: string;
   jpegBytes?: Buffer;
@@ -352,8 +358,15 @@ function createMockSimHarness(opts?: {
       if (file === "plutil" && args[0] === "-convert" && args[1] === "json") {
         return { success: true, stdout: opts?.appsPlistJson ?? defaultAppsJson, stderr: "" };
       }
-      if (file === "xcrun" && args[0] === "simctl" && args[1] === "io" && args[3] === "screenshot") {
-        return { success: true, stdout: opts?.jpegBytes ?? defaultJpeg, stderr: "" };
+      if (file === "xcrun" && args[0] === "simctl" && args[1] === "get_app_container") {
+        if (opts?.runnerInstalled === false) {
+          return { success: false, stdout: "", stderr: "No such file or directory" };
+        }
+        return {
+          success: true,
+          stdout: "/Users/test/Library/Developer/CoreSimulator/Devices/SIM-UDID-1/data/Containers/Bundle/Application/Runner.app\n",
+          stderr: "",
+        };
       }
       if (file === "xcrun" && args[0] === "simctl") {
         return { success: true, stdout: "", stderr: "" };
@@ -379,6 +392,23 @@ function createMockSimHarness(opts?: {
           throw next;
         }
         return new Response(JSON.stringify(next), { status: 200 });
+      }
+      if (pathname === "/screenshot") {
+        const bytes = opts?.jpegBytes ?? defaultJpeg;
+        const dims = parseJpegDimensions(bytes);
+        return new Response(new Uint8Array(bytes), {
+          status: 200,
+          headers: {
+            "Content-Type": "image/jpeg",
+            ...(dims
+              ? {
+                  "X-Tea-Width": String(dims.width),
+                  "X-Tea-Height": String(dims.height),
+                  "X-Tea-Format": "jpeg",
+                }
+              : {}),
+          },
+        });
       }
       if (pathname === "/tree") {
         return new Response(
@@ -518,17 +548,42 @@ describe("IosSimulatorProvider helpers and provider", () => {
     );
 
     // Explicit UDID selects exact simulator, builds cache when missing, retries /ping until tokenSet=true
+    // Cache miss -> helper_setup_required (never compiles inside preflight)
     const missHarness = createMockSimHarness({
       bootedJson: twoBootedJson,
       cachedXctestrun: false,
+    });
+    const missProvider = new IosSimulatorProvider(missHarness.deps);
+    await expect(missProvider.prepare("UDID-BBB")).rejects.toMatchObject({
+      code: "helper_setup_required",
+      message: expect.stringMatching(/setup-helper\.mjs --platform ios-simulator --device UDID-BBB/),
+    });
+    expect(missHarness.execCalls.some((c) => c.file === "bash" && c.args[0]?.endsWith("build-simulator.sh"))).toBe(false);
+
+    // Cached build present but runner not installed on target simulator -> helper_setup_required
+    const uninstalledHarness = createMockSimHarness({
+      bootedJson: twoBootedJson,
+      cachedXctestrun: true,
+      runnerInstalled: false,
+    });
+    const uninstalledProvider = new IosSimulatorProvider(uninstalledHarness.deps);
+    await expect(uninstalledProvider.prepare("UDID-BBB")).rejects.toMatchObject({
+      code: "helper_setup_required",
+      message: expect.stringMatching(/not installed[\s\S]*setup-helper\.mjs --platform ios-simulator --device UDID-BBB/),
+    });
+
+    // Cached build + installed runner -> spawns xcodebuild test-without-building and waits for /ping
+    const readyHarness = createMockSimHarness({
+      bootedJson: twoBootedJson,
+      cachedXctestrun: true,
       pingSequence: [
         new Error("ECONNREFUSED"),
         { ok: true, service: "tea-ios-helper", tokenSet: false, width_pt: 393, height_pt: 852, scale: 3, rotation: 0 },
         { ok: true, service: "tea-ios-helper", tokenSet: true, width_pt: 393, height_pt: 852, scale: 3, rotation: 0 },
       ],
     });
-    const missProvider = new IosSimulatorProvider(missHarness.deps);
-    const prep = await missProvider.prepare("UDID-BBB");
+    const readyProvider = new IosSimulatorProvider(readyHarness.deps);
+    const prep = await readyProvider.prepare("UDID-BBB");
     expect(prep.connection.serial).toBe("UDID-BBB");
     expect(prep.connection.token).toMatch(/^[0-9a-f]{32}$/);
     const conn = prep.connection as IosSimulatorConnection;
@@ -537,17 +592,17 @@ describe("IosSimulatorProvider helpers and provider", () => {
     expect(conn.widthPx).toBe(1179);
     expect(conn.heightPx).toBe(2556);
     expect("safeArea" in conn).toBe(false);
-    expect(missHarness.execCalls.some((c) => c.file === "bash" && c.args[0]?.endsWith("build-simulator.sh"))).toBe(true);
-    expect(missHarness.spawnCalls).toHaveLength(1);
-    expect(missHarness.spawnCalls[0]!.command).toBe("xcodebuild");
-    expect(missHarness.spawnCalls[0]!.args).toContain("test-without-building");
-    expect(missHarness.spawnCalls[0]!.args).toContain("platform=iOS Simulator,id=UDID-BBB");
-    expect(missHarness.spawnCalls[0]!.env?.TEST_RUNNER_TEA_HELPER_PORT).toBe("19123");
-    expect(missHarness.spawnCalls[0]!.env?.TEST_RUNNER_TEA_HELPER_TOKEN).toBe(conn.token);
+    expect(readyHarness.execCalls.some((c) => c.file === "bash" && c.args[0]?.endsWith("build-simulator.sh"))).toBe(false);
+    expect(readyHarness.spawnCalls).toHaveLength(1);
+    expect(readyHarness.spawnCalls[0]!.command).toBe("xcodebuild");
+    expect(readyHarness.spawnCalls[0]!.args).toContain("test-without-building");
+    expect(readyHarness.spawnCalls[0]!.args).toContain("platform=iOS Simulator,id=UDID-BBB");
+    expect(readyHarness.spawnCalls[0]!.env?.TEST_RUNNER_TEA_HELPER_PORT).toBe("19123");
+    expect(readyHarness.spawnCalls[0]!.env?.TEST_RUNNER_TEA_HELPER_TOKEN).toBe(conn.token);
 
-    await missProvider.dispose(conn);
-    expect(missHarness.fetchCalls.some((f) => f.url.endsWith("/landing"))).toBe(true);
-    expect(missHarness.runnerProcess.killSignals).toContain("SIGTERM");
+    await readyProvider.dispose(conn);
+    expect(readyHarness.fetchCalls.some((f) => f.url.endsWith("/landing"))).toBe(true);
+    expect(readyHarness.runnerProcess.killSignals).toContain("SIGTERM");
   });
 
   it("apps() excludes System apps by default, omits entries, and falls back display names", async () => {
@@ -654,10 +709,13 @@ describe("IosSimulatorProvider helpers and provider", () => {
     expect(frame.meta).toEqual({ width: 1290, height: 2796, format: "jpeg" });
     expect(frame.bytes.equals(sof2Progressive)).toBe(true);
     expect(
-      harness.execCalls.some(
-        (c) => c.args.join(" ") === "simctl io SIM-UDID-1 screenshot --type=jpeg -",
-      ),
+      harness.fetchCalls.some((f) => f.url.includes("/screenshot?quality=80")),
     ).toBe(true);
+    expect(
+      harness.execCalls.some(
+        (c) => c.args.includes("screenshot"),
+      ),
+    ).toBe(false);
   });
 
   it("setClipboard() pipes UTF-8 text to simctl pbcopy without dispatching /key", async () => {
@@ -874,8 +932,15 @@ describe("IosSimulatorProvider helpers and provider", () => {
   it("capabilities, uiSignals, page, tree, 401 auth error, and early runner exit behave cleanly", async () => {
     const harness = createMockSimHarness();
     const provider = new IosSimulatorProvider(harness.deps);
+    expect(provider.platform).toBe("ios-simulator");
     expect(provider.capabilities()).toEqual({
-      platform: "ios",
+      platform: "ios-simulator",
+      supportedKeys: ["home", "enter", "backspace"],
+      supportsAppEntry: false,
+      supportsInputAppend: false,
+    });
+    expect(iosCapabilities("ios-device")).toEqual({
+      platform: "ios-device",
       supportedKeys: ["home", "enter", "backspace"],
       supportsAppEntry: false,
       supportsInputAppend: false,
@@ -1072,15 +1137,21 @@ describe("IosSimulatorProvider helpers and provider", () => {
 
     const rotatingDeps: IosSimDeps = {
       ...harness.deps,
-      execFile: async (file, args, opts) => {
-        if (file === "xcrun" && args[0] === "simctl" && args[1] === "io" && args[3] === "screenshot") {
-          return { success: true, stdout: currentJpeg, stderr: "" };
-        }
-        return harness.deps.execFile(file, args, opts);
-      },
       fetch: (async (input: string | URL | Request, init?: RequestInit) => {
         const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
         const pathname = new URL(url).pathname;
+        if (pathname === "/screenshot") {
+          const dims = parseJpegDimensions(currentJpeg)!;
+          return new Response(new Uint8Array(currentJpeg), {
+            status: 200,
+            headers: {
+              "Content-Type": "image/jpeg",
+              "X-Tea-Width": String(dims.width),
+              "X-Tea-Height": String(dims.height),
+              "X-Tea-Format": "jpeg",
+            },
+          });
+        }
         if (pathname === "/tree") {
           harness.fetchCalls.push({
             url,
@@ -1182,7 +1253,7 @@ describe("IosSimulatorProvider helpers and provider", () => {
 
     try {
       await server.sessions.start({
-        platform: "ios",
+        platform: "ios-simulator",
         goal: "Verify full iOS Simulator kernel & tool integration",
         workspace_root: tmp,
       });
@@ -1260,7 +1331,7 @@ describe("IosSimulatorProvider helpers and provider", () => {
       });
       expect(run1.isError, textOf(run1)).toBe(false);
       const out1 = textOf(run1);
-      expect(out1).toContain("platform: 'ios'");
+      expect(out1).toContain("platform: 'ios-simulator'");
       expect(out1).toContain("supportsAppEntry: false");
       expect(out1).toContain("supportsInputAppend: false");
       expect(out1).toContain("hasPasteMethod: false");
@@ -1830,40 +1901,36 @@ describe("IosSimulatorProvider helpers and provider", () => {
       fs.writeFileSync(path.join(helperRoot, "Runner/XCTestDriver.swift"), "let version = 1\n");
       fs.writeFileSync(path.join(helperRoot, "scripts/build-simulator.sh"), "#!/usr/bin/env bash\n");
 
-      const seenCacheDirs: string[] = [];
-      const makeProvider = () => {
+      const makeBuildDeps = () => {
         const h = createMockSimHarness();
-        return new IosSimulatorProvider({
+        return {
           ...h.deps,
           helperRootDir: () => helperRoot,
           homeDir: () => path.join(tmp, "home"),
-          readDir: (p) => fs.promises.readdir(p),
-          readFile: (p, enc) =>
+          readDir: (p: string) => fs.promises.readdir(p),
+          readFile: (p: string, enc?: BufferEncoding) =>
             enc ? fs.promises.readFile(p, enc) : fs.promises.readFile(p),
-          stat: (p) => fs.promises.stat(p),
-          execFile: async (file, args, execOpts) => {
-            if (file === "bash" && args[0]?.endsWith("build-simulator.sh")) {
-              const cacheDir = execOpts?.env?.TEA_IOS_HELPER_CACHE_DIR ?? "";
-              seenCacheDirs.push(cacheDir);
-              const prodDir = path.join(cacheDir, "Build", "Products");
-              fs.mkdirSync(prodDir, { recursive: true });
-              fs.writeFileSync(path.join(prodDir, "TeaIosHelperUITests.xctestrun"), "plist");
-              return { success: true, stdout: "built\n", stderr: "" };
-            }
-            return h.deps.execFile(file, args, execOpts);
-          },
-        });
+          stat: (p: string) => fs.promises.stat(p),
+        };
       };
 
-      await makeProvider().prepare();
-      // Edit Swift file -> cache key must change and trigger a fresh cache dir
-      fs.writeFileSync(path.join(helperRoot, "Runner/XCTestDriver.swift"), "let version = 2\n");
-      await makeProvider().prepare();
+      const cacheDir1 = await resolveSimulatorCacheDir(makeBuildDeps(), helperRoot);
+      const prodDir1 = path.join(cacheDir1, "Build", "Products");
+      fs.mkdirSync(prodDir1, { recursive: true });
+      fs.writeFileSync(path.join(prodDir1, "TeaIosHelperUITests.xctestrun"), "plist");
 
-      expect(seenCacheDirs).toHaveLength(2);
-      expect(seenCacheDirs[0]).not.toBe(seenCacheDirs[1]);
-      expect(path.basename(seenCacheDirs[0]!)).toMatch(/^0\.1\.0-arm64-26\.0-17A324-[0-9a-f]{12}$/);
-      expect(path.basename(seenCacheDirs[1]!)).toMatch(/^0\.1\.0-arm64-26\.0-17A324-[0-9a-f]{12}$/);
+      await new IosSimulatorProvider(makeBuildDeps()).prepare();
+
+      // Edit Swift file -> source hash changes -> cache key changes -> preflight reports helper_setup_required
+      fs.writeFileSync(path.join(helperRoot, "Runner/XCTestDriver.swift"), "let version = 2\n");
+      const cacheDir2 = await resolveSimulatorCacheDir(makeBuildDeps(), helperRoot);
+      await expect(new IosSimulatorProvider(makeBuildDeps()).prepare()).rejects.toMatchObject({
+        code: "helper_setup_required",
+      });
+
+      expect(cacheDir1).not.toBe(cacheDir2);
+      expect(path.basename(cacheDir1)).toMatch(/^0\.1\.0-arm64-26\.0-17A324-[0-9a-f]{12}$/);
+      expect(path.basename(cacheDir2)).toMatch(/^0\.1\.0-arm64-26\.0-17A324-[0-9a-f]{12}$/);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
@@ -1965,5 +2032,268 @@ describe("IosSimulatorProvider helpers and provider", () => {
     await expect(
       provider.waitTransient(connection, { text: "Banner", match_mode: "contains", timeout_ms: 1000 }),
     ).rejects.toMatchObject({ kind: "command" });
+  });
+
+  it("IosHelperClient supports /screenshot, /clipboard, /open_url, /terminate_app, real device clock, and error propagation", async () => {
+    const jpeg = buildJpegWithMarkers({ width: 1179, height: 2556, includeApp0: true });
+    const calls: Array<{ url: string; method: string; body?: unknown }> = [];
+    let nextShotMode: "ok_headers" | "ok_no_headers" | "failed" = "ok_headers";
+    let nextClipboardMode: "ok" | "clipboard_failed" | "device_locked" = "ok";
+    let nextOpenUrlMode: "ok" | "device_locked" = "ok";
+
+    const client = new IosHelperClient({
+      sleep: async () => {},
+      fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const method = init?.method ?? "GET";
+        const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+        calls.push({ url, method, body });
+        const pathname = new URL(url).pathname;
+
+        if (pathname === "/ping") {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              service: "tea-ios-helper",
+              tokenSet: true,
+              scale: 3,
+              width_pt: 393,
+              height_pt: 852,
+              now_epoch_ms: 1_770_000_000_123,
+            }),
+            { status: 200 },
+          );
+        }
+        if (pathname === "/state") {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              now_epoch_ms: 1_770_000_005_456,
+              keyboard_visible: false,
+              active_app: "com.example.App",
+              events: [
+                {
+                  kind: "notification",
+                  epoch_ms: 1_770_000_005_100,
+                  pkg: "com.example.App",
+                  text: "Clock sync event",
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (pathname === "/screenshot") {
+          if (nextShotMode === "failed") {
+            return new Response(
+              JSON.stringify({ ok: false, error: { code: "screenshot_failed", message: "capture failed" } }),
+              { status: 500 },
+            );
+          }
+          if (nextShotMode === "ok_no_headers") {
+            return new Response(jpeg, {
+              status: 200,
+              headers: { "Content-Type": "image/jpeg", "X-Tea-Format": "jpeg" },
+            });
+          }
+          return new Response(jpeg, {
+            status: 200,
+            headers: {
+              "Content-Type": "image/jpeg",
+              "X-Tea-Width": "1179",
+              "X-Tea-Height": "2556",
+              "X-Tea-Format": "jpeg",
+            },
+          });
+        }
+        if (pathname === "/clipboard") {
+          if (nextClipboardMode === "clipboard_failed") {
+            return new Response(
+              JSON.stringify({ ok: false, error: { code: "clipboard_failed", message: "pasteboard denied" } }),
+              { status: 500 },
+            );
+          }
+          if (nextClipboardMode === "device_locked") {
+            return new Response(
+              JSON.stringify({ ok: false, error: { code: "device_locked", message: "device is locked" } }),
+              { status: 409 },
+            );
+          }
+          return new Response(
+            JSON.stringify({ ok: true, detail: `clipboard dispatched (${String(body?.text ?? "").length} chars)` }),
+            { status: 200 },
+          );
+        }
+        if (pathname === "/open_url") {
+          if (nextOpenUrlMode === "device_locked") {
+            return new Response(
+              JSON.stringify({ ok: false, error: { code: "device_locked", message: "device is locked" } }),
+              { status: 409 },
+            );
+          }
+          return new Response(JSON.stringify({ ok: true, detail: "opened" }), { status: 200 });
+        }
+        if (pathname === "/terminate_app") {
+          return new Response(JSON.stringify({ ok: true, detail: "terminated" }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }) as typeof globalThis.fetch,
+    });
+
+    const ping = await client.waitForPing(19200, "tok-dev");
+    expect(ping).toEqual({
+      scale: 3,
+      widthPx: 1179,
+      heightPx: 2556,
+      nowEpochMs: 1_770_000_000_123,
+    });
+
+    const connWithClock: IosHelperConnection = {
+      serial: "00008030-0000000000000001",
+      token: "tok-dev",
+      port: 19200,
+      scale: ping.scale,
+      widthPx: ping.widthPx,
+      heightPx: ping.heightPx,
+      deviceEpochMs: ping.nowEpochMs ?? undefined,
+    };
+    expect(await client.deviceEpochMs(connWithClock)).toBe(1_770_000_000_123);
+
+    // Without ping clock, deviceEpochMs reads /state and preserves drained events for subsequent uiSignals
+    const connWithoutClock: IosHelperConnection = {
+      serial: "00008030-0000000000000002",
+      token: "tok-dev",
+      port: 19200,
+      scale: 3,
+      widthPx: 1179,
+      heightPx: 2556,
+    };
+    expect(await client.deviceEpochMs(connWithoutClock)).toBe(1_770_000_005_456);
+    const drained = await client.uiSignals(connWithoutClock);
+    expect(drained.events.some((e) => e.detail.includes("Clock sync event"))).toBe(true);
+
+    // shot() with headers, fallback to JPEG dimensions, and screenshot_failed error
+    const frame1 = await client.shot(connWithClock);
+    expect(frame1.meta).toEqual({ width: 1179, height: 2556, format: "jpeg" });
+    expect(frame1.bytes.equals(jpeg)).toBe(true);
+    expect(calls.at(-1)?.url).toBe("http://127.0.0.1:19200/screenshot?quality=80");
+
+    nextShotMode = "ok_no_headers";
+    const frame2 = await client.shot(connWithClock, { quality: 90 });
+    expect(frame2.meta).toEqual({ width: 1179, height: 2556, format: "jpeg" });
+    expect(calls.at(-1)?.url).toBe("http://127.0.0.1:19200/screenshot?quality=90");
+
+    nextShotMode = "failed";
+    await expect(client.shot(connWithClock)).rejects.toMatchObject({ code: "screenshot_failed" });
+
+    // setClipboard(), openUrl(), terminateApp() happy paths and error propagation
+    expect(await client.setClipboard(connWithClock, "hello")).toBe("clipboard dispatched (5 chars)");
+    expect(calls.at(-1)).toMatchObject({ method: "POST", body: { text: "hello" } });
+    await expect(client.setClipboard(connWithClock, "")).rejects.toMatchObject({ code: "invalid_argument" });
+
+    nextClipboardMode = "clipboard_failed";
+    await expect(client.setClipboard(connWithClock, "x")).rejects.toMatchObject({ code: "clipboard_failed" });
+    nextClipboardMode = "device_locked";
+    await expect(client.setClipboard(connWithClock, "x")).rejects.toMatchObject({ code: "device_locked" });
+
+    expect(await client.openUrl(connWithClock, "  myapp://home  ")).toBe("myapp://home");
+    expect(calls.at(-1)).toMatchObject({ method: "POST", body: { url: "myapp://home" } });
+    await expect(client.openUrl(connWithClock, "not a url")).rejects.toMatchObject({ code: "invalid_argument" });
+    nextOpenUrlMode = "device_locked";
+    await expect(client.openUrl(connWithClock, "https://example.com")).rejects.toMatchObject({
+      code: "device_locked",
+    });
+
+    await expect(client.terminateApp(connWithClock, " com.example.App ")).resolves.toBeUndefined();
+    expect(calls.at(-1)).toMatchObject({ method: "POST", body: { app_id: "com.example.App" } });
+    await expect(client.terminateApp(connWithClock, "bad bundle")).rejects.toMatchObject({
+      code: "invalid_argument",
+    });
+  });
+
+  it("IpsDiagnosticsScanner with expectedPlatformCode=2 admits physical iOS .ips and rejects macOS (1) & simulator (7)", async () => {
+    const ts = "2026-12-09 12:00:00.000 +0000";
+    const epoch = Date.parse("2026-12-09T12:00:00.000Z");
+    const watermark = epoch - 10_000;
+    const files: Record<string, { content: string; mtimeMs: number }> = {
+      "device-crash.ips": {
+        content: makeIpsCrashFixture({
+          bundleId: "com.example.Demo",
+          pid: 301,
+          captureTime: ts,
+          platform: 2,
+          osVersion: "iPhone OS 18.2 (22C150)",
+          watchdog: false,
+        }),
+        mtimeMs: epoch,
+      },
+      "device-wd.ips": {
+        content: makeIpsCrashFixture({
+          bundleId: "com.example.Demo",
+          pid: 302,
+          captureTime: ts,
+          platform: 2,
+          osVersion: "iPhone OS 18.2 (22C150)",
+          watchdog: true,
+        }),
+        mtimeMs: epoch + 1,
+      },
+      "mac-crash.ips": {
+        content: makeIpsCrashFixture({
+          bundleId: "com.apple.Finder",
+          pid: 303,
+          captureTime: ts,
+          platform: 1,
+          osVersion: "macOS 15.3 (24D60)",
+          watchdog: false,
+        }),
+        mtimeMs: epoch + 2,
+      },
+      "sim-crash.ips": {
+        content: makeIpsCrashFixture({
+          bundleId: "com.example.Demo",
+          pid: 304,
+          captureTime: ts,
+          platform: 7,
+          osVersion: "iPhone OS 18.2 (22C150)",
+          watchdog: false,
+        }),
+        mtimeMs: epoch + 3,
+      },
+      "sim-path-crash.ips": {
+        content: makeIpsCrashFixture({
+          bundleId: "com.example.Demo",
+          pid: 305,
+          captureTime: ts,
+          udid: "SIM-UDID-1",
+          platform: 2,
+          osVersion: "iPhone OS 18.2 (22C150)",
+          watchdog: false,
+        }),
+        mtimeMs: epoch + 4,
+      },
+    };
+
+    const scanner = new IpsDiagnosticsScanner({
+      expectedPlatformCode: 2,
+      fallbackCrashSummary: "iOS device crash",
+      resolveReportsDir: () => "/tmp/device-crashes",
+      readDir: async () => Object.keys(files),
+      readFile: async (p) => files[path.basename(p)]!.content,
+      stat: async (p) => ({
+        isFile: () => true,
+        isDirectory: () => false,
+        mtimeMs: files[path.basename(p)]!.mtimeMs,
+      }),
+    });
+
+    const conn = { serial: "00008030-0000000000000001", token: "tok" };
+    const crashes = await scanner.pollCrashes(conn, watermark);
+    expect(crashes.reports.map((r) => r.pid)).toEqual([301]);
+    expect(crashes.maxEpochMs).toBe(epoch);
+
+    const watchdogs = await scanner.pollWatchdogs(conn, watermark, new Set(["com.example.Demo"]));
+    expect(watchdogs.reports.map((w) => w.pid)).toEqual([302]);
+    expect(watchdogs.maxEpochMs).toBe(epoch);
   });
 });
