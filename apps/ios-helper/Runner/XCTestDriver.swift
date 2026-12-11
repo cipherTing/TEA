@@ -4,10 +4,11 @@ import XCTest
 
 @MainActor
 internal final class XCTestDriver {
+    private static let textInputTypingSpeed: UInt = 30
+
     private let issueCollector: XCTIssueCollector
     private let serialGate = AsyncSerialGate()
     private let eventBuffer = TransientEventBuffer()
-    private let eventSynthesizer = EventSynthesizer()
     private let snapshotEngine: SnapshotEngine
     private let observer: AppAndAlertObserver
     private let mediaAndSystem = DeviceMediaAndSystem()
@@ -27,13 +28,10 @@ internal final class XCTestDriver {
 
     // MARK: - HTTP Router
 
-    func handle(_ request: HttpRequest, server: LoopbackHttpServer) async throws -> HttpResponse {
+    func handle(_ request: HttpRequest) async throws -> HttpResponse {
         if request.method == "GET" && request.path == "/ping" {
             let metrics = try observer.readScreenMetrics(allowSpringboardFallback: !serialGate.isBusy)
             let ping = PingResponse(
-                ok: true,
-                service: "tea-ios-helper",
-                tokenSet: server.isTokenSet,
                 width_pt: metrics.widthPt,
                 height_pt: metrics.heightPt,
                 scale: metrics.scale,
@@ -44,21 +42,32 @@ internal final class XCTestDriver {
         }
 
         return try await serialGate.withPermit {
-            try await handleSerialized(request, server: server)
+            try await handleSerialized(request)
         }
     }
 
-    private func handleSerialized(_ request: HttpRequest, server: LoopbackHttpServer) async throws -> HttpResponse {
+    private func handleSerialized(_ request: HttpRequest) async throws -> HttpResponse {
         switch (request.method, request.path) {
+        case ("GET", "/accessibility_ready"):
+            let appId = normalizedBundleId(request.query("app_id"))
+            let readiness = try withIssueCapture("accessibility_ready") {
+                try observer.checkAccessibilityReadiness(targetBundleId: appId)
+            }
+            return try HttpResponse.json(readiness)
+
         case ("GET", "/tree"):
             let systemFlag = request.query("system").map {
                 $0 == "1" || $0.caseInsensitiveCompare("true") == .orderedSame
             } ?? false
-            let text = try await withIssueCapture("tree") {
-                let ctx = try await observer.captureSnapshotContext(includeSystem: systemFlag)
+            let targetApp = normalizedBundleId(request.query("target_app"))
+            let (text, activeApp) = try await withIssueCapture("tree") {
+                let ctx = try await observer.captureSnapshotContext(
+                    includeSystem: systemFlag,
+                    targetBundleId: targetApp
+                )
                 recordObservations(from: ctx)
                 let selected = CompactTreeFormatter.selectWindows(ctx.windows, includeSystem: systemFlag)
-                return CompactTreeFormatter.format(
+                let formatted = CompactTreeFormatter.format(
                     windows: selected,
                     screenWidthPt: ctx.metrics.widthPt,
                     screenHeightPt: ctx.metrics.heightPt,
@@ -67,16 +76,24 @@ internal final class XCTestDriver {
                     collapseOffscreen: true,
                     truncation: ctx.truncation
                 )
+                return (formatted, ctx.activeBundleId)
             }
-            return HttpResponse.plainText(text)
+            return HttpResponse.plainText(
+                text,
+                extraHeaders: SnapshotPolicy.treeHeaders(activeApp: activeApp)
+            )
 
         case ("POST", "/find_elements"):
             let req = try decodeBody(FindElementsRequest.self, from: request.body)
             var effectiveSelector = req.selector
             effectiveSelector.include_system_ui = req.include_system_ui || req.selector.include_system_ui
             let limit = min(100, max(1, req.limit ?? 20))
+            let targetApp = normalizedBundleId(req.target_app)
             let text = try await withIssueCapture("find_elements") {
-                let ctx = try await observer.captureSnapshotContext(includeSystem: effectiveSelector.include_system_ui)
+                let ctx = try await observer.captureSnapshotContext(
+                    includeSystem: effectiveSelector.include_system_ui,
+                    targetBundleId: targetApp
+                )
                 recordObservations(from: ctx)
                 let outcome = SelectorMatcher.match(
                     selector: effectiveSelector,
@@ -109,16 +126,28 @@ internal final class XCTestDriver {
 
         case ("POST", "/click_element"):
             let req = try decodeBody(ClickElementRequest.self, from: request.body)
+            let targetApp = normalizedBundleId(req.target_app)
             let response = try await withIssueCapture("click_element") {
-                try await clickElement(selector: req.selector, timeoutMs: req.timeout_ms, durationMs: nil)
+                try await clickElement(
+                    selector: req.selector,
+                    timeoutMs: req.timeout_ms,
+                    durationMs: nil,
+                    targetBundleId: targetApp
+                )
             }
             return try HttpResponse.json(response)
 
         case ("POST", "/long_press_element"):
             let req = try decodeBody(LongPressElementRequest.self, from: request.body)
             let durationMs = min(10_000, max(200, req.duration_ms ?? 700))
+            let targetApp = normalizedBundleId(req.target_app)
             let response = try await withIssueCapture("long_press_element") {
-                try await clickElement(selector: req.selector, timeoutMs: req.timeout_ms, durationMs: durationMs)
+                try await clickElement(
+                    selector: req.selector,
+                    timeoutMs: req.timeout_ms,
+                    durationMs: durationMs,
+                    targetBundleId: targetApp
+                )
             }
             return try HttpResponse.json(response)
 
@@ -138,14 +167,14 @@ internal final class XCTestDriver {
 
         case ("POST", "/text"):
             let req = try decodeBody(SetTextRequest.self, from: request.body)
-            let response = try await withIssueCapture("text") {
-                try await setText(req)
+            let response = try withIssueCapture("text", issueErrorCode: .setTextFailed) {
+                try setText(req)
             }
             return try HttpResponse.json(response)
 
         case ("POST", "/key"):
             let req = try decodeBody(KeyPressRequest.self, from: request.body)
-            let response = try await withIssueCapture("key") {
+            let response = try await withIssueCapture("key", issueErrorCode: .keyFailed) {
                 try await pressKey(req)
             }
             return try HttpResponse.json(response)
@@ -193,8 +222,8 @@ internal final class XCTestDriver {
             return try HttpResponse.json(response)
 
         case ("POST", "/landing"):
-            server.clearToken()
             eventBuffer.clear()
+            observer.resetTransientState()
             return try HttpResponse.json(
                 SimpleResponse(ok: true, detail: "landed"),
                 onSent: onLandingCallback
@@ -211,6 +240,21 @@ internal final class XCTestDriver {
 
     // MARK: - Request-Scoped XCTIssue Guard
 
+    private func makeIssueError(
+        operation: String,
+        code: HelperErrorCode,
+        issues: [String]
+    ) -> HelperCommandError {
+        let shortName = SnapshotPolicy.extractShortErrorName(
+            descriptions: issues,
+            fallback: "XCTIssue"
+        )
+        return HelperCommandError(
+            code: code,
+            message: "Operation '\(operation)' failed due to an XCTest issue (\(shortName))."
+        )
+    }
+
     private func withIssueCapture<T>(
         _ operation: String,
         issueErrorCode: HelperErrorCode = .internalError,
@@ -221,10 +265,7 @@ internal final class XCTestDriver {
             let result = try body()
             let issues = issueCollector.endScope(token)
             if !issues.isEmpty {
-                throw HelperCommandError(
-                    code: issueErrorCode,
-                    message: "\(operation) failed: \(issues.joined(separator: "; "))"
-                )
+                throw makeIssueError(operation: operation, code: issueErrorCode, issues: issues)
             }
             return result
         } catch {
@@ -243,10 +284,7 @@ internal final class XCTestDriver {
             let result = try await body()
             let issues = issueCollector.endScope(token)
             if !issues.isEmpty {
-                throw HelperCommandError(
-                    code: issueErrorCode,
-                    message: "\(operation) failed: \(issues.joined(separator: "; "))"
-                )
+                throw makeIssueError(operation: operation, code: issueErrorCode, issues: issues)
             }
             return result
         } catch {
@@ -260,9 +298,14 @@ internal final class XCTestDriver {
     private func clickElement(
         selector: ElementSelector,
         timeoutMs: Int?,
-        durationMs: Int?
+        durationMs: Int?,
+        targetBundleId: String?
     ) async throws -> SimpleResponse {
-        let (match, ctx) = try await awaitUniqueMatch(selector: selector, timeoutMs: timeoutMs ?? 3000)
+        let (match, ctx, ambiguityWarning) = try await awaitMatch(
+            selector: selector,
+            timeoutMs: timeoutMs ?? 0,
+            targetBundleId: targetBundleId
+        )
         guard !match.boundsPx.isEmpty else {
             throw HelperCommandError(
                 code: .elementNotFound,
@@ -295,15 +338,23 @@ internal final class XCTestDriver {
             rotation: ctx.metrics.rotation,
             holdSec: holdSec
         )
-        try await eventSynthesizer.synthesizePointerGesture(
+        try synthesizePointerGesture(
             plan,
             name: durationMs != nil ? "TEA Long Press" : "TEA Tap"
         )
 
         if let durationMs {
-            return SimpleResponse(ok: true, detail: "long-pressed \(match.description) at \(tapPxX),\(tapPxY) for \(durationMs)ms")
+            return SimpleResponse(
+                ok: true,
+                detail: "long-pressed \(match.description) at \(tapPxX),\(tapPxY) for \(durationMs)ms",
+                warning: ambiguityWarning
+            )
         }
-        return SimpleResponse(ok: true, detail: "clicked \(match.description) at \(tapPxX),\(tapPxY)")
+        return SimpleResponse(
+            ok: true,
+            detail: "clicked \(match.description) at \(tapPxX),\(tapPxY)",
+            warning: ambiguityWarning
+        )
     }
 
     private func clickScreen(_ req: ClickScreenRequest) async throws -> SimpleResponse {
@@ -315,14 +366,16 @@ internal final class XCTestDriver {
             screenHeightPx: metrics.heightPx
         )
         let plan = try PointerGesturePlanner.planClickScreen(
-            req,
+            pxX: pxX,
+            pxY: pxY,
+            durationMs: req.duration_ms,
             screenWidthPx: metrics.widthPx,
             screenHeightPx: metrics.heightPx,
             scale: metrics.scale,
             rotation: metrics.rotation
         )
         eventBuffer.markActionBoundary(nowUptime: currentUptime())
-        try await eventSynthesizer.synthesizePointerGesture(plan, name: "TEA Click Screen")
+        try synthesizePointerGesture(plan, name: "TEA Click Screen")
         return SimpleResponse(ok: true, detail: "clicked \(trimmedDesc) at \(Int(pxX)),\(Int(pxY))")
     }
 
@@ -337,7 +390,7 @@ internal final class XCTestDriver {
             rotation: metrics.rotation
         )
         eventBuffer.markActionBoundary(nowUptime: currentUptime())
-        try await eventSynthesizer.synthesizePointerGesture(plan, name: "TEA Swipe")
+        try synthesizePointerGesture(plan, name: "TEA Swipe")
         let x1 = PixelBounds.safeRoundedInt(req.x1) ?? 0
         let y1 = PixelBounds.safeRoundedInt(req.y1) ?? 0
         let x2 = PixelBounds.safeRoundedInt(req.x2) ?? 0
@@ -348,95 +401,20 @@ internal final class XCTestDriver {
         )
     }
 
-    private func setText(_ req: SetTextRequest) async throws -> SimpleResponse {
-        if req.append != nil {
+    private func setText(_ req: SetTextRequest) throws -> SimpleResponse {
+        guard !req.text.isEmpty else {
             throw HelperCommandError(
-                code: .badRequest,
-                message: "append is not supported on iOS; POST /text performs single-step append typing without an append option."
+                code: .invalidArgument,
+                message: "text must be non-empty on iOS; empty string does not clear existing text. Use backspace key or tap a clear button instead."
             )
         }
-
-        if let selector = req.target {
-            let (match, ctx) = try await awaitUniqueMatch(selector: selector, timeoutMs: req.timeout_ms ?? 1500)
-            guard !match.boundsPx.isEmpty else {
-                throw HelperCommandError(
-                    code: .elementNotFound,
-                    message: "The matched element has no visible area. Scroll it into view before interacting."
-                )
-            }
-            let (tapPxX, tapPxY) = WindowPartitioner.clampedCenterPx(of: match.boundsPx)
-            try OcclusionChecker.checkCrossWindowOcclusion(
-                match: match,
-                tapPxX: tapPxX,
-                tapPxY: tapPxY,
-                allWindows: ctx.windows,
-                screenWidthPx: ctx.metrics.widthPx,
-                screenHeightPx: ctx.metrics.heightPx,
-                scale: ctx.metrics.scale
-            )
-            guard match.node.isEnabled else {
-                throw HelperCommandError(
-                    code: .notEditable,
-                    message: "Target [\(match.description)] is disabled and cannot accept text input."
-                )
-            }
-
-            recordObservations(from: ctx)
-            eventBuffer.markActionBoundary(nowUptime: currentUptime())
-
-            if !WindowPartitioner.hasFocusInSubtree(match.node) {
-                let focusPlan = PointerGesturePlanner.planTap(
-                    atScreenPt: IosPointPt(
-                        x: SafeAreaGeometry.pxToPt(tapPxX, scale: ctx.metrics.scale),
-                        y: SafeAreaGeometry.pxToPt(tapPxY, scale: ctx.metrics.scale)
-                    ),
-                    screenSizePt: ctx.metrics.sizePt,
-                    rotation: ctx.metrics.rotation
-                )
-                try await eventSynthesizer.synthesizePointerGesture(focusPlan, name: "TEA Focus Tap")
-                try await Task.sleep(nanoseconds: 80_000_000)
-
-                let refreshedCtx = try await observer.captureSnapshotContext(includeSystem: selector.include_system_ui)
-                let outcome = SelectorMatcher.match(
-                    selector: selector,
-                    windows: refreshedCtx.windows,
-                    scale: refreshedCtx.metrics.scale,
-                    screenWidthPx: refreshedCtx.metrics.widthPx,
-                    screenHeightPx: refreshedCtx.metrics.heightPx,
-                    visibleOnly: true
-                )
-                switch outcome {
-                case .matched(let refreshed):
-                    guard !refreshed.boundsPx.isEmpty else {
-                        throw HelperCommandError(
-                            code: .elementNotFound,
-                            message: "Target [\(refreshed.description)] became off-screen after tapping."
-                        )
-                    }
-                    guard refreshed.node.isEnabled else {
-                        throw HelperCommandError(
-                            code: .notEditable,
-                            message: "Target [\(refreshed.description)] became disabled after tapping."
-                        )
-                    }
-                case .ambiguous(_, let summary):
-                    throw HelperCommandError(code: .ambiguousElement, message: "Target became ambiguous after tapping: \(summary)")
-                case .indexOutOfRange(_, _, _, let message):
-                    throw HelperCommandError(code: .elementIndexOutOfRange, message: "Target no longer matched after tapping: \(message)")
-                case .notFound(_, _, let message):
-                    throw HelperCommandError(code: .elementNotFound, message: "Target disappeared or screen changed after tapping: \(message)")
-                case .invalidSelector(let message):
-                    throw HelperCommandError(code: .invalidSelector, message: message)
-                }
-            }
-        } else {
-            try observer.ensureDeviceUnlocked()
-            eventBuffer.markActionBoundary(nowUptime: currentUptime())
-        }
-
-        if !req.text.isEmpty {
-            try await eventSynthesizer.synthesizeTextInput(req.text)
-        }
+        try observer.ensureDeviceUnlocked()
+        eventBuffer.markActionBoundary(nowUptime: currentUptime())
+        try synthesizeTextInput(
+            req.text,
+            errorCode: .setTextFailed,
+            failureReason: "Failed to type text into the focused field"
+        )
         return SimpleResponse(ok: true, detail: "typed (\(req.text.count) chars)")
     }
 
@@ -449,21 +427,37 @@ internal final class XCTestDriver {
             try observer.ensureDeviceUnlocked()
             eventBuffer.markActionBoundary(nowUptime: currentUptime())
             for _ in 0..<repeats {
-                XCUIDevice.shared.press(.home)
+                do {
+                    try TEAWDABridge.pressHome()
+                } catch {
+                    let shortName = SnapshotPolicy.extractShortErrorName(from: error)
+                    throw HelperCommandError(
+                        code: .keyFailed,
+                        message: "Failed to press home button (\(shortName))."
+                    )
+                }
             }
             return SimpleResponse(ok: true, detail: "key home")
 
         case "enter":
             try observer.ensureDeviceUnlocked()
             eventBuffer.markActionBoundary(nowUptime: currentUptime())
-            try await eventSynthesizer.synthesizeTextInput(String(repeating: "\n", count: repeats))
+            try synthesizeTextInput(
+                String(repeating: "\n", count: repeats),
+                errorCode: .keyFailed,
+                failureReason: "Failed to send enter key"
+            )
             return SimpleResponse(ok: true, detail: "key enter")
 
         case "backspace":
             try observer.ensureDeviceUnlocked()
             eventBuffer.markActionBoundary(nowUptime: currentUptime())
             let deletes = String(repeating: XCUIKeyboardKey.delete.rawValue, count: repeats)
-            try await eventSynthesizer.synthesizeTextInput(deletes)
+            try synthesizeTextInput(
+                deletes,
+                errorCode: .keyFailed,
+                failureReason: "Failed to send backspace key"
+            )
             return SimpleResponse(ok: true, detail: "key backspace (count=\(repeats))")
 
         default:
@@ -483,7 +477,7 @@ internal final class XCTestDriver {
         if !obs.locked {
             eventBuffer.recordObservations(
                 activeBundleId: obs.activeBundleId,
-                keyboardVisible: obs.keyboardVisible,
+                keyboardVisible: obs.sampledKeyboardVisible,
                 banners: nil,
                 nowUptime: nowUptime,
                 nowEpochMs: nowEpochMs
@@ -539,7 +533,7 @@ internal final class XCTestDriver {
             }
             eventBuffer.recordObservations(
                 activeBundleId: obs.activeBundleId,
-                keyboardVisible: obs.keyboardVisible,
+                keyboardVisible: obs.sampledKeyboardVisible,
                 banners: obs.bannerTexts,
                 nowUptime: nowUptime,
                 nowEpochMs: currentEpochMs()
@@ -580,15 +574,19 @@ internal final class XCTestDriver {
         }
     }
 
-    private func awaitUniqueMatch(
+    private func awaitMatch(
         selector: ElementSelector,
-        timeoutMs: Int
-    ) async throws -> (MatchedNode, SnapshotContext) {
-        let clampedTimeoutMs = min(30_000, max(0, timeoutMs))
+        timeoutMs: Int,
+        targetBundleId: String?
+    ) async throws -> (match: MatchedNode, ctx: SnapshotContext, warning: String?) {
+        let clampedTimeoutMs = min(500, max(0, timeoutMs))
         let deadline = Date().addingTimeInterval(Double(clampedTimeoutMs) / 1000.0)
 
         while true {
-            let ctx = try await observer.captureSnapshotContext(includeSystem: selector.include_system_ui)
+            let ctx = try await observer.captureSnapshotContext(
+                includeSystem: selector.include_system_ui,
+                targetBundleId: targetBundleId
+            )
             let outcome = SelectorMatcher.match(
                 selector: selector,
                 windows: ctx.windows,
@@ -598,18 +596,16 @@ internal final class XCTestDriver {
                 visibleOnly: true
             )
 
-            switch outcome {
+            switch SelectorMatcher.selectForAction(outcome: outcome, selector: selector) {
             case .invalidSelector(let message):
                 throw HelperCommandError(code: .invalidSelector, message: message)
-            case .ambiguous(_, let summary):
-                throw HelperCommandError(code: .ambiguousElement, message: summary)
-            case .matched(let matched):
-                return (matched, ctx)
-            case .indexOutOfRange(_, _, _, let message):
+            case .selected(let matched, let warning):
+                return (matched, ctx, warning)
+            case .retryableIndexOutOfRange(let message):
                 if Date() >= deadline {
                     throw HelperCommandError(code: .elementIndexOutOfRange, message: message)
                 }
-            case .notFound(_, _, let message):
+            case .retryableNotFound(let message):
                 if Date() >= deadline {
                     throw HelperCommandError(code: .elementNotFound, message: message)
                 }
@@ -619,7 +615,59 @@ internal final class XCTestDriver {
         }
     }
 
+    // MARK: - WDA Event Dispatch
+
+    private func synthesizePointerGesture(_ plan: PointerGesturePlan, name: String) throws {
+        let startPoint = CGPoint(x: plan.startPt.x, y: plan.startPt.y)
+        let hasEndPoint = plan.endPt != nil && plan.moveOffsetSec != nil
+        let endPoint = plan.endPt.map { CGPoint(x: $0.x, y: $0.y) } ?? .zero
+        let moveOffsetSec = plan.moveOffsetSec ?? 0.0
+        do {
+            try TEAWDABridge.synthesizePointerGesture(
+                withStart: startPoint,
+                hasEndPoint: hasEndPoint,
+                end: endPoint,
+                moveOffsetSec: moveOffsetSec,
+                liftOffsetSec: plan.liftOffsetSec,
+                interfaceOrientation: plan.portraitInterfaceOrientation,
+                name: name
+            )
+        } catch {
+            let shortName = SnapshotPolicy.extractShortErrorName(from: error)
+            throw HelperCommandError(
+                code: .internalError,
+                message: "Failed to synthesize pointer gesture (\(shortName))."
+            )
+        }
+    }
+
+    private func synthesizeTextInput(
+        _ text: String,
+        errorCode: HelperErrorCode,
+        failureReason: String
+    ) throws {
+        guard !text.isEmpty else { return }
+        do {
+            try TEAWDABridge.typeText(text, typingSpeed: Self.textInputTypingSpeed)
+        } catch {
+            let shortName = SnapshotPolicy.extractShortErrorName(from: error)
+            throw HelperCommandError(
+                code: errorCode,
+                message: "\(failureReason) (\(shortName))."
+            )
+        }
+    }
+
     // MARK: - Small Utilities
+
+    private func normalizedBundleId(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty
+        else {
+            return nil
+        }
+        return trimmed
+    }
 
     private func recordObservations(from ctx: SnapshotContext) {
         eventBuffer.recordObservations(

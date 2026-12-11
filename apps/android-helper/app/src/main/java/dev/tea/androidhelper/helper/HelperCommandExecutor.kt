@@ -4,12 +4,9 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Intent
 import android.graphics.Path
-import android.graphics.Rect
-import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
-import android.view.accessibility.AccessibilityWindowInfo
 import dev.tea.androidhelper.helper.protocol.AppEntry
 import dev.tea.androidhelper.helper.protocol.AppsResponse
 import dev.tea.androidhelper.helper.protocol.CommandResult
@@ -64,17 +61,20 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
         )
 
     private suspend fun clickElement(command: HelperCommand.ClickElement): CommandResult {
-        val match = AccessibilityActions.awaitOne(
+        val selected = AccessibilityActions.awaitOne(
             service,
             command.selector,
-            command.timeoutMs ?: 3000L,
+            resolveClickTimeoutMs(command.timeoutMs),
         )
         return try {
             service.markActionBoundary()
-            val (x, y) = AccessibilityActions.click(service, match)
-            SimpleResponse(detail = "clicked ${AccessibilityActions.describe(match)} at ${x.toInt()},${y.toInt()}")
+            val (x, y) = AccessibilityActions.click(service, selected.match)
+            SimpleResponse(
+                detail = "clicked ${AccessibilityActions.describe(selected.match)} at ${x.toInt()},${y.toInt()}",
+                warning = selected.warning,
+            )
         } finally {
-            match.dispose()
+            selected.dispose()
         }
     }
 
@@ -94,18 +94,21 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
     }
 
     private suspend fun longPressElement(command: HelperCommand.LongPressElement): CommandResult {
-        val match = AccessibilityActions.awaitOne(
+        val selected = AccessibilityActions.awaitOne(
             service,
             command.selector,
-            command.timeoutMs ?: 3000L,
+            resolveClickTimeoutMs(command.timeoutMs),
         )
         val duration = (command.durationMs ?: 700L).coerceIn(200L, 10_000L)
         return try {
             service.markActionBoundary()
-            val (x, y) = AccessibilityActions.click(service, match, duration)
-            SimpleResponse(detail = "long-pressed ${AccessibilityActions.describe(match)} at ${x.toInt()},${y.toInt()} for ${duration}ms")
+            val (x, y) = AccessibilityActions.click(service, selected.match, duration)
+            SimpleResponse(
+                detail = "long-pressed ${AccessibilityActions.describe(selected.match)} at ${x.toInt()},${y.toInt()} for ${duration}ms",
+                warning = selected.warning,
+            )
         } finally {
-            match.dispose()
+            selected.dispose()
         }
     }
 
@@ -199,67 +202,14 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
         return SimpleResponse(detail = "pinch scale=$scale center=${geom.cx.toInt()},${geom.cy.toInt()}")
     }
 
-    private suspend fun setText(command: HelperCommand.SetText): CommandResult {
+    private fun setText(command: HelperCommand.SetText): CommandResult {
         service.markActionBoundary()
-        var targetBox: BoundsBox? = null
-        if (command.target != null) {
-            val match = AccessibilityActions.awaitOne(
-                service,
-                command.target,
-                command.timeoutMs ?: 3000L,
-            )
-            targetBox = BoundsBox(match.bounds.left, match.bounds.top, match.bounds.right, match.bounds.bottom)
-            val alreadyFocused = match.node.isFocused && match.node.isEditable
-            try {
-                if (!alreadyFocused) {
-                    AccessibilityActions.click(service, match)
-                }
-            } finally {
-                match.dispose()
-            }
-            if (!alreadyFocused) {
-                delay(80L)
-                val waitStart = SystemClock.uptimeMillis()
-                val focusCapMs = (command.timeoutMs ?: 3000L).coerceIn(300L, 2500L)
-                while (true) {
-                    val focusedBox = readFocusedBounds()
-                    val waitState = FocusTargetMatcher.evaluateFocusWait(
-                        focusedBox = focusedBox,
-                        targetBox = targetBox,
-                    )
-                    if (waitState != FocusWaitState.WAITING) break
-                    if (SystemClock.uptimeMillis() - waitStart >= focusCapMs) break
-                    delay(50L)
-                }
-            }
-        }
-        val focused = if (command.target == null) {
-            awaitEditableFocus(
-                timeoutMs = command.timeoutMs ?: 1500L,
-                probe = { findFocusedInput() },
-                isEditable = { it.isEditable },
-                dispose = { it.recycleCompat() },
-            )
-        } else {
-            findFocusedInput()
-        }
-        if (command.target != null) {
-            return completeTargetedSetText(
-                focused = focused,
-                focusedBox = focused?.let(::nodeBoundsBox),
-                targetBox = targetBox,
-                text = command.text,
-                append = command.append,
-                tryDirectRecovery = { tryDirectRecoverySetText(command) },
-                applyOnFocused = { applySetText(wrapSetTextTarget(it), command.text, command.append) },
-                dispose = { it.recycleCompat() },
-            )
-        }
-        return try {
-            applySetText(focused?.let(::wrapSetTextTarget), command.text, command.append)
-        } finally {
-            focused?.recycleCompat()
-        }
+        return executeSetText(
+            command = command,
+            probe = ::findFocusedInput,
+            wrap = ::wrapSetTextTarget,
+            dispose = AccessibilityNodeInfo::recycleCompat,
+        )
     }
 
     private suspend fun setClipboard(command: HelperCommand.SetClipboard): CommandResult {
@@ -276,55 +226,8 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
         return SimpleResponse(detail = "clipboard staged (${command.text.length} chars)")
     }
 
-    private fun trySetTextOnNode(node: AccessibilityNodeInfo, text: String, append: Boolean): Boolean {
-        if (!node.isEditable) return false
-        val current = if (node.isShowingHintText) "" else (node.text?.toString() ?: "")
-        val next = if (append) current + text else text
-        val args = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, next)
-        }
-        return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-    }
-
-    private fun tryDirectRecoverySetText(command: HelperCommand.SetText): Boolean {
-        val selector = command.target ?: return false
-        val matches = AccessibilityActions.find(service, selector)
-        return try {
-            val picked = when (val idx = selector.index) {
-                null -> if (matches.size == 1) matches[0] else null
-                else -> matches.getOrNull(idx)
-            } ?: return false
-            if (!picked.node.isEditable) return false
-            picked.node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-            trySetTextOnNode(picked.node, command.text, command.append)
-        } finally {
-            matches.forEach(ElementMatch::dispose)
-        }
-    }
-
-    private fun nodeBoundsBox(node: AccessibilityNodeInfo): BoundsBox {
-        val rect = Rect()
-        node.getBoundsInScreen(rect)
-        return BoundsBox(rect.left, rect.top, rect.right, rect.bottom)
-    }
-
-    private fun readFocusedBounds(): BoundsBox? {
-        val editable = findFocusedInput() ?: return null
-        return try {
-            nodeBoundsBox(editable)
-        } finally {
-            editable.recycleCompat()
-        }
-    }
-
-    private fun findFocusedInput(): AccessibilityNodeInfo? {
-        val root = service.rootInActiveWindow ?: return null
-        return try {
-            root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-        } finally {
-            root.recycleCompat()
-        }
-    }
+    private fun findFocusedInput(): AccessibilityNodeInfo? =
+        findFocusedInput(service)
 
     private fun key(key: KeyName): CommandResult = when (key) {
         KeyName.BACK -> globalKey(AccessibilityService.GLOBAL_ACTION_BACK, "back")
@@ -335,7 +238,7 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
 
     private suspend fun screenshot(command: HelperCommand.Screenshot): CommandResult {
         val image = withContext(Dispatchers.IO) {
-            captureScreenshot(command.windowOnly, command.quality)
+            TreeDumper.screenshotImage(service, command.quality)
         } ?: throw HelperCommandException(ErrorCode.SCREENSHOT_FAILED)
         return ImageBytes(
             bytes = image.bytes,
@@ -367,31 +270,6 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
             }
             return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
         }
-    }
-
-    private fun captureScreenshot(
-        windowOnly: Boolean,
-        quality: Int,
-    ): CapturedImage? {
-        if (windowOnly && Build.VERSION.SDK_INT >= 34) {
-            val allWindows = try {
-                service.windows
-            } catch (_: Throwable) {
-                emptyList()
-            }
-            try {
-                val win = allWindows.firstOrNull {
-                    it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isActive
-                } ?: allWindows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
-                if (win != null) {
-                    TreeDumper.screenshotWindowImage(service, win.id, quality)?.let { return it }
-                }
-            } catch (_: Throwable) {
-            } finally {
-                allWindows.forEach(AccessibilityWindowInfo::recycleCompat)
-            }
-        }
-        return TreeDumper.screenshotImage(service, quality)
     }
 
     /**
@@ -439,9 +317,17 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
     }
 
     companion object {
+        internal const val DEFAULT_CLICK_TIMEOUT_MS = AccessibilityActions.DEFAULT_CLICK_TIMEOUT_MS
+        internal const val MAX_CLICK_TIMEOUT_MS = AccessibilityActions.MAX_CLICK_TIMEOUT_MS
         internal const val DEFAULT_WAIT_TRANSIENT_TIMEOUT_MS = 3_000L
         internal const val MIN_WAIT_TRANSIENT_TIMEOUT_MS = 100L
         internal const val MAX_WAIT_TRANSIENT_TIMEOUT_MS = 5_000L
+
+        internal fun resolveClickTimeoutMs(timeoutMs: Long?): Long =
+            (timeoutMs ?: DEFAULT_CLICK_TIMEOUT_MS).coerceIn(0L, MAX_CLICK_TIMEOUT_MS)
+
+        internal fun findFocusedInput(service: AccessibilityService): AccessibilityNodeInfo? =
+            service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
 
         internal fun resolveFindSelector(command: HelperCommand.FindElements): ElementSelector =
             command.selector.copy(includeSystemUi = command.includeSystemUi || command.selector.includeSystemUi)
@@ -489,62 +375,17 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
             }
         }
 
-        internal suspend fun <T> awaitEditableFocus(
-            timeoutMs: Long,
-            pollIntervalMs: Long = 50L,
-            nowMs: () -> Long = { SystemClock.uptimeMillis() },
-            sleepMs: suspend (Long) -> Unit = { delay(it) },
+        internal fun <T> executeSetText(
+            command: HelperCommand.SetText,
             probe: () -> T?,
-            isEditable: (T) -> Boolean,
-            dispose: (T) -> Unit = {},
-        ): T? {
-            val budgetMs = timeoutMs.coerceIn(0L, 2_500L)
-            val deadline = nowMs() + budgetMs
-            var latest = probe()
-            while ((latest == null || !isEditable(latest)) && nowMs() < deadline) {
-                val remaining = deadline - nowMs()
-                if (remaining <= 0L) break
-                latest?.let(dispose)
-                latest = null
-                sleepMs(minOf(pollIntervalMs, remaining))
-                latest = probe()
-            }
-            return latest
-        }
-
-        internal fun <T> completeTargetedSetText(
-            focused: T?,
-            focusedBox: BoundsBox?,
-            targetBox: BoundsBox?,
-            text: String,
-            append: Boolean,
-            tryDirectRecovery: () -> Boolean,
-            applyOnFocused: (T) -> CommandResult,
+            wrap: (T) -> SetTextTarget,
             dispose: (T) -> Unit = {},
         ): CommandResult {
-            if (focused == null) {
-                if (tryDirectRecovery()) {
-                    return SimpleResponse(detail = "${if (append) "appended" else "set"} (${text.length} chars)")
-                }
-                throw HelperCommandException(
-                    ErrorCode.NO_FOCUS,
-                    "Tapped target did not acquire input focus.",
-                )
-            }
-            if (targetBox != null && FocusTargetMatcher.isWrongFieldFocused(focusedBox, targetBox)) {
-                dispose(focused)
-                if (tryDirectRecovery()) {
-                    return SimpleResponse(detail = "${if (append) "appended" else "set"} (${text.length} chars)")
-                }
-                throw HelperCommandException(
-                    ErrorCode.NO_FOCUS,
-                    "Tapped target did not acquire input focus; focus remains on a different field.",
-                )
-            }
+            val focused = probe()
             return try {
-                applyOnFocused(focused)
+                applySetText(focused?.let(wrap), command.text, command.append)
             } finally {
-                dispose(focused)
+                focused?.let(dispose)
             }
         }
 
@@ -556,20 +397,20 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
             if (focused == null) {
                 throw HelperCommandException(
                     ErrorCode.NO_FOCUS,
-                    "No focused text field. Tap the field first or pass a selector.",
+                    "No input field currently has focus.",
                 )
             }
             if (!focused.isEditable) {
                 throw HelperCommandException(
                     ErrorCode.NOT_EDITABLE,
-                    "The focused node is not editable via accessibility; use paste instead.",
+                    "Focused control is not editable.",
                 )
             }
             val next = if (append) focused.text + text else text
             if (!focused.setText(next)) {
                 throw HelperCommandException(
                     ErrorCode.SET_TEXT_REJECTED,
-                    "The focused field rejected ACTION_SET_TEXT; use paste instead.",
+                    "Focused control rejected ACTION_SET_TEXT.",
                 )
             }
             return SimpleResponse(detail = "${if (append) "appended" else "set"} (${text.length} chars)")

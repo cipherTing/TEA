@@ -26,8 +26,9 @@ internal sealed interface TargetTapResolution {
 /**
  * Pure cross-window occlusion detector evaluated at the target's normal center before dispatching taps.
  * Ignores unfocused/inactive system windows, accessibility overlays, helper windows, and unfocused
- * fullscreen overlays, while rejecting targets covered by the soft keyboard, higher-layer app overlays,
- * or higher-layer focused/active system windows (e.g. expanded notification shade or system dialogs).
+ * fullscreen overlays, while rejecting targets covered by a higher-layer soft keyboard, higher-layer
+ * app overlays, or higher-layer focused/active system windows (e.g. expanded notification shade or
+ * system dialogs).
  */
 internal object ClickOcclusionGuard {
     fun resolveTapTarget(
@@ -92,9 +93,9 @@ internal object ClickOcclusionGuard {
                 if (win.packageName == helperPackage) return@filter false
                 if (win.isAccessibilityOverlay) return@filter false
                 if (win.bounds.isEmpty) return@filter false
+                if (targetWindowLayer == null || win.layer <= targetWindowLayer) return@filter false
                 if (win.isInputMethod) return@filter true
                 if (win.isSystemWindow && !win.isFocusedOrActive) return@filter false
-                if (targetWindowLayer == null || win.layer <= targetWindowLayer) return@filter false
                 val w = win.bounds.width
                 val h = win.bounds.height
                 val isFullScreen = screenWidth > 0 && screenHeight > 0 &&

@@ -56,29 +56,33 @@ public final class TransientEventBuffer {
     }
 
     /// Records observed keyboard visibility transitions and newly appearing notification banners.
+    /// Pass `keyboardVisible: nil` when keyboard visibility was not freshly sampled (e.g. lightweight
+    /// `GET /state` without a hierarchy snapshot) to preserve edge-detection state without fabricating transitions.
     /// Pass `banners: nil` when banners were not sampled (preserves active banner edge-detection state);
     /// pass `banners: []` when banners were sampled and none were present (clears active banner state).
     public func recordObservations(
         activeBundleId: String? = nil,
-        keyboardVisible: Bool,
+        keyboardVisible: Bool?,
         banners: [String]?,
         nowUptime: TimeInterval,
         nowEpochMs: Int64
     ) {
         evictExpiredEvents(nowUptime: nowUptime)
 
-        if let prev = lastKeyboardVisible, prev != keyboardVisible {
-            let kind = keyboardVisible ? "keyboard_shown" : "keyboard_hidden"
-            appendEvent(
-                kind: kind,
-                pkg: activeBundleId,
-                text: "",
-                epochMs: nowEpochMs,
-                nowUptime: nowUptime,
-                allowEmptyText: true
-            )
+        if let keyboardVisible {
+            if let prev = lastKeyboardVisible, prev != keyboardVisible {
+                let kind = keyboardVisible ? "keyboard_shown" : "keyboard_hidden"
+                appendEvent(
+                    kind: kind,
+                    pkg: activeBundleId,
+                    text: "",
+                    epochMs: nowEpochMs,
+                    nowUptime: nowUptime,
+                    allowEmptyText: true
+                )
+            }
+            lastKeyboardVisible = keyboardVisible
         }
-        lastKeyboardVisible = keyboardVisible
 
         guard let banners else { return }
 

@@ -1,5 +1,45 @@
 import Foundation
 
+/// Identity key for identical-bounds ghost nodes within a single window.
+/// Two nodes collapse ONLY when they are in the same window, have the same normalized element type,
+/// same semantic text/label/id/value, and exact same non-empty pixel bounds (`left, top, right, bottom`).
+internal struct GhostNodeKey: Hashable, Sendable {
+    let windowIndex: Int
+    let normalizedType: String
+    let text: String
+    let label: String
+    let identifier: String
+    let value: String
+    let left: Int
+    let top: Int
+    let right: Int
+    let bottom: Int
+
+    static func make(
+        windowIndex: Int,
+        normalizedType: String,
+        text: String?,
+        label: String?,
+        identifier: String?,
+        value: String?,
+        bounds: PixelBounds
+    ) -> GhostNodeKey? {
+        guard !bounds.isEmpty else { return nil }
+        return GhostNodeKey(
+            windowIndex: windowIndex,
+            normalizedType: normalizedType,
+            text: text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
+            label: label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
+            identifier: identifier?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
+            value: value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
+            left: bounds.left,
+            top: bounds.top,
+            right: bounds.right,
+            bottom: bounds.bottom
+        )
+    }
+}
+
 /// Normalized semantic attributes derived from a raw `IosUiNode` for both formatting and matching.
 internal struct SemanticNodeFields {
     let normalizedType: String
@@ -84,7 +124,7 @@ public enum CompactTreeFormatter {
         lines.append(formatHeader(widthPx: screenWidthPx, heightPx: screenHeightPx, rotation: rotation))
 
         let emitWindowHeaders = sortedWindows.count > 1
-        for win in sortedWindows {
+        for (winIdx, win) in sortedWindows.enumerated() {
             let winBounds = windowBoundsPx(win, scale: scale, screenBounds: screenBounds)
             if emitWindowHeaders {
                 var header = "[window type=\(win.type.rawValue) layer=\(win.layer) bounds=\(winBounds.formatted)"
@@ -92,9 +132,10 @@ public enum CompactTreeFormatter {
                 header += "]"
                 lines.append(header)
             }
-            let resolvedRoots = hoistSemanticEmpty(
+            let hoistedRoots = hoistSemanticEmpty(
                 resolveWindowRoots(win, winClip: winBounds, scale: scale)
             )
+            let resolvedRoots = deduplicateWindowNodes(hoistedRoots, windowIndex: winIdx)
             appendSiblingGroup(
                 resolvedRoots,
                 depth: 0,
@@ -376,6 +417,51 @@ public enum CompactTreeFormatter {
     }
 
     // MARK: - Pruning & Serialization
+
+    /// Deduplicates identical-bounds ghost nodes within a single window while preserving
+    /// distinct-position nodes, nodes with empty bounds, and any non-duplicate descendants.
+    internal static func deduplicateWindowNodes(
+        _ nodes: [ResolvedTreeNode],
+        windowIndex: Int
+    ) -> [ResolvedTreeNode] {
+        var seen: Set<GhostNodeKey> = []
+        func walk(_ list: [ResolvedTreeNode]) -> [ResolvedTreeNode] {
+            var kept: [ResolvedTreeNode] = []
+            kept.reserveCapacity(list.count)
+            for node in list {
+                let key = GhostNodeKey.make(
+                    windowIndex: windowIndex,
+                    normalizedType: node.fields.normalizedType,
+                    text: node.fields.text,
+                    label: node.fields.label,
+                    identifier: nonBlank(node.raw.identifier),
+                    value: node.fields.value,
+                    bounds: node.boundsPx
+                )
+                if let key, !seen.insert(key).inserted {
+                    kept.append(contentsOf: walk(node.children))
+                } else {
+                    let dedupChildren = walk(node.children)
+                    kept.append(
+                        ResolvedTreeNode(
+                            raw: node.raw,
+                            fields: node.fields,
+                            effectiveAppId: node.effectiveAppId,
+                            rawBoundsPx: node.rawBoundsPx,
+                            boundsPx: node.boundsPx,
+                            clipped: node.clipped,
+                            clippedEdges: node.clippedEdges,
+                            offscreenDirection: node.offscreenDirection,
+                            path: node.path,
+                            children: dedupChildren
+                        )
+                    )
+                }
+            }
+            return kept
+        }
+        return walk(nodes)
+    }
 
     private static func hoistSemanticEmpty(_ nodes: [ResolvedTreeNode]) -> [ResolvedTreeNode] {
         var result: [ResolvedTreeNode] = []

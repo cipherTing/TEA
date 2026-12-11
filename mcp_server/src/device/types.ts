@@ -37,7 +37,6 @@ export interface PlatformCapabilities {
 export interface PrepareResult {
   connection: Connection;
   warnings: string[];
-  setupNotes?: string[];
 }
 
 export type DeviceOp =
@@ -45,7 +44,7 @@ export type DeviceOp =
   | "click_element"
   | "click_screen"
   | "long_press"
-  | "input_text"
+  | "type_text"
   | "swipe"
   | "press_key"
   | "wait_transient"
@@ -253,7 +252,28 @@ export interface DeviceEventBatch {
 
 export interface Connection {
   serial: string;
-  token: string;
+  token?: string;
+}
+
+export interface AccessibilityReadinessResult {
+  ready: boolean;
+  app: string | null;
+  detail?: string;
+}
+
+export interface TreeCaptureResult {
+  tree: string;
+  /** Foreground page/app identifier captured atomically with `tree`, if supplied by the provider. */
+  page?: string | null;
+}
+
+export type TreeResult = string | TreeCaptureResult;
+
+export function normalizeTreeResult(result: TreeResult): TreeCaptureResult {
+  if (typeof result === "string") {
+    return { tree: result };
+  }
+  return result;
 }
 
 export interface DeviceProvider {
@@ -267,7 +287,11 @@ export interface DeviceProvider {
   ): TimelineEvent[];
   deviceEpochMs(c: Connection): Promise<number | null>;
   page(c: Connection): Promise<string | null>;
-  tree(c: Connection, system?: boolean): Promise<string>;
+  isAccessibilityReady?(
+    c: Connection,
+    targetAppId?: string | null,
+  ): Promise<AccessibilityReadinessResult>;
+  tree(c: Connection, system?: boolean, targetAppId?: string | null): Promise<TreeResult>;
   shot(c: Connection): Promise<Frame>;
   apps(c: Connection, includeSystemApps: boolean): Promise<AppInfo[]>;
   launch(c: Connection, appId: string, entry?: string): Promise<string>;

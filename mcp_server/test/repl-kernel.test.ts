@@ -220,7 +220,7 @@ function createMockHarness(): MockDeviceHarness {
         }
         return res;
       }
-      if (op === "input_text") {
+      if (op === "type_text") {
         return JSON.stringify({ ok: true, detail: state.inputDetail });
       }
       return JSON.stringify({ ok: true, detail: "ok" });
@@ -484,9 +484,13 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
         workspace_root: tmp,
       });
       expect(pre2.isError).not.toBe(true);
-      expect(textOf(pre2)).toContain("Replaced unclosed prior session");
-      expect(textOf(pre2)).toContain("<system-reminder>");
-      expect(textOf(pre2)).not.toContain("cleaned its tmp/");
+      const pre2Text = textOf(pre2);
+      expect(pre2Text.match(/Replaced unclosed prior session/g) ?? []).toHaveLength(1);
+      expect(pre2Text).toContain("<system-reminder>");
+      expect(pre2Text.indexOf("Replaced unclosed prior session")).toBeGreaterThan(
+        pre2Text.indexOf("<system-reminder>"),
+      );
+      expect(pre2Text).not.toContain("cleaned its tmp/");
       const priorTraceEntries = fs
         .readFileSync(path.join(tmp, pre1TraceRel), "utf8")
         .trim()
@@ -634,7 +638,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(deletedShotInspect.content.filter((c) => c.type === "image")).toHaveLength(0);
       expect(textOf(deletedShotInspect)).toContain(`[image unavailable: ${mainRunRel}/shots/0003-screenshot.png`);
 
-      // 2. click (selector + coordinate tuple + coordinate object + locate result), cross-turn fastFindByImage, anti-forgery, inputText + unified timeline
+      // 2. click (selector + coordinate tuple + coordinate object + locate result), cross-turn fastFindByImage, anti-forgery, typeText + unified timeline
       const pollsBeforeAct = harness.pollSystemCalls.length;
       const actRes = await tools.get("tea_run_code")!({
         description: "Click selector/coords/locate and run cross-turn fastFindByImage",
@@ -675,7 +679,10 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
           } catch (e) {
             forgedCode = (e as { code?: string }).code ?? "";
           }
-          const iRes = await tea.inputText({ value: "hello", matchId: "et_msg" });
+          const iRes = await tea.typeText("hello");
+          const iClearRes = await tea.typeText("");
+          const iAppendRes = await tea.typeText(" world", { append: true });
+          const iObjRes = await tea.typeText({ text: "obj", append: false });
           inspect({
             cDispatched: cRes.dispatched,
             coordDispatched: coordRes.dispatched,
@@ -686,8 +693,9 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
             missingClickCode,
             refusedClickCode,
             forgedCode,
-            inputDispatched: iRes.dispatched,
+            inputDispatched: iRes.dispatched && iClearRes.dispatched && iAppendRes.dispatched && iObjRes.dispatched,
             hasExtraFields: "inputMethod" in iRes || "executionPath" in iRes,
+            hasLegacyInputText: "inputText" in tea,
             hasReadTimeline: "readTimeline" in tea,
           });
         `,
@@ -704,7 +712,15 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(actText).toContain("forgedCode: 'invalid_argument'");
       expect(actText).toContain("inputDispatched: true");
       expect(actText).toContain("hasExtraFields: false");
+      expect(actText).toContain("hasLegacyInputText: false");
       expect(actText).toContain("hasReadTimeline: false");
+      const typeTextCalls = harness.performs.filter((p) => p.op === "type_text");
+      expect(typeTextCalls.map((p) => p.body)).toEqual([
+        { text: "hello", append: false },
+        { text: "", append: false },
+        { text: " world", append: true },
+        { text: "obj", append: false },
+      ]);
 
       const clickScreenCalls = harness.performs.filter((p) => p.op === "click_screen");
       expect(clickScreenCalls.length).toBeGreaterThanOrEqual(4);
@@ -1365,8 +1381,16 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
             ["click_snake", () => tea.click({ match_text: "OK" } as any)],
             ["click_retired_contentDesc", () => tea.click({ matchContentDesc: "x" } as any)],
             ["click_coord_typo", () => tea.click([10, 20], { duration_ms: 500 } as any)],
-            ["inputText_alias", () => tea.inputText({ text: "hi" } as any)],
-            ["inputText_bad_value", () => tea.inputText({ value: 123 } as any)],
+            ["typeText_legacy_value", () => tea.typeText({ value: "hi" } as any)],
+            ["typeText_selector_matchText", () => tea.typeText({ text: "hi", matchText: "Search" } as any)],
+            ["typeText_selector_matchId", () => tea.typeText({ text: "hi", matchId: "et_msg" } as any)],
+            ["typeText_selector_anchorText", () => tea.typeText({ text: "hi", anchorText: "Name" } as any)],
+            ["typeText_selector_matchIndex", () => tea.typeText({ text: "hi", matchIndex: 0 } as any)],
+            ["typeText_selector_matchMode", () => tea.typeText({ text: "hi", matchMode: "exact" } as any)],
+            ["typeText_includeSystemUi", () => tea.typeText({ text: "hi", includeSystemUi: true } as any)],
+            ["typeText_timeoutMs", () => tea.typeText({ text: "hi", timeoutMs: 1500 } as any)],
+            ["typeText_bad_text", () => tea.typeText({ text: 123 } as any)],
+            ["typeText_obj_second_arg", () => (tea.typeText as any)({ text: "hi" }, { append: true })],
             ["setClipboard_alias", () => tea.setClipboard({ value: "hi" } as any)],
             ["setClipboard_empty", () => tea.setClipboard("")],
             ["swipe_fromX", () => tea.swipe({ fromX: 10, fromY: 20, toX: 10, toY: 5 } as any)],
@@ -1419,7 +1443,14 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
         "click_snake",
         "click_retired_contentDesc",
         "click_coord_typo",
-        "inputText_alias",
+        "typeText_legacy_value",
+        "typeText_selector_matchText",
+        "typeText_selector_matchId",
+        "typeText_selector_anchorText",
+        "typeText_selector_matchIndex",
+        "typeText_selector_matchMode",
+        "typeText_includeSystemUi",
+        "typeText_timeoutMs",
         "setClipboard_alias",
         "swipe_fromX",
         "swipe_distancePct",
@@ -1459,7 +1490,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       const apiRef = await tools.get("tea_get_api_reference")!({ platform: "android" });
       const apiRefText = textOf(apiRef);
       expect(apiRefText).toContain("tea.waitTransient(");
-      expect(apiRefText).toContain("already auto-wait on-device");
+      expect(apiRefText).toContain("defaults to `0ms` with no retry, extendable up to `500ms` via `timeoutMs`");
       expect(apiRefText).toContain("type ActionResult = { dispatched: true; detail?: string; warning?: string };");
       expect(apiRefText).toContain("type ScreenshotHandle = {");
       expect(apiRefText).toContain("savedPath: string;");
@@ -1489,14 +1520,14 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(pre.isError).not.toBe(true);
       const { traceFile } = extractPreflightPaths(pre);
 
-      // uiTree() must read page() BEFORE tree() so tree is never older than page
+      // When provider.tree() returns plain string (Android v0.1.1 fallback), uiTree() calls tree() first and falls back to page()
       harness.readOrder.length = 0;
       const orderRes = await tools.get("tea_run_code")!({
-        description: "Verify uiTree reads page before tree",
+        description: "Verify uiTree calls tree first and falls back to page when tree omits page",
         code: `const s = await tea.uiTree(); inspect(s.page);`,
       });
       expect(orderRes.isError).toBe(false);
-      expect(harness.readOrder.slice(0, 2)).toEqual(["page", "tree"]);
+      expect(harness.readOrder.slice(0, 2)).toEqual(["tree", "page"]);
 
       const res = await tools.get("tea_run_code")!({
         description: "Test waitTransient hit, timeout branch, and input guards",
@@ -1732,7 +1763,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
           await tea.openApp("com.demo");
           await tea.openUrl("https://example.com");
           await tea.click({ matchText: "Welcome" });
-          await tea.inputText({ matchId: "et_msg", value: "hi" });
+          await tea.typeText("hi");
           await tea.setClipboard("clip");
           await tea.swipe({ direction: "up" });
           await tea.pressKey("back");
@@ -1744,7 +1775,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(actOut).toContain(">>> openApp(com.demo)  ok");
       expect(actOut).toContain('>>> openUrl("https://example.com")  ok');
       expect(actOut).toContain(">>> click(");
-      expect(actOut).toContain(">>> inputText(");
+      expect(actOut).toContain('>>> typeText("hi")');
       expect(actOut).toContain('>>> setClipboard("clip")  ok');
       expect(actOut).toContain(">>> swipe(up");
       expect(actOut).toContain(">>> pressKey(back)  ok");
@@ -2133,7 +2164,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
         element_type: "Button",
       });
 
-      // 3. Mock iOS Simulator session: capabilities + platform gates on openApp(entry), inputText(append), pressKey(unsupported_key)
+      // 3. Mock iOS Simulator session: capabilities + platform gates on openApp(entry), typeText(append / empty), pressKey(unsupported_key)
       await server.sessions.start({
         platform: "ios-simulator",
         goal: "Verify iOS Task 3 capabilities and platform gates",
@@ -2145,25 +2176,44 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
         code: `
           const caps = await tea.getCapabilities();
           const gateErrors: Record<string, string> = {};
+          const gateMsgs: Record<string, string> = {};
           const capture = async (name: string, fn: () => Promise<unknown>) => {
             try {
               await fn();
               gateErrors[name] = "DID_NOT_THROW";
             } catch (err) {
-              gateErrors[name] = (err as Error & { code?: string }).code ?? "NO_CODE";
+              const e = err as Error & { code?: string };
+              gateErrors[name] = e.code ?? "NO_CODE";
+              gateMsgs[name] = e.message;
             }
           };
           await capture("openApp_entry_str", () => tea.openApp("com.apple.Preferences", { entry: "Main" }));
           await capture("openApp_entry_obj", () => tea.openApp({ appId: "com.apple.Preferences", entry: "Main" }));
-          await capture("inputText_append_true", () => tea.inputText({ value: "hi", append: true }));
-          await capture("inputText_append_false", () => tea.inputText({ value: "hi", append: false }));
+          await capture("typeText_append_true", () => tea.typeText({ text: "hi", append: true } as any));
+          await capture("typeText_append_false", () => tea.typeText({ text: "hi", append: false } as any));
+          await capture("typeText_shorthand_append", () => (tea.typeText as any)("hi", { append: true }));
+          await capture("typeText_empty_str", () => tea.typeText(""));
+          await capture("typeText_empty_obj", () => tea.typeText({ text: "" }));
+          await capture("typeText_selector_key", () => tea.typeText({ text: "hi", matchId: "f" } as any));
           await capture("pressKey_back", () => tea.pressKey("back"));
           await capture("pressKey_recents", () => tea.pressKey("recents"));
           await capture("pressKey_notifications", () => tea.pressKey("notifications"));
           const okOpen = await tea.openApp("com.apple.Preferences");
-          const okInput = await tea.inputText({ value: "hi" });
+          const okTypeStr = await tea.typeText("hi");
+          const okTypeObj = await tea.typeText({ text: "there" });
           const okKey = await tea.pressKey("home");
-          inspect({ caps, gateErrors, okOpen, okInput, okKey });
+          inspect({
+            caps,
+            gateErrors,
+            emptyHintOk:
+              (gateMsgs.typeText_empty_str ?? "").includes("does not clear") &&
+              (gateMsgs.typeText_empty_str ?? "").includes("backspace"),
+            hasLegacyInputText: "inputText" in tea,
+            okOpen,
+            okTypeStr,
+            okTypeObj,
+            okKey,
+          });
         `,
       });
       expect(iosRes.isError, textOf(iosRes)).toBe(false);
@@ -2174,8 +2224,14 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(iosText).toContain("supportsInputAppend: false");
       expect(iosText).toContain("openApp_entry_str: 'invalid_argument'");
       expect(iosText).toContain("openApp_entry_obj: 'invalid_argument'");
-      expect(iosText).toContain("inputText_append_true: 'invalid_argument'");
-      expect(iosText).toContain("inputText_append_false: 'invalid_argument'");
+      expect(iosText).toContain("typeText_append_true: 'invalid_argument'");
+      expect(iosText).toContain("typeText_append_false: 'invalid_argument'");
+      expect(iosText).toContain("typeText_shorthand_append: 'invalid_argument'");
+      expect(iosText).toContain("typeText_empty_str: 'invalid_argument'");
+      expect(iosText).toContain("typeText_empty_obj: 'invalid_argument'");
+      expect(iosText).toContain("typeText_selector_key: 'invalid_argument'");
+      expect(iosText).toContain("emptyHintOk: true");
+      expect(iosText).toContain("hasLegacyInputText: false");
       expect(iosText).toContain("pressKey_back: 'unsupported_key'");
       expect(iosText).toContain("pressKey_recents: 'unsupported_key'");
       expect(iosText).toContain("pressKey_notifications: 'unsupported_key'");
@@ -2615,6 +2671,738 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
     } finally {
       await server.dispose();
       fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it("uses atomic tree().page without calling provider.page(), records app_changed, and honors explicit null page", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-atomic-tree-"));
+    let staleStateApp: string | null = "com.apple.mobilesafari";
+    let atomicTreeApp: string | null | undefined = "com.apple.springboard";
+    let pageCalls = 0;
+    let treeCalls = 0;
+
+    const iosMock: DeviceProvider = {
+      platform: "ios-simulator",
+      capabilities: () => ({
+        platform: "ios-simulator",
+        supportedKeys: ["home", "enter", "backspace"],
+        supportsAppEntry: false,
+        supportsInputAppend: false,
+      }),
+      async prepare(requested?: string | null): Promise<PrepareResult> {
+        return {
+          connection: { serial: requested ?? "IOS-SIM-ATOMIC", token: "tok-atomic" },
+          warnings: [],
+        };
+      },
+      async deviceEpochMs(): Promise<number> {
+        return Date.now();
+      },
+      async page(): Promise<string | null> {
+        pageCalls += 1;
+        return staleStateApp;
+      },
+      async tree() {
+        treeCalls += 1;
+        const appAttr = atomicTreeApp ? ` app-id="${atomicTreeApp}"` : "";
+        return {
+          tree: `[1179x2556 rotation=0]\n- Application${appAttr} [0,0][1179,2556]\n  - Button text="Home" [60,300][400,420]`,
+          ...(atomicTreeApp !== undefined ? { page: atomicTreeApp } : {}),
+        };
+      },
+      async shot() {
+        const bytes = await makePngBytes(120);
+        return { bytes, meta: { width: 1179, height: 2556, format: "png" } };
+      },
+      async apps(): Promise<AppInfo[]> {
+        return [{ appId: "com.apple.mobilesafari", name: "Safari" }];
+      },
+      async launch(_c: Connection, appId: string): Promise<string> {
+        return appId;
+      },
+      async stop(): Promise<void> {},
+      async openUrl(_c: Connection, url: string): Promise<string> {
+        return url;
+      },
+      async setClipboard(_c: Connection, text: string): Promise<string> {
+        return `clipboard set (${text.length} chars)`;
+      },
+      async pressKey(_c: Connection, key: string): Promise<string> {
+        return `key ${key}`;
+      },
+      async perform(): Promise<string> {
+        return JSON.stringify({ ok: true, detail: "ok" });
+      },
+      async waitTransient(): Promise<TransientWaitResult> {
+        return { matched: false, timedOut: true, elapsedMs: 100 };
+      },
+      async uiSignals(): Promise<UiSignals> {
+        return {
+          nowEpochMs: Date.now(),
+          keyboardVisible: false,
+          activeApp: atomicTreeApp ?? staleStateApp,
+          events: [],
+        };
+      },
+      async pollCrashes() {
+        return { reports: [], maxEpochMs: null };
+      },
+      async pollSystemEvents(_c, _since, _tracked, _baseline, envBaseline) {
+        return {
+          events: [],
+          anrs: [],
+          watchdogs: [],
+          maxEpochMs: null,
+          updatedEnv: envBaseline,
+          discoveredPackages: [],
+        };
+      },
+    };
+
+    const server = new TeaServer({
+      sessions: new SessionManager(() => iosMock),
+    });
+    const tools = createDirectToolHandlers(server);
+
+    try {
+      const pre = await tools.get("preflight")!({
+        platform: "ios-simulator",
+        goal: "Verify atomic tree().page skips redundant page()",
+        workspace_root: tmp,
+      });
+      expect(pre.isError).toBeFalsy();
+      const pageCallsAfterPreflight = pageCalls;
+      expect(pageCallsAfterPreflight).toBe(1);
+
+      // 1. tree() supplies page="com.apple.springboard" while stale page() would return "com.apple.mobilesafari"
+      const run1 = await tools.get("tea_run_code")!({
+        description: "Verify atomic tree().page avoids redundant page() and emits app_changed",
+        code: `
+          const snap = await tea.uiTree();
+          inspect({ app: snap.app });
+        `,
+      });
+      expect(run1.isError, textOf(run1)).toBe(false);
+      const out1 = textOf(run1);
+      expect(out1).toContain("app: 'com.apple.springboard'");
+      expect(out1).toContain("app_changed           com.apple.mobilesafari -> com.apple.springboard");
+      expect(treeCalls).toBe(1);
+      expect(pageCalls).toBe(pageCallsAfterPreflight);
+
+      // 2. Explicit page: null from tree() is authoritative and still skips provider.page()
+      atomicTreeApp = null;
+      const run2 = await tools.get("tea_run_code")!({
+        description: "Verify explicit null page from tree() does not fall back to provider.page()",
+        code: `
+          const snap = await tea.uiTree();
+          inspect({ app: snap.app });
+        `,
+      });
+      expect(run2.isError, textOf(run2)).toBe(false);
+      expect(textOf(run2)).toContain("app: null");
+      expect(treeCalls).toBe(2);
+      expect(pageCalls).toBe(pageCallsAfterPreflight);
+
+      // 3. When tree() omits page (undefined), uiTree() falls back to provider.page()
+      atomicTreeApp = undefined;
+      staleStateApp = "com.example.FallbackApp";
+      const run3 = await tools.get("tea_run_code")!({
+        description: "Verify missing page in tree() falls back to provider.page()",
+        code: `
+          const snap = await tea.uiTree();
+          inspect({ app: snap.app });
+        `,
+      });
+      expect(run3.isError, textOf(run3)).toBe(false);
+      expect(textOf(run3)).toContain("app: 'com.example.FallbackApp'");
+      expect(treeCalls).toBe(3);
+      expect(pageCalls).toBe(pageCallsAfterPreflight + 1);
+    } finally {
+      await server.dispose();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it.each(["ios-simulator", "ios-device"] as const)(
+    "enforces iOS-only zero-arg isAccessibilityReady(), pendingLaunchAppId lifecycle, app_not_ready propagation, and zero uiTree throttle interference (%s)",
+    async (iosVariant) => {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-ios-readiness-"));
+      let activeBundle = "com.apple.springboard";
+      let appReady = false;
+      let failNextLaunch = false;
+      const readinessCalls: Array<string | null | undefined> = [];
+      const treeTargets: Array<string | null | undefined> = [];
+      const performCalls: Array<{ op: DeviceOp; body: Record<string, unknown> }> = [];
+
+      const makeMockProvider = (platform: TargetPlatform): DeviceProvider => {
+        if (platform === "android") {
+          return {
+            platform: "android",
+            capabilities: () => ({
+              platform: "android",
+              supportedKeys: ["home", "enter", "backspace", "paste", "back", "recents", "notifications"],
+              supportsAppEntry: true,
+              supportsInputAppend: true,
+            }),
+            async prepare(): Promise<PrepareResult> {
+              return { connection: { serial: "AND-1", token: "tok-and" }, warnings: [] };
+            },
+            async deviceEpochMs() {
+              return Date.now();
+            },
+            async page() {
+              return "com.demo/.MainActivity";
+            },
+            async tree() {
+              return '[1080x2400 rotation=0]\n- TextView text="Home" [0,0][100,100]';
+            },
+            async shot() {
+              return { bytes: await makePngBytes(60), meta: { width: 1080, height: 2400, format: "png" } };
+            },
+            async apps() {
+              return [];
+            },
+            async launch(_c, appId) {
+              return appId;
+            },
+            async stop() {},
+            async openUrl(_c, url) {
+              return url;
+            },
+            async setClipboard(_c, text) {
+              return `clipboard set (${text.length} chars)`;
+            },
+            async pressKey(_c, key) {
+              return `key ${key}`;
+            },
+            async perform(_c, op, body) {
+              performCalls.push({ op, body });
+              return JSON.stringify({ ok: true, detail: "ok" });
+            },
+            async waitTransient() {
+              return { matched: false, timedOut: true, elapsedMs: 10 };
+            },
+            async uiSignals() {
+              return { nowEpochMs: Date.now(), keyboardVisible: false, events: [] };
+            },
+            async pollCrashes() {
+              return { reports: [], maxEpochMs: null };
+            },
+            async pollSystemEvents(_c, _s, _t, _l, envBaseline) {
+              return {
+                events: [],
+                anrs: [],
+                watchdogs: [],
+                maxEpochMs: null,
+                updatedEnv: envBaseline,
+                discoveredPackages: [],
+              };
+            },
+          };
+        }
+
+        return {
+          platform,
+          capabilities: () => ({
+            platform,
+            supportedKeys: ["home", "enter", "backspace"],
+            supportsAppEntry: false,
+            supportsInputAppend: false,
+          }),
+          async prepare(): Promise<PrepareResult> {
+            return { connection: { serial: "IOS-READY-1", token: "tok-ios" }, warnings: [] };
+          },
+          async deviceEpochMs() {
+            return Date.now();
+          },
+          async page() {
+            return activeBundle;
+          },
+          async isAccessibilityReady(_c, targetAppId) {
+            readinessCalls.push(targetAppId);
+            if (!appReady && targetAppId) {
+              return {
+                ready: false,
+                app: null,
+                detail: `Waiting for ${targetAppId} accessibility server.`,
+              };
+            }
+            const resolvedApp = targetAppId ?? activeBundle;
+            activeBundle = resolvedApp;
+            return { ready: true, app: resolvedApp };
+          },
+          async tree(_c, _system, targetAppId) {
+            treeTargets.push(targetAppId);
+            if (!appReady && targetAppId) {
+              throw DeviceError.failure(
+                "app_not_ready",
+                `Target app ${targetAppId} is still starting.`,
+              );
+            }
+            const resolvedApp = targetAppId ?? activeBundle;
+            activeBundle = resolvedApp;
+            return {
+              tree: `[1179x2556 rotation=0]\n- Application app-id="${resolvedApp}" [0,0][1179,2556]\n  - Button id="list" text="Ready" [40,200][1100,1200]`,
+              page: resolvedApp,
+            };
+          },
+          async shot() {
+            return { bytes: await makePngBytes(60), meta: { width: 1179, height: 2556, format: "png" } };
+          },
+          async apps() {
+            return [];
+          },
+          async launch(_c, appId) {
+            if (failNextLaunch) {
+              failNextLaunch = false;
+              throw DeviceError.command(`cannot open ${appId}`);
+            }
+            return appId;
+          },
+          async stop() {},
+          async openUrl(_c, url) {
+            return url;
+          },
+          async setClipboard(_c, text) {
+            return `clipboard set (${text.length} chars)`;
+          },
+          async pressKey(_c, key) {
+            return `key ${key}`;
+          },
+          async perform(_c, op, body) {
+            performCalls.push({ op, body });
+            const targetApp = typeof body.target_app === "string" ? body.target_app : null;
+            if (!appReady && targetApp) {
+              throw DeviceError.failure(
+                "app_not_ready",
+                `Target app ${targetApp} is still starting.`,
+              );
+            }
+            if (op === "find_elements") {
+              return `[1179x2556 rotation=0]\n- Button id="list" text="Ready" [40,200][1100,1200]`;
+            }
+            return JSON.stringify({ ok: true, detail: "ok" });
+          },
+          async waitTransient() {
+            return { matched: false, timedOut: true, elapsedMs: 10 };
+          },
+          async uiSignals() {
+            return {
+              nowEpochMs: Date.now(),
+              keyboardVisible: false,
+              activeApp: activeBundle,
+              events: [],
+            };
+          },
+          async pollCrashes() {
+            return { reports: [], maxEpochMs: null };
+          },
+          async pollSystemEvents(_c, _s, _t, _l, envBaseline) {
+            return {
+              events: [],
+              anrs: [],
+              watchdogs: [],
+              maxEpochMs: null,
+              updatedEnv: envBaseline,
+              discoveredPackages: [],
+            };
+          },
+        };
+      };
+
+      const server = new TeaServer({
+        sessions: new SessionManager((platform) => makeMockProvider(platform)),
+      });
+      const tools = createDirectToolHandlers(server);
+
+      try {
+        // 1. Offline: getCapabilities omits isAccessibilityReady; calling it throws session_missing
+        const offlineRes = await tools.get("tea_run_code")!({
+          description: "Check offline capabilities and session_missing on isAccessibilityReady",
+          code: `
+            const caps = await tea.getCapabilities();
+            let errCode = "";
+            try { await tea.isAccessibilityReady(); } catch (e) { errCode = (e as { code?: string }).code ?? ""; }
+            inspect({ hasMethod: caps.methods.includes("isAccessibilityReady"), errCode });
+          `,
+        });
+        expect(offlineRes.isError, textOf(offlineRes)).toBe(false);
+        expect(textOf(offlineRes)).toContain("hasMethod: false");
+        expect(textOf(offlineRes)).toContain("errCode: 'session_missing'");
+
+        // 2. Android: getCapabilities omits isAccessibilityReady; calling it throws invalid_argument; openApp does not set pendingLaunchAppId
+        await tools.get("preflight")!({
+          platform: "android",
+          goal: "Verify Android omits isAccessibilityReady",
+          workspace_root: tmp,
+        });
+        const androidRes = await tools.get("tea_run_code")!({
+          description: "Verify Android rejection and no pendingLaunchAppId",
+          code: `
+            const caps = await tea.getCapabilities();
+            let errMsg = "";
+            let errCode = "";
+            try {
+              await tea.isAccessibilityReady();
+            } catch (e) {
+              errCode = (e as { code?: string }).code ?? "";
+              errMsg = (e as Error).message;
+            }
+            await tea.openApp("com.demo");
+            await tea.findElements({ matchText: "Home" });
+            inspect({ hasMethod: caps.methods.includes("isAccessibilityReady"), errCode, errMsg });
+          `,
+        });
+        expect(androidRes.isError, textOf(androidRes)).toBe(false);
+        expect(textOf(androidRes)).toContain("hasMethod: false");
+        expect(textOf(androidRes)).toContain("errCode: 'invalid_argument'");
+        expect(textOf(androidRes)).toContain("is only supported on iOS platforms");
+        expect(server.sessions.getActive()?.pendingLaunchAppId).toBeNull();
+        expect(performCalls.find((p) => p.op === "find_elements")?.body.target_app).toBeUndefined();
+        performCalls.length = 0;
+
+        // 3. iOS: capabilities include isAccessibilityReady, strict zero-arg checks, cold-launch app_not_ready, zero throttle interference
+        const iosPre = await tools.get("preflight")!({
+          platform: iosVariant,
+          goal: "Verify iOS readiness and pendingLaunchAppId lifecycle",
+          workspace_root: tmp,
+        });
+        expect(iosPre.isError).toBeFalsy();
+        const { traceFile } = extractPreflightPaths(iosPre);
+
+        // Failed openApp must NOT pollute pendingLaunchAppId
+        failNextLaunch = true;
+        const failedLaunchRun = await tools.get("tea_run_code")!({
+          description: "Verify failed openApp leaves pendingLaunchAppId null",
+          code: `
+            const caps = await tea.getCapabilities();
+            const argErrors: Record<string, string> = {};
+            const cap = async (k: string, fn: () => Promise<unknown>) => {
+              try { await fn(); argErrors[k] = "OK"; } catch (e) { argErrors[k] = (e as { code?: string }).code ?? "ERR"; }
+            };
+            await cap("str", () => (tea.isAccessibilityReady as (a?: unknown) => Promise<unknown>)("com.example.App"));
+            await cap("obj", () => (tea.isAccessibilityReady as (a?: unknown) => Promise<unknown>)({}));
+            await cap("null", () => (tea.isAccessibilityReady as (a?: unknown) => Promise<unknown>)(null));
+            await cap("extra", () => (tea.isAccessibilityReady as (...a: unknown[]) => Promise<unknown>)(undefined, "x"));
+            const undefOk = await (tea.isAccessibilityReady as (a?: unknown) => Promise<unknown>)(undefined);
+            let launchFailed = false;
+            try { await tea.openApp("com.example.Missing"); } catch { launchFailed = true; }
+            inspect({ hasMethod: caps.methods.includes("isAccessibilityReady"), argErrors, undefOk, launchFailed });
+          `,
+        });
+        expect(failedLaunchRun.isError, textOf(failedLaunchRun)).toBe(false);
+        const failOut = textOf(failedLaunchRun);
+        expect(failOut).toContain("hasMethod: true");
+        expect(failOut).toContain("str: 'invalid_argument'");
+        expect(failOut).toContain("obj: 'invalid_argument'");
+        expect(failOut).toContain("null: 'invalid_argument'");
+        expect(failOut).toContain("extra: 'invalid_argument'");
+        expect(failOut).toContain("launchFailed: true");
+        expect(server.sessions.getActive()?.pendingLaunchAppId).toBeNull();
+
+        // Cold launch: openApp sets pendingLaunchAppId; unready ops fail fast with app_not_ready; non-selector ops stay usable
+        readinessCalls.length = 0;
+        treeTargets.length = 0;
+        performCalls.length = 0;
+        appReady = false;
+        const coldStartBefore = Date.now();
+        const coldRun = await tools.get("tea_run_code")!({
+          description: "Verify cold-launch app_not_ready on tree/selector ops while screenshot/coords remain usable",
+          code: `
+            await tea.openApp("com.example.ColdApp");
+            const r1 = await tea.isAccessibilityReady();
+            const r2 = await tea.isAccessibilityReady();
+
+            const notReadyCodes: Record<string, string> = {};
+            const checkNotReady = async (name: string, fn: () => Promise<unknown>) => {
+              try { await fn(); notReadyCodes[name] = "DID_NOT_THROW"; } catch (e) {
+                const err = e as Error & { code?: string };
+                notReadyCodes[name] = (err.code ?? "") + ":" + (err.message.includes("tea.isAccessibilityReady()") ? "hint" : "no-hint");
+              }
+            };
+            await checkNotReady("uiTree", () => tea.uiTree());
+            await checkNotReady("findElements", () => tea.findElements({ matchText: "Ready" }));
+            await checkNotReady("clickSelector", () => tea.click({ matchText: "Ready" }));
+            await checkNotReady("longPressSelector", () => tea.click({ matchText: "Ready", longPress: true }));
+            await checkNotReady("swipeWithinSelector", () => tea.swipe({ direction: "up", within: { matchId: "list" } }));
+
+            // Unblocked operations during cold launch
+            const shot = await tea.screenshot();
+            const coordClick = await tea.click([120, 240]);
+            const rawInput = await tea.typeText("abc");
+            const enterKey = await tea.pressKey("enter");
+            inspect({ r1, r2, notReadyCodes, shotW: shot.width, coordOk: coordClick.dispatched, rawInputOk: rawInput.dispatched, enterOk: enterKey.dispatched });
+          `,
+        });
+        const coldElapsedMs = Date.now() - coldStartBefore;
+        expect(coldRun.isError, textOf(coldRun)).toBe(false);
+        const coldOut = textOf(coldRun);
+        expect(coldOut).toContain("ready: false");
+        expect(coldOut).toContain("uiTree: 'app_not_ready:hint'");
+        expect(coldOut).toContain("findElements: 'app_not_ready:hint'");
+        expect(coldOut).toContain("clickSelector: 'app_not_ready:hint'");
+        expect(coldOut).toContain("longPressSelector: 'app_not_ready:hint'");
+        expect(coldOut).toContain("swipeWithinSelector: 'app_not_ready:hint'");
+        expect(coldOut).toContain("shotW: 1179");
+        expect(coldOut).toContain("coordOk: true");
+        expect(coldOut).toContain("rawInputOk: true");
+        expect(coldOut).toContain("enterOk: true");
+        // Consecutive ready=false polls collapse in timeline: while raw trace.jsonl retains both calls
+        expect(coldOut).toMatch(/isAccessibilityReady x2 ready=false \(\d+\.\ds\)/);
+        expect(coldOut).not.toContain("uiTree throttle");
+        expect(readinessCalls).toEqual(["com.example.ColdApp", "com.example.ColdApp"]);
+        expect(treeTargets).toEqual(["com.example.ColdApp"]);
+        // Unblocked ops did NOT send target_app and did NOT clear pendingLaunchAppId
+        expect(performCalls.find((p) => p.op === "click_screen")?.body.target_app).toBeUndefined();
+        expect(performCalls.find((p) => p.op === "type_text")?.body).toEqual({ text: "abc" });
+        expect(server.sessions.getActive()?.pendingLaunchAppId).toBe("com.example.ColdApp");
+        expect(server.sessions.getActive()?.lastUiTreeFinishedAtMs).toBeNull();
+        expect(coldElapsedMs).toBeLessThan(2000);
+
+        // App becomes ready: isAccessibilityReady() clears pendingLaunchAppId, updates currentApp, and immediate uiTree() has zero throttle delay
+        appReady = true;
+        readinessCalls.length = 0;
+        treeTargets.length = 0;
+        const readyRun = await tools.get("tea_run_code")!({
+          description: "Verify ready: true clears pendingLaunchAppId and uiTree runs without throttle",
+          code: `
+            const rReady = await tea.isAccessibilityReady();
+            const t0 = Date.now();
+            const snap = await tea.uiTree();
+            const treeMs = Date.now() - t0;
+            // Rapid isAccessibilityReady() immediately after uiTree() must NOT trigger 500ms uiTree throttle
+            const pollStart = Date.now();
+            const rAfterTree1 = await tea.isAccessibilityReady();
+            const rAfterTree2 = await tea.isAccessibilityReady();
+            const pollMs = Date.now() - pollStart;
+            inspect({ rReady, snapApp: snap.app, treeMs, pollMs, rAfterTree1, rAfterTree2 });
+          `,
+        });
+        expect(readyRun.isError, textOf(readyRun)).toBe(false);
+        const readyOut = textOf(readyRun);
+        expect(readyOut).toContain("ready: true");
+        expect(readyOut).toContain("snapApp: 'com.example.ColdApp'");
+        expect(readyOut).toContain("isAccessibilityReady  ready=true (com.example.ColdApp)");
+        expect(readyOut).not.toContain("uiTree throttle");
+        expect(readyOut).not.toContain("minimum interval 500ms");
+        // First call passed pendingLaunchAppId; subsequent calls after clear passed null; uiTree received undefined (2-arg call)
+        expect(readinessCalls).toEqual(["com.example.ColdApp", null, null]);
+        expect(treeTargets).toEqual([undefined]);
+        expect(server.sessions.getActive()?.pendingLaunchAppId).toBeNull();
+
+        // Verify trace.jsonl records isAccessibilityReady cleanly as type="observe" with `app`
+        const traceRows = fs
+          .readFileSync(path.join(tmp, traceFile), "utf8")
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line) as Record<string, unknown>);
+        const readyTraceRows = traceRows.filter((row) => row.op === "isAccessibilityReady");
+        expect(readyTraceRows.length).toBeGreaterThanOrEqual(4);
+        expect(readyTraceRows.every((row) => row.type === "observe")).toBe(true);
+        expect(readyTraceRows.some((row) => (row.result as { ready?: boolean } | undefined)?.ready === false)).toBe(true);
+        expect(readyTraceRows.some((row) => (row.result as { ready?: boolean } | undefined)?.ready === true && row.app === "com.example.ColdApp")).toBe(true);
+
+        // Verify every alternative clearing path on iOS
+        const activeSession = server.sessions.getActive()!;
+        const clearPaths: Array<{ name: string; code: string }> = [
+          { name: "uiTree", code: `await tea.openApp("com.example.A"); await tea.uiTree();` },
+          { name: "findElements", code: `await tea.openApp("com.example.B"); await tea.findElements({ matchText: "Ready" });` },
+          { name: "clickSelector", code: `await tea.openApp("com.example.C"); await tea.click({ matchText: "Ready" });` },
+          { name: "swipeWithinSelector", code: `await tea.openApp("com.example.E"); await tea.swipe({ direction: "up", within: { matchId: "list" } });` },
+          { name: "closeApp", code: `await tea.openApp("com.example.F"); await tea.closeApp("com.example.F");` },
+          { name: "openUrl", code: `await tea.openApp("com.example.G"); await tea.openUrl("https://example.com");` },
+          { name: "pressKeyHome", code: `await tea.openApp("com.example.H"); await tea.pressKey("home");` },
+        ];
+        for (const step of clearPaths) {
+          const res = await tools.get("tea_run_code")!({
+            description: `Verify ${step.name} clears pendingLaunchAppId`,
+            code: step.code,
+          });
+          expect(res.isError, `${step.name}: ${textOf(res)}`).toBe(false);
+          expect(activeSession.pendingLaunchAppId, `${step.name} should clear pendingLaunchAppId`).toBeNull();
+        }
+      } finally {
+        await server.dispose();
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+
+  it("propagates helper warnings from click/longPress/swipe and ambiguous swipe({ within }) into ActionResult, trace.jsonl, and timeline:", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-warnings-"));
+    const harness = createMockHarness();
+    const clickWarning =
+      'ambiguous: matched 2 elements (text="Submit"); acted on matchIndex=0 by default. Narrow selector or specify matchIndex if another target was intended.';
+    const longPressWarning =
+      'ambiguous: matched 3 elements (label="Item"); acted on matchIndex=0 by default. Narrow selector or specify matchIndex if another target was intended.';
+
+    const basePerform = harness.provider.perform.bind(harness.provider);
+    harness.provider.perform = async (c, op, body) => {
+      if (op === "click_element") {
+        harness.performs.push({ op, body });
+        return JSON.stringify({ ok: true, detail: "clicked", warning: clickWarning });
+      }
+      if (op === "long_press") {
+        harness.performs.push({ op, body });
+        return JSON.stringify({ ok: true, detail: "long-pressed", warning: longPressWarning });
+      }
+      if (op === "find_elements") {
+        harness.performs.push({ op, body });
+        const sel = body.selector as { index?: number | null };
+        if (sel?.index === 0) {
+          return `[1080x2400 rotation=0]\n- RecyclerView id="list" [0,200][1080,1000]`;
+        }
+        return [
+          "[1080x2400 rotation=0]",
+          '- RecyclerView id="list" [0,200][1080,1000]',
+          '- RecyclerView id="list" [0,1100][1080,1900]',
+        ].join("\n");
+      }
+      return basePerform(c, op, body);
+    };
+
+    const server = new TeaServer({
+      sessions: new SessionManager(() => harness.provider),
+    });
+    const tools = createDirectToolHandlers(server);
+
+    try {
+      const pre = await tools.get("preflight")!({
+        platform: "android",
+        goal: "Verify helper action warnings and swipe within ambiguity warning",
+        workspace_root: tmp,
+      });
+      const traceMatch = /Trace log: ([^\n]+)/.exec(textOf(pre));
+      expect(traceMatch).toBeTruthy();
+      const traceFile = traceMatch![1]!.trim();
+
+      const res = await tools.get("tea_run_code")!({
+        description: "Verify warning propagation on click, longPress, and swipe within",
+        code: `
+          const cRes = await tea.click({ matchText: "Submit" });
+          const lpRes = await tea.click({ matchLabel: "Item", longPress: true });
+          const swAmbRes = await tea.swipe({ direction: "up", within: { matchId: "list" } });
+          const swIdxRes = await tea.swipe({ direction: "up", within: { matchId: "list", matchIndex: 0 } });
+          inspect({ cRes, lpRes, swAmbRes, swIdxRes });
+        `,
+      });
+      expect(res.isError, textOf(res)).toBe(false);
+      const out = textOf(res);
+
+      // ActionResult.warning + timeline: [warning: ...]
+      expect(out).toContain(`[warning: ${clickWarning}]`);
+      expect(out).toContain(`[warning: ${longPressWarning}]`);
+      expect(out).toContain(
+        '[warning: ambiguous: matched 2 elements (id="list"); acted on matchIndex=0 by default. Narrow selector or specify matchIndex if another target was intended.]',
+      );
+      // Explicit matchIndex produces NO warning
+      expect(out).toMatch(/swIdxRes: \{ dispatched: true, detail: 'ok' \}/);
+
+      // Verify trace.jsonl captures top-level warning without truncating at 120 chars
+      const traceRows = fs
+        .readFileSync(path.join(tmp, traceFile), "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+      const clickRow = traceRows.find((r) => r.op === "click" && r.warning === clickWarning);
+      const longPressRow = traceRows.find((r) => r.op === "click" && r.warning === longPressWarning);
+      const swipeAmbRow = traceRows.find(
+        (r) => r.op === "swipe" && typeof r.warning === "string" && r.warning.includes("ambiguous: matched 2 elements"),
+      );
+      const swipeIdxRow = traceRows.find(
+        (r) => r.op === "swipe" && r.warning === undefined,
+      );
+      expect(clickRow).toBeDefined();
+      expect(longPressRow).toBeDefined();
+      expect(swipeAmbRow).toBeDefined();
+      expect(swipeIdxRow).toBeDefined();
+    } finally {
+      await server.dispose();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it("enforces click timeoutMs 0..500ms default/clamp, platform-aware typeText 2nd-arg error, and rejects stray 2nd args on openApp/pressKey", async () => {
+    for (const platform of ["android", "ios-simulator"] as const) {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), `tea-repl-args-${platform}-`));
+      const harness = createMockHarness();
+      const provider: DeviceProvider =
+        platform === "android"
+          ? harness.provider
+          : {
+              ...harness.provider,
+              platform,
+              capabilities: () => ({
+                platform,
+                supportedKeys: ["home", "enter", "backspace"],
+                supportsAppEntry: false,
+                supportsInputAppend: false,
+              }),
+            };
+      const server = new TeaServer({
+        sessions: new SessionManager(() => provider),
+      });
+      const tools = createDirectToolHandlers(server);
+
+      try {
+        await tools.get("preflight")!({
+          platform,
+          goal: `Verify selector click timeout and stray 2nd-arg guards on ${platform}`,
+          workspace_root: tmp,
+        });
+
+        const res = await tools.get("tea_run_code")!({
+          description: "Verify click timeout defaults/bounds and stray 2nd argument rejections",
+          code: `
+            await tea.click({ matchText: "Default" });
+            await tea.click({ matchText: "Explicit", timeoutMs: 300 });
+            await tea.click({ matchText: "ClampedHigh", timeoutMs: 2500 });
+            await tea.click({ matchText: "ClampedLow", timeoutMs: -50 });
+
+            const capture = async (fn: () => Promise<unknown>) => {
+              try {
+                await fn();
+                return { code: "NO_ERROR", message: "" };
+              } catch (err) {
+                const e = err as Error & { code?: string };
+                return { code: e.code ?? "NONE", message: e.message };
+              }
+            };
+
+            const typeTextObjSecond = await capture(() => (tea.typeText as any)({ text: "a" }, {}));
+            const openAppObjSecond = await capture(() => (tea.openApp as any)({ appId: "com.example.demo" }, {}));
+            const pressKeyObjSecond = await capture(() => (tea.pressKey as any)({ key: "home" }, {}));
+            inspect({ typeTextObjSecond, openAppObjSecond, pressKeyObjSecond });
+          `,
+        });
+
+        expect(res.isError, textOf(res)).toBe(false);
+        const clickTimeouts = harness.performs
+          .filter((c) => c.op === "click_element")
+          .map((c) => c.body.timeout_ms);
+        expect(clickTimeouts).toEqual([0, 300, 500, 0]);
+
+        const out = textOf(res);
+        expect(out).toContain("typeTextObjSecond: {");
+        expect(out).toContain("openAppObjSecond: {");
+        expect(out).toContain("pressKeyObjSecond: {");
+        expect(out.match(/code: 'invalid_argument'/g) ?? []).toHaveLength(3);
+
+        if (platform === "android") {
+          expect(out).toContain("tea.typeText(text, { append })");
+          expect(out).toContain("tea.openApp(appId, { entry })");
+        } else {
+          expect(out).not.toContain("{ append }");
+          expect(out).not.toContain("{ entry }");
+          expect(out).toContain("tea.typeText(text)");
+          expect(out).toContain("tea.openApp(appId)");
+        }
+        expect(out).toContain("tea.pressKey(key, { count })");
+      } finally {
+        await server.dispose();
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
     }
   }, 30_000);
 });

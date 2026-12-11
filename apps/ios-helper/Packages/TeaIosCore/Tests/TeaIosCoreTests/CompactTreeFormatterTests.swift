@@ -12,8 +12,7 @@ final class CompactTreeFormatterTests: XCTestCase {
                     elementType: "Button",
                     label: "Continue",
                     identifier: "btn_continue",
-                    frame: IosRectPt(x: 20, y: 700, width: 353, height: 50),
-                    isHittable: true
+                    frame: IosRectPt(x: 20, y: 700, width: 353, height: 50)
                 ),
             ]
         )
@@ -50,8 +49,7 @@ final class CompactTreeFormatterTests: XCTestCase {
             value: "Search",
             placeholderValue: "Search",
             identifier: "search_empty",
-            frame: IosRectPt(x: 16, y: 100, width: 361, height: 36),
-            isHittable: true
+            frame: IosRectPt(x: 16, y: 100, width: 361, height: 36)
         )
         let filledSearch = IosUiNode(
             elementType: "TextField",
@@ -59,16 +57,14 @@ final class CompactTreeFormatterTests: XCTestCase {
             placeholderValue: "Search",
             identifier: "search_filled",
             frame: IosRectPt(x: 16, y: 150, width: 361, height: 36),
-            hasFocus: true,
-            isHittable: true
+            hasFocus: true
         )
         let passwordField = IosUiNode(
             elementType: "SecureTextField",
             label: "Password",
             value: "secret",
             placeholderValue: "Enter password",
-            frame: IosRectPt(x: 16, y: 200, width: 361, height: 36),
-            isHittable: true
+            frame: IosRectPt(x: 16, y: 200, width: 361, height: 36)
         )
 
         let root = IosUiNode(
@@ -115,29 +111,25 @@ final class CompactTreeFormatterTests: XCTestCase {
             elementType: "Switch",
             label: "Wi-Fi",
             value: "1",
-            frame: IosRectPt(x: 300, y: 100, width: 51, height: 31),
-            isHittable: true
+            frame: IosRectPt(x: 300, y: 100, width: 51, height: 31)
         )
         let offSwitch = IosUiNode(
             elementType: "Switch",
             label: "Bluetooth",
             value: "0",
-            frame: IosRectPt(x: 300, y: 150, width: 51, height: 31),
-            isHittable: true
+            frame: IosRectPt(x: 300, y: 150, width: 51, height: 31)
         )
         let slider = IosUiNode(
             elementType: "Slider",
             label: "Brightness",
             value: "50%",
-            frame: IosRectPt(x: 20, y: 210, width: 353, height: 30),
-            isHittable: true
+            frame: IosRectPt(x: 20, y: 210, width: 353, height: 30)
         )
         let buttonWithDistinctTitle = IosUiNode(
             elementType: "Button",
             label: "Close dialog",
             title: "X",
-            frame: IosRectPt(x: 340, y: 40, width: 32, height: 32),
-            isHittable: true
+            frame: IosRectPt(x: 340, y: 40, width: 32, height: 32)
         )
 
         let root = IosUiNode(
@@ -207,8 +199,7 @@ final class CompactTreeFormatterTests: XCTestCase {
                     IosUiNode(
                         elementType: "Button",
                         label: "Allow",
-                        frame: IosRectPt(x: 160, y: 140, width: 140, height: 44),
-                        isHittable: true
+                        frame: IosRectPt(x: 160, y: 140, width: 140, height: 44)
                     ),
                 ]
             )
@@ -330,8 +321,7 @@ final class CompactTreeFormatterTests: XCTestCase {
             identifier: "btn_esc",
             frame: IosRectPt(x: 10, y: 20, width: 100, height: 40),
             isEnabled: false,
-            isSelected: true,
-            isHittable: false
+            isSelected: true
         )
         let win = IosWindowSnapshot(
             appId: "com.demo.esc",
@@ -394,7 +384,6 @@ final class CompactTreeFormatterTests: XCTestCase {
             elementType: "Button",
             label: "Hidden Button",
             frame: IosRectPt(x: 20, y: 100, width: 120, height: 40),
-            isHittable: true,
             isVisible: false,
             children: [
                 IosUiNode(
@@ -407,8 +396,7 @@ final class CompactTreeFormatterTests: XCTestCase {
         let visibleNode = IosUiNode(
             elementType: "Button",
             label: "Visible Button",
-            frame: IosRectPt(x: 20, y: 200, width: 120, height: 40),
-            isHittable: true
+            frame: IosRectPt(x: 20, y: 200, width: 120, height: 40)
         )
 
         let win = IosWindowSnapshot(
@@ -456,8 +444,7 @@ final class CompactTreeFormatterTests: XCTestCase {
         let payButton = IosUiNode(
             elementType: "Button",
             label: "Pay Now",
-            frame: IosRectPt(x: 20, y: 400, width: 353, height: 48),
-            isHittable: true
+            frame: IosRectPt(x: 20, y: 400, width: 353, height: 48)
         )
         let innerWrapper = IosUiNode(
             elementType: "Other",
@@ -558,8 +545,7 @@ final class CompactTreeFormatterTests: XCTestCase {
                     IosUiNode(
                         elementType: "Button",
                         label: "Save",
-                        frame: IosRectPt(x: 20, y: 100, width: 100, height: 44),
-                        isHittable: true
+                        frame: IosRectPt(x: 20, y: 100, width: 100, height: 44)
                     ),
                 ]
             )
@@ -611,5 +597,70 @@ final class CompactTreeFormatterTests: XCTestCase {
             rotation: nil
         )
         XCTAssertEqual(matchesText, "[1179x2556]")
+    }
+
+    func testDeduplicatesIdenticalBoundsGhostNodesPerWindowAndPreservesDistinctNodes() {
+        let sameRect = IosRectPt(x: 20, y: 100, width: 200, height: 44)
+        let otherRect = IosRectPt(x: 20, y: 200, width: 200, height: 44)
+
+        let ghostA = IosUiNode(
+            elementType: "Button",
+            label: "Submit",
+            identifier: "btn_submit",
+            frame: sameRect
+        )
+        // Identical ghost duplicate with a real distinct child -> duplicate collapses, child is hoisted.
+        let ghostB = IosUiNode(
+            elementType: "Button",
+            title: "Submit",
+            identifier: "btn_submit",
+            frame: sameRect,
+            children: [
+                IosUiNode(
+                    elementType: "StaticText",
+                    label: "Badge 3",
+                    frame: IosRectPt(x: 190, y: 104, width: 24, height: 24)
+                ),
+            ]
+        )
+        // Distinct-position node with identical text/type/id -> must remain untouched.
+        let distinctPos = IosUiNode(
+            elementType: "Button",
+            label: "Submit",
+            identifier: "btn_submit",
+            frame: otherRect
+        )
+
+        let appWin = IosWindowSnapshot(
+            appId: "com.demo.app",
+            type: .app,
+            layer: 1,
+            boundsPt: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+            focused: true,
+            root: IosUiNode(
+                elementType: "Application",
+                frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+                children: [ghostA, ghostB, distinctPos]
+            )
+        )
+
+        let tree = CompactTreeFormatter.format(
+            windows: [appWin],
+            screenWidthPt: 393,
+            screenHeightPt: 852,
+            scale: 2,
+            rotation: 0,
+            collapseOffscreen: true
+        )
+        let submitAtSameRectCount = tree
+            .split(separator: "\n")
+            .filter { $0.contains("Button text=\"Submit\" id=\"btn_submit\" [40,200][440,288]") }
+            .count
+        XCTAssertEqual(submitAtSameRectCount, 1, "Ghost duplicate at identical bounds must collapse:\n\(tree)")
+        XCTAssertTrue(tree.contains("StaticText text=\"Badge 3\""), "Children of collapsed ghost must be preserved:\n\(tree)")
+        XCTAssertTrue(
+            tree.contains("Button text=\"Submit\" id=\"btn_submit\" [40,400][440,488]"),
+            "Distinct-position node with identical text must be preserved:\n\(tree)"
+        )
     }
 }

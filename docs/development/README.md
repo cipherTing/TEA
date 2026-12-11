@@ -13,8 +13,8 @@ TEA（Test Engineer Anything）：面向 App 的自动化测试与操作框架�
 | 部分 | 位置 | 职责 |
 |---|---|---|
 | TEA MCP | `mcp_server/` | 对 Agent 暴露 **5 个顶层工具**（`preflight`、`landing`、`tea_get_api_reference`、`tea_run_code`、`tea_reset`），统一纯 `content[]` 返回协议（无 `outputSchema` / `structuredContent`），内置隔离持久 TS/JS 代码运行器与 `TeaKernel` 内核（会话、观察、动作、应用生命周期、视觉定位与本地 App Map 查询） |
-| 测试 APK | `apps/android-helper/` | 无头纯原生设备侧执行层（无 Activity/AndroidX/Compose/前台通知）：无障碍能力、手势、截图与紧凑树 dump（始终剔除无障碍覆盖层，默认保留全部应用窗口、弹窗、权限框、输入法与聚焦的系统面板、仅剔除未聚焦的系统窗口如常驻状态栏/导航栏，多窗口 Z-order 排序与 `[window ...]` 头、方向性 `clipped=<edges>` 与 `... off-screen <dir>` 折叠，不对外输出 `scroll=`/`scrollable`） |
-| iOS Helper | `apps/ios-helper/` | 100% 自研 iOS 原生 XCTest 执行层（`Packages/TeaIosCore` 含 `WindowPartitioner`/`OcclusionChecker`/`TransientEventBuffer`/`PointerGesturePlanner`/`SnapshotPolicy`、`Host/`、模块化 `Runner/` 含 `XCTestDriver`/`EventSynthesizer`/`SnapshotEngine`/`AppAndAlertObserver`/`DeviceMediaAndSystem`、`TeaIosHelper.xcodeproj`、`scripts/build-simulator.sh` 与未签名真机打包脚本 `scripts/build-device-unsigned.sh`）：环回/USB 转发 HTTP 协议（16 条路由）、`XCAXClient_iOS` IPC 有界快照与 `accessibilityDeadline` 探测、`XCPointerEventPath` 单通道触控与文本合成、设备内 JPEG 截屏、纯派发剪贴板、URL 打开、应用终止、iOS 18+ 独立系统权限弹窗归并、锁屏检测与 `.ips` Crash/Watchdog 诊断（运行时 `PlatformSchema` 开放 `"ios-simulator"` 与 `"ios-device"`，归档层统一收口为 `-ios`） |
+| 测试 APK | `apps/android-helper/` | 无头纯原生设备侧执行层（无 Activity/AndroidX/Compose/前台通知）：无障碍能力、手势、`BAD_REQUEST` → HTTP 400、纯已聚焦 `POST /text`（`service.findFocus(FOCUS_INPUT)` 跨多窗口精准查焦点 + `ACTION_SET_TEXT`）、`click(selector)` 默认 `0ms`（上限 `500ms`）、IME Z 层级遮挡修正、同边界幽灵节点去重与多匹配默认 `index=0` 告警、全屏截图（独立 `screenshotExecutor`）与紧凑树 dump（始终剔除无障碍覆盖层，默认保留全部应用窗口、弹窗、权限框、输入法与聚焦的系统面板、仅剔除未聚焦的系统窗口如常驻状态栏/导航栏，多窗口 Z-order 排序与 `[window ...]` 头、方向性 `clipped=<edges>` 与 `... off-screen <dir>` 折叠，不对外输出 `scroll=`/`scrollable`） |
+| iOS Helper | `apps/ios-helper/` | 轻量 Swift XCTest 无 Token 环回 HTTP/串行协议壳（产物名 **`TeaHelper`**，`dev.tea.helper.*`，`/ping` 返回 `service: "tea-helper"` 且省略 `tokenSet`）+ 内嵌固定版本 `WebDriverAgentLib.framework` 核心设备引擎（构建期经 `scripts/ensure-wda.sh` 按需拉取缓存，由 `TEAWDABridge` 直接委托，不启动 `FBWebServer`，详见 `helper-protocol.md` 与 `storage.md`；含 `Packages/TeaIosCore`、`Host/`、`Runner/`、`TeaHelper.xcodeproj`、`scripts/build-simulator.sh` 与 `scripts/build-device-unsigned.sh`）：严格 `127.0.0.1` 环回/USB 转发 HTTP 协议（17 条路由，含非阻塞 `GET /accessibility_ready` 与仅限 `kAXErrorServerNotFound`/冷启动未就绪的 `app_not_ready` 快速拦截，`kAXErrorIPCTimeout` 如实报 `timeout`，零隐式降级且全路由返回语义原因 + 简短错误名的纯事实 `detail`，含 `/text` → `set_text_failed`、`/key` → `key_failed`）、`preflight` 启动前清理旧 Runner 与 `landing`/`dispose()` 异步等待进程退出（零后台 Runner 残留）、WDA `FBFailureProofTestCase` 与 `FBConfiguration` 空闲静音、`FBXCAXClientProxy` 直连 AX 快照与短超时（`.focused` 仅读 `hasKeyboardFocus`，模拟器与真机 `.xctestrun` 均设 `SystemAttachmentLifetime`/`UserAttachmentLifetime = keepNever` + `DisableDiagnosticScreenshots`）+ 后置遍历预算、无阻塞 `GET /state`、`GET /tree` 原子 `X-Tea-Active-App` 头、`click(selector)` 默认 `0ms`（上限 `500ms`）与 Host `10_000ms` HTTP 预算基线、同边界幽灵节点去重与多匹配默认 `index=0` 告警、仅屏内可见 `ime` 键盘判定、WDA `FBTouchAction`/`FBXCTestDaemonsProxy` 触控与纯已聚焦 `FBTypeText` 文本输入、`FBScreenshot` + 委托 WDA `FBImageProcessor` 方向归一 JPEG 截屏、`FBPasteboard` 纯派发剪贴板、`XCUIDevice+FBHelpers` URL/Home 键、诚实报错应用终止、iOS 18+ 独立系统权限弹窗归并、锁屏检测与 `.ips` Crash/Watchdog 诊断（运行时 `PlatformSchema` 开放 `"ios-simulator"` 与 `"ios-device"`，归档层统一收口为 `-ios`） |
 | Jev 集成与兼容层 | `mcp_server/src/jev/`、`vision.ts` | 内置 `adapter/` 统一适配官方 `@typesafe-ai/sdk`（`typesafe`）与 `@openrouter/sdk`（`openrouter`），负责图片缩放校验、预览头注入与 `tea.fastFindByImage` 亚秒级纯视觉元素定位（单目标快捷或 1..8 并发命名目标，复用 `ScreenshotHandle` 并直连 `tea.click`） |
 | 任务目录 | `mcp_server/src/run-dir.ts` | 创建本轮任务目录，保存全链路 `trace.jsonl`、`shots/` 实拍截图、`trees/` 界面树快照与 `logs/` 崩溃/ANR/Watchdog 日志（`landing` 与会话替换均永久留存） |
 | TEA Skill | `skills/tea/` | 整合开场测试方案确认门、5 工具 + `tea_run_code` 测试执行、三层观察与遇阻询问流程及结果交付（档案维护直接引用 `tea-archive`，`tea.*` 签名与编排模式由 `tea_get_api_reference` 提供单一真源） |
@@ -24,8 +24,8 @@ TEA（Test Engineer Anything）：面向 App 的自动化测试与操作框架�
 
 ## 当前状态
 
-- MCP 顶层工具：**5 个**（内含 `tea_run_code` 全局 `tea.*` 18 个异步方法，见 `mcp.md`）
-- helper 协议：Android 为 HTTP over `adb forward`（18 条路由），iOS 模拟器与真机共享 HTTP 协议（分别经本地环回与纯 Node.js `/var/run/usbmuxd` 转发，16 条路由），见 `helper-protocol.md`
+- MCP 顶层工具：**5 个**（内含 `tea_run_code` 全局 `tea.*` 19 个异步方法：18 个通用 + iOS 专属 `isAccessibilityReady`，见 `mcp.md`）
+- helper 协议：Android 为 HTTP over `adb forward`（18 条路由），iOS 模拟器与真机共享 HTTP 协议（分别经本地环回与纯 Node.js `/var/run/usbmuxd` 转发，17 条路由），见 `helper-protocol.md`
 - 工作目录与运行配置，见 `storage.md`
 - helper 侧已实现但未暴露到 MCP 的动作：`double_tap` / `drag` / `pinch`
 - 调用者文档：`skills/tea/` 负责测试执行、探索与结果交付，`skills/tea-archive/` 独立负责 App 档案建档、维护与整理。地图与探索方法平台中立，执行端的已支持范围仍见 MCP 工具说明。
@@ -37,7 +37,7 @@ TEA（Test Engineer Anything）：面向 App 的自动化测试与操作框架�
 |---|---|
 | `architecture.md` | 执行框架的职责、数据流和失败处理 |
 | `mcp.md` | MCP 工具清单：入参、默认值、返回值、行为约定 |
-| `helper-protocol.md` | MCP ↔ Android APK / iOS Helper 的 HTTP 协议：鉴权、路由、错误码、截图、手势 |
+| `helper-protocol.md` | MCP ↔ Android APK / iOS Helper 的 HTTP 协议：鉴权（Android Token / iOS 环回无 Token）、路由、错误码、截图、手势 |
 | `storage.md` | 工作目录、任务文件与环境变量 |
 | `repo-layout.md` | 仓库结构与分层 |
 | `decisions.md` | 已确认决策、明确不做项、待做、待定 |

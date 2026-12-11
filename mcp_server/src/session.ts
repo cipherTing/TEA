@@ -53,7 +53,6 @@ export class Session {
   readonly trackedPackages: Set<string>;
   readonly observedPages = new Set<string>();
   readonly warnings: string[];
-  readonly setupNotes: readonly string[];
 
   currentPage: string | null = null;
   eventBaselinePage: string | null = null;
@@ -63,6 +62,7 @@ export class Session {
   eventWatermarkMs: number;
   clockOffsetMs: number;
   lastUiTreeFinishedAtMs: number | null = null;
+  pendingLaunchAppId: string | null = null;
   activeRunCodeId: number | null = null;
   closed = false;
 
@@ -85,7 +85,6 @@ export class Session {
     trackedPackages: Set<string>;
     epochMs: number;
     warnings: string[];
-    setupNotes?: readonly string[];
   }) {
     this.id = opts.id;
     this.platform = opts.platform;
@@ -96,7 +95,6 @@ export class Session {
     this.goal = opts.goal;
     this.trackedPackages = opts.trackedPackages;
     this.warnings = opts.warnings;
-    this.setupNotes = opts.setupNotes ? [...opts.setupNotes] : [];
     this.timeline = new TimelineBuffer();
     this.observation = new ObservationState();
     this.crashWatermarkMs = opts.epochMs;
@@ -160,6 +158,7 @@ export class Session {
   close(): Promise<void> {
     if (this.closed) return this.disposePromise ?? Promise.resolve();
     this.closed = true;
+    this.pendingLaunchAppId = null;
     this.issuedShots.clear();
     this.closeController.abort(new Error("Session closed"));
     try {
@@ -202,6 +201,16 @@ export class Session {
     if (base) {
       this.trackedPackages.add(base);
     }
+  }
+
+  markPendingLaunch(appId: string): void {
+    if (!isIosPlatform(this.platform)) return;
+    const trimmed = appId.trim();
+    this.pendingLaunchAppId = trimmed.length > 0 ? trimmed : null;
+  }
+
+  clearPendingLaunch(): void {
+    this.pendingLaunchAppId = null;
   }
 
   /** Update live observed foreground page (Android) or app (iOS) without mutating the transition baseline. */
@@ -552,13 +561,7 @@ export class SessionManager {
           throw DeviceError.timeout("Preflight cancelled.");
         }
 
-        const warnings: string[] = [];
-        if (replacedRunDir !== null) {
-          warnings.push(
-            `Replaced unclosed prior session (${replacedRunDir}); its run records were preserved.`,
-          );
-        }
-        warnings.push(...prepareResult.warnings);
+        const warnings = [...prepareResult.warnings];
 
         let epochMs: number;
         try {
@@ -588,7 +591,6 @@ export class SessionManager {
           trackedPackages: new Set<string>(),
           epochMs,
           warnings,
-          setupNotes: prepareResult.setupNotes,
         });
 
         try {

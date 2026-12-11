@@ -118,7 +118,7 @@ App 档案以纯 Markdown 与 Wikilink 保存，可直接用 Obsidian 打开成�
 
 ## 安装与上手
 
-**环境要求**：Node.js `>= 22` · Android 需 `adb`（无需安装 JDK 或 Android SDK）；iOS（模拟器与真机）需 macOS + Xcode（真机另需本机签名证书与 `.mobileprovision`；可选：Python 3，用于运行档案校验脚本）
+**环境要求**：Node.js `>= 22` · Android 需 `adb`（无需安装 JDK 或 Android SDK）；iOS（模拟器与真机）需 macOS + Xcode（首次源码构建 iOS Helper 会自动拉取并缓存固定版本 `appium/WebDriverAgent`，离线可通过 `TEA_WDA_DIR` 指定本地副本；真机另需本机签名证书与 `.mobileprovision`；可选：Python 3，用于运行档案校验脚本）
 
 > [!NOTE]
 > `tea-mcp` 已内置签名后的 Android Helper APK；首次为设备准备或升级三端 Helper（Android / iOS 模拟器 / iOS 真机）时，运行 `node <tea_skill_dir>/scripts/setup-helper.mjs --platform <platform>`（源码仓库内路径为 `skills/tea/scripts/setup-helper.mjs`）即可查看实时进度并完成构建/重签/安装，`preflight` 保持轻量化校验与连接。
@@ -151,7 +151,7 @@ App 档案以纯 Markdown 与 Wikilink 保存，可直接用 Obsidian 打开成�
 | `JEV_BASE_URL` | 否 | 服务地址（System One 格式填 `https://api.typesafe.ai`；OpenRouter 填 `https://openrouter.ai`） |
 | `JEV_MODEL` | 否 | 模型名称（System One 格式填 `jev-latest`；OpenRouter 填 `typesafe/jev-latest`） |
 
-*iOS 模拟器与真机可选环境变量（`TEA_IOS_HELPER_CACHE_DIR`、`TEA_IOS_HELPER_IPA`、`TEA_IOS_PROVISIONING_PROFILE`、`TEA_IOS_DEVICE_LAUNCH_MODE`）及自动探测规则见 [工作目录与运行配置](docs/development/storage.md)。*
+*iOS 模拟器与真机可选环境变量（`TEA_IOS_HELPER_CACHE_DIR`、`TEA_IOS_HELPER_DIR`、`TEA_WDA_CACHE_DIR`、`TEA_WDA_DIR`、`TEA_IOS_HELPER_IPA`、`TEA_IOS_PROVISIONING_PROFILE`、`TEA_IOS_DEVICE_LAUNCH_MODE`）及自动探测规则见 [工作目录与运行配置](docs/development/storage.md)。*
 
 <details>
 <summary>其他客户端配置（Claude Code、VS Code、Codex CLI、OpenCode）</summary>
@@ -207,13 +207,15 @@ unzip tea-skills-v0.1.1.zip -d ~/.claude/skills/
 <details>
 <summary>从源码构建（面向开发者）</summary>
 
-需要 Node.js `>= 22`、JDK 17 与 Android SDK：
+需要 Node.js `>= 22`、JDK 17 与 Android SDK（iOS 需 macOS + Xcode；构建脚本会自动运行 `ensure-wda.sh` 拉取并缓存固定版本 `appium/WebDriverAgent` `v16.15.3` 至 `~/.TEA/cache/WebDriverAgent/v16.15.3`，离线可设 `TEA_WDA_DIR=/path/to/WebDriverAgent`）：
 
 ```bash
 git clone https://github.com/cipherTing/TEA.git && cd TEA
 npm install && npm run build
 cd apps/android-helper && ./gradlew assembleRelease && cd ../..
-# 可选（macOS，如需 iOS 真机）：构建未签名 arm64 Helper .ipa
+# 可选（macOS，如需 iOS 模拟器）：构建模拟器 Helper（自动执行 ensure-wda.sh）
+# bash apps/ios-helper/scripts/build-simulator.sh
+# 可选（macOS，如需 iOS 真机）：构建未签名 arm64 Helper .ipa（自动执行 ensure-wda.sh）
 # bash apps/ios-helper/scripts/build-device-unsigned.sh
 npm link --workspace=tea-mcp
 cp -R skills/tea skills/tea-archive ~/.claude/skills/
@@ -279,8 +281,8 @@ cp -R skills/tea skills/tea-archive ~/.claude/skills/
 | 平台 | 运行时 `platform` | 状态 | 说明 |
 |---|---|---|---|
 | **Android** | `android` | ![已可用](https://img.shields.io/badge/已可用-10B981?style=flat-square) | API 26+，内置签名 Helper APK，通过 `setup-helper.mjs` 安装/升级、`preflight` 轻量校验连接 |
-| **iOS 模拟器** | `ios-simulator` | ![已可用](https://img.shields.io/badge/已可用-10B981?style=flat-square) | macOS + Xcode，经 `setup-helper.mjs` 按源码哈希构建并预装至目标模拟器、`preflight` 轻量拉起 XCTest Runner（与真机共享 `-ios` 档案） |
-| **iOS 真机** | `ios-device` | ![已可用](https://img.shields.io/badge/已可用-10B981?style=flat-square) | macOS + Xcode，经 `setup-helper.mjs` 基于未签名 `arm64` `.ipa` 与 `.mobileprovision` 原地重签并装机，`preflight` 只读校验后经纯 Node.js `usbmuxd` 转发与 `xcrun devicectl` 拉起（与模拟器共享 `-ios` 档案） |
+| **iOS 模拟器** | `ios-simulator` | ![已可用](https://img.shields.io/badge/已可用-10B981?style=flat-square) | macOS + Xcode，经 `setup-helper.mjs` 自动拉取缓存 `WebDriverAgentLib` 并按源码哈希构建预装至目标模拟器、`preflight` 轻量拉起 XCTest Runner（与真机共享 `-ios` 档案） |
+| **iOS 真机** | `ios-device` | ![已可用](https://img.shields.io/badge/已可用-10B981?style=flat-square) | macOS + Xcode，经 `setup-helper.mjs` 基于内嵌 `WebDriverAgentLib` 的未签名 `arm64` `.ipa` 与 `.mobileprovision` 由内向外原地重签并装机，`preflight` 只读校验后经纯 Node.js `usbmuxd` 转发与 `xcrun devicectl` 拉起（与模拟器共享 `-ios` 档案） |
 
 <details>
 <summary>速查手册：5 个 MCP 工具与 <code>tea.*</code> 脚本 API</summary>
@@ -291,8 +293,8 @@ cp -R skills/tea skills/tea-archive ~/.claude/skills/
 |---|---|
 | **会话信息** | `tea.getCapabilities()` |
 | **应用与链接** | `tea.listApps()`、`tea.openApp()`、`tea.openUrl()`、`tea.closeApp()` |
-| **观察与等待** | `tea.uiTree()`、`tea.findElements()`、`tea.screenshot()`、`tea.waitTransient()` |
-| **交互操作** | `tea.click()`、`tea.inputText()`、`tea.setClipboard()`、`tea.swipe()`、`tea.pressKey()` |
+| **观察与等待** | `tea.uiTree()`、`tea.findElements()`、`tea.screenshot()`、`tea.waitTransient()`、`tea.isAccessibilityReady()` *（仅 iOS）* |
+| **交互操作** | `tea.click()`、`tea.typeText()`、`tea.setClipboard()`、`tea.swipe()`、`tea.pressKey()` |
 | **视觉定位** | `tea.fastFindByImage()` *（可选，需配置 `JEV_*`）* |
 | **档案查询** | `tea.map.overview()`、`tea.map.inspect()`、`tea.map.route()` |
 | **辅助函数** | `parseTree(snap)`、`inspect(...values)`、`console.*`、`setTimeout` / `clearTimeout` |
@@ -314,6 +316,6 @@ cp -R skills/tea skills/tea-archive ~/.claude/skills/
 
 ---
 
-**致谢**：特别感谢 **DSH 的 CUA（Computer Use Agent）** 项目，TEA 的 `run_code` 脚本编排与按需 `inspect(...)` 工作流深受其启发。
+**致谢**：特别感谢 **DSH 的 CUA（Computer Use Agent）** 项目，TEA 的 `run_code` 脚本编排与按需 `inspect(...)` 工作流深受其启发；同时感谢 **Appium [WebDriverAgent](https://github.com/appium/WebDriverAgent)** 项目，iOS Helper 构建期通过 `ensure-wda.sh` 按固定版本拉取并内嵌其 `WebDriverAgentLib`（不向本仓库提交源码，也不启动 `FBWebServer`）。
 
-**开源协议**：[Apache License 2.0](LICENSE)
+**开源协议**：[Apache License 2.0](LICENSE)（iOS Helper 构建期按需拉取链接的第三方组件 `WebDriverAgentLib` 采用 [BSD-3-Clause](https://github.com/appium/WebDriverAgent/blob/master/LICENSE) 协议，Copyright © 2015-present Facebook, Inc.）

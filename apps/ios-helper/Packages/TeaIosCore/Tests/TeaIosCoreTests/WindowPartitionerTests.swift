@@ -48,7 +48,8 @@ final class WindowPartitionerTests: XCTestCase {
         )
 
         XCTAssertEqual(partition.keyboards.count, 1)
-        XCTAssertEqual(partition.keyboards[0].screenFramePt, IosRectPt(x: 2, y: 564, width: 393, height: 291))
+        // Clipped strictly to the 393x852 screen viewport (x=2..393 => w=391, y=564..852 => h=288).
+        XCTAssertEqual(partition.keyboards[0].screenFramePt, IosRectPt(x: 2, y: 564, width: 391, height: 288))
         XCTAssertEqual(partition.keyboards[0].node.crossProcessWindowOffset, IosPointPt(x: 2, y: 564))
 
         XCTAssertEqual(partition.blockingOverlays.count, 1)
@@ -113,10 +114,110 @@ final class WindowPartitionerTests: XCTestCase {
             children: [contentWindow, kbWindow]
         )
 
-        let (cleaned, keyboards) = WindowPartitioner.extractKeyboards(from: app)
+        let (cleaned, keyboards) = WindowPartitioner.extractKeyboards(
+            from: app,
+            screenWidthPt: 393,
+            screenHeightPt: 852
+        )
         XCTAssertEqual(keyboards.count, 1)
         XCTAssertEqual(cleaned?.children.count, 1)
         XCTAssertEqual(cleaned?.children[0].children.first?.label, "Submit")
+    }
+
+    func testExtractKeyboardsIgnoresOffscreenHardwareKeyboardAndFullScreenWrapper() {
+        // Case 1: Hardware keyboard attached — Keyboard container is full-screen (or below screen)
+        // while all Key descendants lie off-screen below the 402x874 viewport.
+        let offscreenKeys = [
+            IosUiNode(elementType: "Key", label: "q", frame: IosRectPt(x: 4, y: 880, width: 36, height: 42)),
+            IosUiNode(elementType: "Key", label: "w", frame: IosRectPt(x: 44, y: 880, width: 36, height: 42)),
+            IosUiNode(elementType: "Button", label: "return", frame: IosRectPt(x: 310, y: 1050, width: 88, height: 42)),
+        ]
+        let fullScreenHiddenKb = IosUiNode(
+            elementType: "Keyboard",
+            frame: IosRectPt(x: 0, y: 0, width: 402, height: 874),
+            children: offscreenKeys
+        )
+        let belowViewportHiddenKb = IosUiNode(
+            elementType: "Keyboard",
+            frame: IosRectPt(x: 0, y: 874, width: 402, height: 291),
+            children: offscreenKeys
+        )
+        let app = IosUiNode(
+            elementType: "Application",
+            frame: IosRectPt(x: 0, y: 0, width: 402, height: 874),
+            children: [
+                IosUiNode(
+                    elementType: "Window",
+                    frame: IosRectPt(x: 0, y: 0, width: 402, height: 874),
+                    children: [
+                        IosUiNode(elementType: "TextField", frame: IosRectPt(x: 20, y: 200, width: 362, height: 44), hasFocus: true),
+                    ]
+                ),
+                IosUiNode(
+                    elementType: "Window",
+                    frame: IosRectPt(x: 0, y: 0, width: 402, height: 874),
+                    children: [fullScreenHiddenKb]
+                ),
+                IosUiNode(
+                    elementType: "Window",
+                    frame: IosRectPt(x: 0, y: 874, width: 402, height: 291),
+                    children: [belowViewportHiddenKb]
+                ),
+            ]
+        )
+
+        let (cleaned, keyboards) = WindowPartitioner.extractKeyboards(
+            from: app,
+            screenWidthPt: 402,
+            screenHeightPt: 874
+        )
+        XCTAssertTrue(keyboards.isEmpty, "Off-screen hardware keyboard must not be reported as visible IME")
+        // Emptied keyboard windows must still be stripped from app window.
+        XCTAssertEqual(cleaned?.children.count, 1)
+        XCTAssertEqual(cleaned?.children[0].children.first?.elementType, "TextField")
+
+        // Case 2: Visible software keyboard inside a full-screen container — IME bounds must be computed
+        // from visible on-screen keys/content, NOT the full-screen container.
+        let visibleSoftwareKb = IosUiNode(
+            elementType: "Keyboard",
+            frame: IosRectPt(x: 0, y: 0, width: 402, height: 874),
+            children: [
+                IosUiNode(elementType: "Other", frame: IosRectPt(x: 0, y: 0, width: 402, height: 874)),
+                IosUiNode(elementType: "Key", label: "q", frame: IosRectPt(x: 4, y: 580, width: 36, height: 42)),
+                IosUiNode(elementType: "Button", label: "return", frame: IosRectPt(x: 310, y: 780, width: 88, height: 42)),
+            ]
+        )
+        let appWithSoftKb = IosUiNode(
+            elementType: "Application",
+            frame: IosRectPt(x: 0, y: 0, width: 402, height: 874),
+            children: [
+                IosUiNode(
+                    elementType: "Window",
+                    frame: IosRectPt(x: 0, y: 0, width: 402, height: 874),
+                    children: [visibleSoftwareKb]
+                ),
+            ]
+        )
+        let (_, softKeyboards) = WindowPartitioner.extractKeyboards(
+            from: appWithSoftKb,
+            screenWidthPt: 402,
+            screenHeightPt: 874
+        )
+        XCTAssertEqual(softKeyboards.count, 1)
+        XCTAssertEqual(softKeyboards[0].screenFramePt, IosRectPt(x: 4, y: 580, width: 394, height: 242))
+
+        // Case 3: SpringBoard also rejects off-screen keyboards.
+        let sbWithHiddenKb = IosUiNode(
+            elementType: "Application",
+            frame: IosRectPt(x: 0, y: 0, width: 402, height: 874),
+            children: [belowViewportHiddenKb]
+        )
+        let sbPartition = WindowPartitioner.partitionSpringBoardNode(
+            sbWithHiddenKb,
+            screenWidthPt: 402,
+            screenHeightPt: 874
+        )
+        XCTAssertTrue(sbPartition.keyboards.isEmpty)
     }
 
     func testContainsLockScreenMarkerDetectsCoverSheetAndDateViewAndIgnoresHiddenOrHome() {
@@ -224,16 +325,7 @@ final class WindowPartitionerTests: XCTestCase {
         XCTAssertTrue(part.banners.isEmpty)
     }
 
-    func testUtilityHelpersFocusCenterAndUnionRect() {
-        let focusedTree = IosUiNode(
-            elementType: "Group",
-            frame: IosRectPt(x: 0, y: 0, width: 100, height: 50),
-            children: [
-                IosUiNode(elementType: "TextField", frame: IosRectPt(x: 0, y: 0, width: 100, height: 50), hasFocus: true),
-            ]
-        )
-        XCTAssertTrue(WindowPartitioner.hasFocusInSubtree(focusedTree))
-
+    func testUtilityHelpersCenterAndUnionRect() {
         let center = WindowPartitioner.clampedCenterPx(of: PixelBounds(left: 10, top: 20, right: 11, bottom: 21))
         XCTAssertEqual(center.0, 10)
         XCTAssertEqual(center.1, 20)

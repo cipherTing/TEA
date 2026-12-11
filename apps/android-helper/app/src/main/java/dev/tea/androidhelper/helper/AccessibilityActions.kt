@@ -30,8 +30,26 @@ internal data class ElementMatch(
     }
 }
 
+internal data class SelectedElement(
+    val match: ElementMatch,
+    val warning: String? = null,
+) {
+    fun dispose() {
+        match.dispose()
+    }
+}
+
+internal sealed interface SelectorPickResult<out T> {
+    data class Selected<T>(val match: T, val warning: String? = null) : SelectorPickResult<T>
+    data class Retryable(val matchCount: Int) : SelectorPickResult<Nothing>
+}
+
 /** Fresh queries over the device's native accessibility hierarchy. */
 internal object AccessibilityActions {
+    private const val AMBIGUITY_WARNING_PREVIEW_LIMIT = 4
+    internal const val DEFAULT_CLICK_TIMEOUT_MS = 0L
+    internal const val MAX_CLICK_TIMEOUT_MS = 500L
+
     fun validate(selector: ElementSelector) {
         val hasFilter = listOf(
             selector.id,
@@ -69,9 +87,6 @@ internal object AccessibilityActions {
         val info: AnchorNodeInfo,
     )
 
-    fun find(service: AccessibilityService, selector: ElementSelector): List<ElementMatch> =
-        findOutcome(service, selector).matches
-
     internal fun findOutcome(service: AccessibilityService, selector: ElementSelector): FindOutcome {
         validate(selector)
         val matcher = SelectorMatcher(selector)
@@ -102,7 +117,7 @@ internal object AccessibilityActions {
                         out = result,
                     )
                 }
-                return FindOutcome(matches = result, anchorCount = null)
+                return FindOutcome(matches = deduplicateElementMatches(result), anchorCount = null)
             }
 
             val captured = mutableListOf<CapturedNode>()
@@ -139,7 +154,7 @@ internal object AccessibilityActions {
                                 ),
                             )
                         }
-                        FindOutcome(matches = out, anchorCount = res.anchorCount)
+                        FindOutcome(matches = deduplicateElementMatches(out), anchorCount = res.anchorCount)
                     }
                 }
             } finally {
@@ -217,49 +232,127 @@ internal object AccessibilityActions {
         }
     }
 
+    private fun deduplicateElementMatches(matches: List<ElementMatch>): List<ElementMatch> =
+        deduplicateByGhostKey(
+            items = matches,
+            keyOf = { match ->
+                GhostNodeKey.from(
+                    windowId = match.windowId,
+                    className = match.node.className,
+                    text = match.node.rangeInfo?.current?.toString() ?: match.node.text,
+                    label = match.node.contentDescription,
+                    resourceId = match.node.viewIdResourceName,
+                    left = match.bounds.left,
+                    top = match.bounds.top,
+                    right = match.bounds.right,
+                    bottom = match.bounds.bottom,
+                )
+            },
+            dispose = ElementMatch::dispose,
+        )
+
+    internal fun buildAmbiguousWarning(
+        selector: ElementSelector,
+        totalMatches: Int,
+        sampleDescriptions: List<String>,
+    ): String {
+        val shown = sampleDescriptions.take(AMBIGUITY_WARNING_PREVIEW_LIMIT)
+        val preview = shown.mapIndexed { i, desc -> "[$i] $desc" }.joinToString("; ")
+        val remaining = (totalMatches - shown.size).coerceAtLeast(0)
+        val more = if (remaining > 0) "; +$remaining more" else ""
+        val detailPart = if (preview.isNotEmpty()) " ($preview$more)" else ""
+        return "ambiguous: matched $totalMatches elements for ${selector.describe()}$detailPart; " +
+            "acted on matchIndex=0 by default. Narrow selector or specify matchIndex if another target was intended."
+    }
+
+    internal fun <T> pickMatch(
+        matches: List<T>,
+        selector: ElementSelector,
+        describeMatch: (T) -> String,
+        dispose: (T) -> Unit = {},
+    ): SelectorPickResult<T> {
+        val index = selector.index
+        if (index == null) {
+            if (matches.isEmpty()) return SelectorPickResult.Retryable(matchCount = 0)
+            if (matches.size == 1) return SelectorPickResult.Selected(match = matches[0])
+            val selected = matches[0]
+            val warning = buildAmbiguousWarning(
+                selector = selector,
+                totalMatches = matches.size,
+                sampleDescriptions = matches.take(AMBIGUITY_WARNING_PREVIEW_LIMIT).map(describeMatch),
+            )
+            for (i in 1 until matches.size) {
+                dispose(matches[i])
+            }
+            return SelectorPickResult.Selected(match = selected, warning = warning)
+        }
+        if (index < matches.size) {
+            val selected = matches[index]
+            matches.forEachIndexed { i, match -> if (i != index) dispose(match) }
+            return SelectorPickResult.Selected(match = selected)
+        }
+        matches.forEach(dispose)
+        return SelectorPickResult.Retryable(matchCount = matches.size)
+    }
+
+    internal suspend fun <T> awaitSelected(
+        selector: ElementSelector,
+        timeoutMs: Long = DEFAULT_CLICK_TIMEOUT_MS,
+        pollIntervalMs: Long = 100L,
+        nowMs: () -> Long = { android.os.SystemClock.uptimeMillis() },
+        sleepMs: suspend (Long) -> Unit = { kotlinx.coroutines.delay(it) },
+        find: () -> Pair<List<T>, Int?>,
+        describeMatch: (T) -> String,
+        dispose: (T) -> Unit = {},
+        buildNotFound: (timeout: Long, anchorCount: Int?) -> String,
+    ): SelectorPickResult.Selected<T> {
+        validate(selector)
+        val timeout = timeoutMs.coerceIn(0L, MAX_CLICK_TIMEOUT_MS)
+        val deadline = nowMs() + timeout
+        while (true) {
+            val (matches, anchorCount) = find()
+            when (val picked = pickMatch(matches, selector, describeMatch, dispose)) {
+                is SelectorPickResult.Selected -> return picked
+                is SelectorPickResult.Retryable -> {
+                    if (nowMs() >= deadline) {
+                        val lastCount = picked.matchCount
+                        val reason = if (lastCount == 0) {
+                            buildNotFound(timeout, anchorCount)
+                        } else if (timeout == 0L) {
+                            "index ${selector.index} is not available: $lastCount element(s) match ${selector.describe()}."
+                        } else {
+                            "index ${selector.index} is not available: $lastCount element(s) match ${selector.describe()} after ${timeout}ms."
+                        }
+                        throw HelperCommandException(
+                            if (lastCount == 0) ErrorCode.ELEMENT_NOT_FOUND else ErrorCode.ELEMENT_INDEX_OUT_OF_RANGE,
+                            reason,
+                        )
+                    }
+                    sleepMs(pollIntervalMs)
+                }
+            }
+        }
+    }
+
     suspend fun awaitOne(
         service: AccessibilityService,
         selector: ElementSelector,
-        timeoutMs: Long,
-    ): ElementMatch {
-        validate(selector)
-        val timeout = timeoutMs.coerceIn(0L, 30_000L)
-        val deadline = android.os.SystemClock.uptimeMillis() + timeout
-        while (true) {
-            val outcome = findOutcome(service, selector)
-            val matches = outcome.matches
-            val lastCount = matches.size
-            val index = selector.index
-            if (index == null && matches.size == 1) return matches.single()
-            if (index == null && matches.size > 1) {
-                val sample = matches.take(8).mapIndexed { i, match ->
-                    "  [$i] ${describe(match)}"
-                }.joinToString("\n")
-                matches.forEach(ElementMatch::dispose)
-                throw HelperCommandException(
-                    ErrorCode.AMBIGUOUS_ELEMENT,
-                    "${matches.size} elements match ${selector.describe()}; the target is ambiguous.\n$sample",
-                )
-            }
-            if (index != null && index < matches.size) {
-                val selected = matches[index]
-                matches.forEachIndexed { i, match -> if (i != index) match.dispose() }
-                return selected
-            }
-            matches.forEach(ElementMatch::dispose)
-            if (android.os.SystemClock.uptimeMillis() >= deadline) {
-                val reason = if (lastCount == 0) {
-                    notFoundMessage(service, selector, timeout, outcome.anchorCount)
-                } else {
-                    "index $index is not available: ${lastCount} element(s) match ${selector.describe()} after ${timeout}ms."
-                }
-                throw HelperCommandException(
-                    if (lastCount == 0) ErrorCode.ELEMENT_NOT_FOUND else ErrorCode.ELEMENT_INDEX_OUT_OF_RANGE,
-                    reason,
-                )
-            }
-            kotlinx.coroutines.delay(100L)
-        }
+        timeoutMs: Long = DEFAULT_CLICK_TIMEOUT_MS,
+    ): SelectedElement {
+        val picked = awaitSelected(
+            selector = selector,
+            timeoutMs = timeoutMs,
+            find = {
+                val outcome = findOutcome(service, selector)
+                outcome.matches to outcome.anchorCount
+            },
+            describeMatch = ::describe,
+            dispose = ElementMatch::dispose,
+            buildNotFound = { timeout, anchorCount ->
+                notFoundMessage(service, selector, timeout, anchorCount)
+            },
+        )
+        return SelectedElement(match = picked.match, warning = picked.warning)
     }
 
     suspend fun click(
@@ -340,11 +433,16 @@ internal object AccessibilityActions {
                 val isA11yOverlay = win.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY
                 val isSystem = win.type == AccessibilityWindowInfo.TYPE_SYSTEM
                 val isFocusedOrActive = win.isFocused || win.isActive
-                val relevantCandidate = (match.windowId == null || win.id != match.windowId) &&
-                    !isA11yOverlay &&
-                    (!isSystem || isFocusedOrActive) &&
-                    intersectsTarget(box) &&
-                    (isIme || (match.windowLayer != null && win.layer > match.windowLayer))
+                val relevantCandidate = isRelevantUpperWindowCandidate(
+                    targetWindowId = match.windowId,
+                    targetWindowLayer = match.windowLayer,
+                    windowId = win.id,
+                    windowLayer = win.layer,
+                    isAccessibilityOverlay = isA11yOverlay,
+                    isSystemWindow = isSystem,
+                    isFocusedOrActive = isFocusedOrActive,
+                    intersectsTarget = intersectsTarget(box),
+                )
                 val pkg = if (relevantCandidate) windowPackage(win) else null
                 val title = if (relevantCandidate) win.title?.toString() else null
                 snapshots.add(
@@ -365,6 +463,23 @@ internal object AccessibilityActions {
         } finally {
             windows.forEach(AccessibilityWindowInfo::recycleCompat)
         }
+    }
+
+    internal fun isRelevantUpperWindowCandidate(
+        targetWindowId: Int?,
+        targetWindowLayer: Int?,
+        windowId: Int,
+        windowLayer: Int,
+        isAccessibilityOverlay: Boolean,
+        isSystemWindow: Boolean,
+        isFocusedOrActive: Boolean,
+        intersectsTarget: Boolean,
+    ): Boolean {
+        if (targetWindowId != null && windowId == targetWindowId) return false
+        if (isAccessibilityOverlay) return false
+        if (targetWindowLayer == null || windowLayer <= targetWindowLayer) return false
+        if (isSystemWindow && !isFocusedOrActive) return false
+        return intersectsTarget
     }
 
     private fun throwOccludedException(match: ElementMatch, finding: OcclusionFinding): Nothing {
@@ -611,64 +726,19 @@ internal object AccessibilityActions {
         withinMs: Long? = null,
         anchorCount: Int? = null,
     ): String {
+        val timing = withinMs?.takeIf { it > 0L }?.let { " within ${it}ms" }.orEmpty()
         val anchorQuery = selector.anchorText?.takeIf { it.isNotBlank() }
         if (anchorQuery != null) {
-            val resolvedAnchorCount = anchorCount ?: countAnchors(service, selector, anchorQuery, selector.includeSystemUi)
+            val resolvedAnchorCount = anchorCount ?: 0
             if (resolvedAnchorCount == 0) {
-                val timing = withinMs?.let { " within ${it}ms" }.orEmpty()
                 val closest = closestForRaw(service, anchorQuery, selector.matchMode, selector.includeSystemUi)
                 val suffix = if (closest.isEmpty()) "" else "\nClosest anchors: " + closest.joinToString("; ")
                 return "No anchor element matches anchor_text=\"$anchorQuery\"$timing." + suffix
             }
-            val timing = withinMs?.let { " within ${it}ms" }.orEmpty()
             return "Found $resolvedAnchorCount anchor(s) matching anchor_text=\"$anchorQuery\", but no target matches ${selector.describeWithoutAnchor()} in the same container$timing." +
                 candidateSuffix(service, selector)
         }
-        val base = if (withinMs == null) {
-            "No element matches ${selector.describe()}."
-        } else {
-            "No element matches ${selector.describe()} within ${withinMs}ms."
-        }
-        return base + candidateSuffix(service, selector)
-    }
-
-    private fun countAnchors(
-        service: AccessibilityService,
-        selector: ElementSelector,
-        query: String,
-        includeSystemUi: Boolean = false,
-    ): Int {
-        val anchorMatcher = FieldMatcher(query, selector.matchMode ?: MatchMode.CONTAINS, "anchor_text")
-        val roots = collectSelectedRoots(service, includeSystemUi)
-        if (roots.isEmpty()) return 0
-        var count = 0
-        fun walk(node: AccessibilityNodeInfo) {
-            if (node.isVisibleToUser &&
-                (anchorMatcher.matches(node.text) || anchorMatcher.matches(node.contentDescription))
-            ) {
-                count++
-            }
-            for (index in 0 until node.childCount) {
-                val child = try {
-                    node.getChild(index)
-                } catch (_: Throwable) {
-                    null
-                } ?: continue
-                try {
-                    walk(child)
-                } finally {
-                    child.recycleCompat()
-                }
-            }
-        }
-        return try {
-            for (entry in roots) {
-                walk(entry.root)
-            }
-            count
-        } finally {
-            roots.forEach { it.root.recycleCompat() }
-        }
+        return "No element matches ${selector.describe()}$timing." + candidateSuffix(service, selector)
     }
 
     internal suspend fun dispatchGestureAndAwait(

@@ -169,6 +169,11 @@ object TreeDumper {
                 collectNode(match.node, match.viewport)
             }
         }
+        for (root in roots) {
+            val seen = HashSet<GhostNodeKey>()
+            ghostKeyOrNull(root)?.let(seen::add)
+            deduplicateChildren(root, seen)
+        }
         val size = physicalDisplaySize(service)
         val tags = computeTags(roots)
         return formatCompactTree(
@@ -192,6 +197,7 @@ object TreeDumper {
             mergeDecorativeSiblings(root)
             hoistSemanticEmpty(root)
         }
+        deduplicateWindowRoots(roots)
         val tags = computeTags(roots)
         return formatCompactTree(
             width = width,
@@ -318,6 +324,61 @@ object TreeDumper {
         val cls = node.fullClass.lowercase()
         if (cls.contains("image") || cls.contains("icon") || cls.contains("photo")) return false
         return true
+    }
+
+    private fun ghostKeyOrNull(node: UiNode): GhostNodeKey? = GhostNodeKey.from(
+        windowId = null,
+        className = node.fullClass,
+        text = node.text,
+        label = node.contentDesc,
+        resourceId = node.resourceId,
+        left = node.bounds.left,
+        top = node.bounds.top,
+        right = node.bounds.right,
+        bottom = node.bounds.bottom,
+    )
+
+    private fun deduplicateWindowRoots(roots: MutableList<UiNode>) {
+        if (roots.isEmpty()) return
+        val separateWindows = roots.size > 1 && roots.any { it.windowMeta != null }
+        if (separateWindows) {
+            for (root in roots) {
+                val seen = HashSet<GhostNodeKey>()
+                ghostKeyOrNull(root)?.let(seen::add)
+                deduplicateChildren(root, seen)
+            }
+            return
+        }
+        val seen = HashSet<GhostNodeKey>()
+        val keptRoots = mutableListOf<UiNode>()
+        for (root in roots) {
+            val key = ghostKeyOrNull(root)
+            if (key != null && !seen.add(key)) {
+                deduplicateChildren(root, seen)
+                keptRoots.addAll(root.children)
+            } else {
+                deduplicateChildren(root, seen)
+                keptRoots.add(root)
+            }
+        }
+        roots.clear()
+        roots.addAll(keptRoots)
+    }
+
+    private fun deduplicateChildren(parent: UiNode, seen: MutableSet<GhostNodeKey>) {
+        val kept = mutableListOf<UiNode>()
+        for (child in parent.children) {
+            val key = ghostKeyOrNull(child)
+            if (key != null && !seen.add(key)) {
+                deduplicateChildren(child, seen)
+                kept.addAll(child.children)
+            } else {
+                deduplicateChildren(child, seen)
+                kept.add(child)
+            }
+        }
+        parent.children.clear()
+        parent.children.addAll(kept)
     }
 
     // ----- tags -----
@@ -617,19 +678,6 @@ object TreeDumper {
         }
         return capture(timeoutMs, quality) { callback ->
             service.takeScreenshot(Display.DEFAULT_DISPLAY, screenshotExecutor, callback)
-        }
-    }
-
-    /** Optional single-window screenshot, also preserving source pixel dimensions. */
-    fun screenshotWindowImage(
-        service: AccessibilityService,
-        windowId: Int,
-        quality: Int = 82,
-        timeoutMs: Long = 5000,
-    ): CapturedImage? {
-        if (Build.VERSION.SDK_INT < 34) return null
-        return capture(timeoutMs, quality) { callback ->
-            service.takeScreenshotOfWindow(windowId, screenshotExecutor, callback)
         }
     }
 

@@ -58,8 +58,13 @@ public enum WindowPartitioner {
             let screenFrame = shiftedRectPt(node.frame, offset: effectiveOffset)
 
             if node.elementType == "Keyboard" {
-                if !screenFrame.isEmpty {
-                    keyboards.append(makeExtractedNode(node, effectiveOffset: effectiveOffset, screenFrame: screenFrame))
+                if let visibleFrame = visibleKeyboardScreenFrame(
+                    node,
+                    effectiveOffset: effectiveOffset,
+                    screenWidthPt: screenWidthPt,
+                    screenHeightPt: screenHeightPt
+                ) {
+                    keyboards.append(makeExtractedNode(node, effectiveOffset: effectiveOffset, screenFrame: visibleFrame))
                 }
                 return nil
             }
@@ -94,19 +99,27 @@ public enum WindowPartitioner {
         )
     }
 
-    /// Extracts all `Keyboard` subtrees from an application hierarchy and prunes emptied `Window` wrappers.
+    /// Extracts all visible on-screen `Keyboard` subtrees from an application hierarchy and prunes emptied `Window` wrappers.
+    /// Off-screen `Keyboard` subtrees (e.g. iOS Simulator with hardware keyboard attached) are stripped from the app
+    /// hierarchy without being reported as visible keyboards.
     public static func extractKeyboards(
         from root: IosUiNode,
+        screenWidthPt: Double = 0,
+        screenHeightPt: Double = 0,
         rootOffsetPt: IosPointPt = .zero
     ) -> (cleanedRoot: IosUiNode?, keyboards: [ExtractedNode]) {
         var keyboards: [ExtractedNode] = []
 
         func strip(_ node: IosUiNode, inheritedOffset: IosPointPt) -> IosUiNode? {
             let effectiveOffset = node.crossProcessWindowOffset.map { inheritedOffset.adding($0) } ?? inheritedOffset
-            let screenFrame = shiftedRectPt(node.frame, offset: effectiveOffset)
             if node.elementType == "Keyboard" {
-                if !screenFrame.isEmpty {
-                    keyboards.append(makeExtractedNode(node, effectiveOffset: effectiveOffset, screenFrame: screenFrame))
+                if let visibleFrame = visibleKeyboardScreenFrame(
+                    node,
+                    effectiveOffset: effectiveOffset,
+                    screenWidthPt: screenWidthPt,
+                    screenHeightPt: screenHeightPt
+                ) {
+                    keyboards.append(makeExtractedNode(node, effectiveOffset: effectiveOffset, screenFrame: visibleFrame))
                 }
                 return nil
             }
@@ -157,19 +170,6 @@ public enum WindowPartitioner {
         }
         for child in root.children {
             if containsLockScreenMarker(in: child) {
-                return true
-            }
-        }
-        return false
-    }
-
-    /// Returns true if any visible node in the subtree currently has accessibility focus.
-    public static func hasFocusInSubtree(_ node: IosUiNode) -> Bool {
-        if node.isVisible && node.hasFocus {
-            return true
-        }
-        for child in node.children {
-            if hasFocusInSubtree(child) {
                 return true
             }
         }
@@ -228,6 +228,129 @@ public enum WindowPartitioner {
     }
 
     // MARK: - Private Helpers
+
+    /// Resolves the visible on-screen bounds of a `Keyboard` subtree within the screen viewport.
+    /// Returns `nil` when the keyboard has no visible on-screen area or when all its `Key`/`Button`
+    /// descendants lie outside the viewport (e.g. iOS Simulator with hardware keyboard attached).
+    private static func visibleKeyboardScreenFrame(
+        _ keyboardNode: IosUiNode,
+        effectiveOffset: IosPointPt,
+        screenWidthPt: Double,
+        screenHeightPt: Double
+    ) -> IosRectPt? {
+        guard keyboardNode.isVisible else { return nil }
+
+        let viewport: IosRectPt? = (
+            screenWidthPt.isFinite && screenWidthPt > 0 &&
+            screenHeightPt.isFinite && screenHeightPt > 0
+        ) ? IosRectPt(x: 0, y: 0, width: screenWidthPt, height: screenHeightPt) : nil
+
+        let kbScreenFrame = shiftedRectPt(keyboardNode.frame, offset: effectiveOffset)
+        let clippedKb = clipRectPt(kbScreenFrame, to: viewport)
+
+        var hasInteractiveDescendants = false
+        var visibleInteractiveRects: [IosRectPt] = []
+        var hasNonEmptyLeafDescendants = false
+        var visibleLeafRects: [IosRectPt] = []
+        var visibleSemanticLeafRects: [IosRectPt] = []
+
+        func inspectDescendants(_ node: IosUiNode, inheritedOffset: IosPointPt) {
+            for child in node.children {
+                guard child.isVisible else { continue }
+                let childOffset = child.crossProcessWindowOffset.map { inheritedOffset.adding($0) } ?? inheritedOffset
+                let childRect = shiftedRectPt(child.frame, offset: childOffset)
+                let clippedChild = clipRectPt(childRect, to: viewport)
+
+                if child.elementType == "Key" || child.elementType == "Button" {
+                    hasInteractiveDescendants = true
+                    if let clippedChild {
+                        visibleInteractiveRects.append(clippedChild)
+                    }
+                }
+
+                if child.children.isEmpty {
+                    if !childRect.isEmpty {
+                        hasNonEmptyLeafDescendants = true
+                        if let clippedChild {
+                            let isFullScreenBackdrop = viewport.map {
+                                coversNearlyFullScreen(clippedChild, viewport: $0)
+                            } ?? false
+                            if !isFullScreenBackdrop {
+                                visibleLeafRects.append(clippedChild)
+                                if hasSemanticContent(child) {
+                                    visibleSemanticLeafRects.append(clippedChild)
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    inspectDescendants(child, inheritedOffset: childOffset)
+                }
+            }
+        }
+
+        inspectDescendants(keyboardNode, inheritedOffset: effectiveOffset)
+
+        // Standard iOS software keyboards expose `Key`/`Button` descendants: require at least one
+        // visible key/button intersecting the viewport (mirrors Appium's on-screen keyboard check).
+        if hasInteractiveDescendants {
+            guard let keysUnion = unionRectPt(visibleInteractiveRects) else {
+                return nil
+            }
+            let contentUnion = unionRectPt(visibleInteractiveRects + visibleSemanticLeafRects) ?? keysUnion
+            if let clippedKb,
+               !(viewport.map { coversNearlyFullScreen(clippedKb, viewport: $0) } ?? false)
+            {
+                return unionRectPt(clippedKb, contentUnion)
+            }
+            return contentUnion
+        }
+
+        // Custom keyboards without `Key`/`Button` nodes: require visible non-backdrop leaf content.
+        if hasNonEmptyLeafDescendants {
+            guard let leavesUnion = unionRectPt(visibleLeafRects) else {
+                return nil
+            }
+            if let clippedKb,
+               !(viewport.map { coversNearlyFullScreen(clippedKb, viewport: $0) } ?? false)
+            {
+                return unionRectPt(clippedKb, leavesUnion)
+            }
+            return leavesUnion
+        }
+
+        // Leaf `Keyboard` node with no children: accept only if on-screen and not a full-screen empty wrapper.
+        guard let clippedKb else { return nil }
+        if let viewport, coversNearlyFullScreen(clippedKb, viewport: viewport) {
+            return nil
+        }
+        return clippedKb
+    }
+
+    private static func clipRectPt(_ rect: IosRectPt, to viewport: IosRectPt?) -> IosRectPt? {
+        guard !rect.isEmpty else { return nil }
+        guard let viewport else { return rect }
+        let left = max(rect.x, viewport.x)
+        let top = max(rect.y, viewport.y)
+        let right = min(rect.x + rect.width, viewport.x + viewport.width)
+        let bottom = min(rect.y + rect.height, viewport.y + viewport.height)
+        guard right > left, bottom > top else { return nil }
+        return IosRectPt(x: left, y: top, width: right - left, height: bottom - top)
+    }
+
+    private static func coversNearlyFullScreen(_ rect: IosRectPt, viewport: IosRectPt) -> Bool {
+        guard !rect.isEmpty, !viewport.isEmpty else { return false }
+        return rect.width >= viewport.width * 0.85 && rect.height >= viewport.height * 0.85
+    }
+
+    private static func hasSemanticContent(_ node: IosUiNode) -> Bool {
+        for candidate in [node.label, node.title, node.value, node.identifier] {
+            if let text = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+                return true
+            }
+        }
+        return false
+    }
 
     private static func isNotificationBannerNode(
         _ node: IosUiNode,

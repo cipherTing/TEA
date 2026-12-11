@@ -4,6 +4,80 @@ import android.graphics.Rect
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 
+/** Pure-Kotlin screen rectangle shared by occlusion checks and anchor resolution. */
+internal data class BoundsBox(val left: Int, val top: Int, val right: Int, val bottom: Int) {
+    val width: Int get() = (right - left).coerceAtLeast(0)
+    val height: Int get() = (bottom - top).coerceAtLeast(0)
+    val isEmpty: Boolean get() = width <= 0 || height <= 0
+}
+
+/**
+ * Identity key for identical-bounds ghost nodes within a single window.
+ * Two nodes collapse ONLY when they are in the same window, have the same widget class,
+ * same semantic text/label/resourceId, and exact same non-empty pixel bounds.
+ */
+internal data class GhostNodeKey(
+    val windowId: Int?,
+    val className: String,
+    val text: String,
+    val label: String,
+    val resourceId: String,
+    val left: Int,
+    val top: Int,
+    val right: Int,
+    val bottom: Int,
+) {
+    companion object {
+        fun from(
+            windowId: Int?,
+            className: CharSequence?,
+            text: CharSequence?,
+            label: CharSequence?,
+            resourceId: CharSequence?,
+            left: Int,
+            top: Int,
+            right: Int,
+            bottom: Int,
+        ): GhostNodeKey? {
+            if (left >= right || top >= bottom) return null
+            return GhostNodeKey(
+                windowId = windowId,
+                className = className?.toString()?.trim().orEmpty().ifEmpty { "android.view.View" },
+                text = text?.toString()?.trim().orEmpty(),
+                label = label?.toString()?.trim().orEmpty(),
+                resourceId = resourceId?.toString()?.trim().orEmpty(),
+                left = left,
+                top = top,
+                right = right,
+                bottom = bottom,
+            )
+        }
+    }
+}
+
+/**
+ * Removes identical-bounds ghost duplicates in order while preserving distinct-position nodes
+ * and nodes with empty (off-screen) bounds. Disposes every dropped duplicate.
+ */
+internal fun <T> deduplicateByGhostKey(
+    items: List<T>,
+    keyOf: (T) -> GhostNodeKey?,
+    dispose: (T) -> Unit = {},
+): List<T> {
+    if (items.size <= 1) return items
+    val seen = HashSet<GhostNodeKey>(items.size)
+    val kept = ArrayList<T>(items.size)
+    for (item in items) {
+        val key = keyOf(item)
+        if (key == null || seen.add(key)) {
+            kept.add(item)
+        } else {
+            dispose(item)
+        }
+    }
+    return kept
+}
+
 /** Geometry shared by the compact tree dump, selector matches, and tree gestures. */
 internal class NodeViewport(node: AccessibilityNodeInfo, clip: Rect) {
     val rawBounds = Rect().also(node::getBoundsInScreen)

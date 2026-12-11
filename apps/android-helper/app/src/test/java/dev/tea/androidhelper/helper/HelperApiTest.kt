@@ -166,10 +166,29 @@ class HelperApiTest {
     }
 
     @Test
+    fun `HelperCommandException with BAD_REQUEST returns HTTP 400`() = testApplication {
+        TokenStore.set("t0")
+        val executor = FakeExecutor {
+            throw HelperCommandException(ErrorCode.BAD_REQUEST, "scale must be in (0, 8].")
+        }
+        application { helperApi(executor) }
+        val response = client.post("/pinch") {
+            header("X-Tea-Token", "t0")
+            contentType(ContentType.Application.Json)
+            setBody("""{"scale":0}""")
+        }
+        assertEquals(HttpStatusCode.BadRequest, response.status)
+        assertEquals(
+            """{"ok":false,"error":{"code":"bad_request","message":"scale must be in (0, 8]."}}""",
+            response.bodyAsText(),
+        )
+    }
+
+    @Test
     fun `business error keeps the legacy 200 shape`() = testApplication {
         TokenStore.set("t0")
         val executor = FakeExecutor {
-            throw HelperCommandException(ErrorCode.NO_FOCUS, "No focused text field. Tap the field first.")
+            throw HelperCommandException(ErrorCode.NO_FOCUS, "No input field currently has focus.")
         }
         application { helperApi(executor) }
         val response = client.post("/text") {
@@ -179,9 +198,78 @@ class HelperApiTest {
         }
         assertEquals(HttpStatusCode.OK, response.status)
         assertEquals(
-            """{"ok":false,"error":{"code":"no_focus","message":"No focused text field. Tap the field first."}}""",
+            """{"ok":false,"error":{"code":"no_focus","message":"No input field currently has focus."}}""",
             response.bodyAsText(),
         )
+        assertEquals(HelperCommand.SetText(text = "hi", append = false), executor.seen.single())
+    }
+
+    @Test
+    fun `text route decodes append and empty-string clear payloads cleanly`() = testApplication {
+        TokenStore.set("t0")
+        application { helperApi(okExecutor) }
+
+        val appendRes = client.post("/text") {
+            header("X-Tea-Token", "t0")
+            contentType(ContentType.Application.Json)
+            setBody("""{"text":" world","append":true}""")
+        }
+        assertEquals(HttpStatusCode.OK, appendRes.status)
+        assertEquals("""{"ok":true,"detail":"ok"}""", appendRes.bodyAsText())
+
+        val clearRes = client.post("/text") {
+            header("X-Tea-Token", "t0")
+            contentType(ContentType.Application.Json)
+            setBody("""{"text":""}""")
+        }
+        assertEquals(HttpStatusCode.OK, clearRes.status)
+        assertEquals("""{"ok":true,"detail":"ok"}""", clearRes.bodyAsText())
+
+        assertEquals(
+            listOf(
+                HelperCommand.SetText(text = " world", append = true),
+                HelperCommand.SetText(text = "", append = false),
+            ),
+            okExecutor.seen,
+        )
+    }
+
+    @Test
+    fun `selector routes serialize warning on SimpleResponse when present and omit when null`() = testApplication {
+        TokenStore.set("t0")
+        val executor = FakeExecutor { command ->
+            when (command) {
+                is HelperCommand.ClickElement -> SimpleResponse(
+                    detail = "clicked item",
+                    warning = "ambiguous: matched 2 elements for text=\"进入\"; acted on matchIndex=0 by default.",
+                )
+                is HelperCommand.LongPressElement -> SimpleResponse(
+                    detail = "long-pressed item",
+                    warning = null,
+                )
+                else -> SimpleResponse(detail = "ok")
+            }
+        }
+        application { helperApi(executor) }
+
+        val clickRes = client.post("/click_element") {
+            header("X-Tea-Token", "t0")
+            contentType(ContentType.Application.Json)
+            setBody("""{"selector":{"text":"进入"}}""")
+        }
+        assertEquals(HttpStatusCode.OK, clickRes.status)
+        assertEquals(
+            """{"ok":true,"detail":"clicked item","warning":"ambiguous: matched 2 elements for text=\"进入\"; acted on matchIndex=0 by default."}""",
+            clickRes.bodyAsText(),
+        )
+
+        val longPressRes = client.post("/long_press_element") {
+            header("X-Tea-Token", "t0")
+            contentType(ContentType.Application.Json)
+            setBody("""{"selector":{"text":"进入","index":0}}""")
+        }
+        assertEquals(HttpStatusCode.OK, longPressRes.status)
+        assertEquals("""{"ok":true,"detail":"long-pressed item"}""", longPressRes.bodyAsText())
     }
 
     @Test
@@ -233,7 +321,7 @@ class HelperApiTest {
             when (command) {
                 is HelperCommand.SetText -> throw HelperCommandException(
                     ErrorCode.SET_TEXT_REJECTED,
-                    "The focused field rejected ACTION_SET_TEXT; use paste instead.",
+                    "Focused control rejected ACTION_SET_TEXT.",
                 )
                 is HelperCommand.SetClipboard -> throw HelperCommandException(
                     ErrorCode.CLIPBOARD_FAILED,
@@ -251,7 +339,7 @@ class HelperApiTest {
         }
         assertEquals(HttpStatusCode.OK, textRes.status)
         assertEquals(
-            """{"ok":false,"error":{"code":"set_text_rejected","message":"The focused field rejected ACTION_SET_TEXT; use paste instead."}}""",
+            """{"ok":false,"error":{"code":"set_text_rejected","message":"Focused control rejected ACTION_SET_TEXT."}}""",
             textRes.bodyAsText(),
         )
 
@@ -293,7 +381,7 @@ class HelperApiTest {
     }
 
     @Test
-    fun `screenshot returns jpeg bytes and headers`() = testApplication {
+    fun `screenshot returns jpeg bytes and headers and forwards quality only`() = testApplication {
         TokenStore.set("t0")
         application { helperApi(okExecutor) }
         val response = client.get("/screenshot") { header("X-Tea-Token", "t0") }
@@ -301,6 +389,16 @@ class HelperApiTest {
         assertEquals("100", response.headers["X-Tea-Width"])
         assertEquals("200", response.headers["X-Tea-Height"])
         assertArrayEquals(byteArrayOf(1, 2, 3), response.bodyAsBytes())
+
+        val customQuality = client.get("/screenshot?quality=65&window=1") { header("X-Tea-Token", "t0") }
+        assertEquals(HttpStatusCode.OK, customQuality.status)
+        assertEquals(
+            listOf(
+                HelperCommand.Screenshot(quality = 82),
+                HelperCommand.Screenshot(quality = 65),
+            ),
+            okExecutor.seen,
+        )
     }
 
     @Test

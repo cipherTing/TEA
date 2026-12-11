@@ -3,9 +3,9 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 IOS_HELPER_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
-PROJECT_PATH="${IOS_HELPER_DIR}/TeaIosHelper.xcodeproj"
+PROJECT_PATH="${IOS_HELPER_DIR}/TeaHelper.xcodeproj"
 HOST_PLIST="${IOS_HELPER_DIR}/Host/Info.plist"
-SCHEME="TeaIosHelperUITests"
+SCHEME="TeaHelperUITests"
 
 if ! command -v xcodebuild >/dev/null 2>&1; then
   echo "error: xcodebuild is required (install Xcode on macOS)." >&2
@@ -30,9 +30,11 @@ tracked_dirs = [
 ]
 tracked_files = [
     os.path.join(root, "Packages", "TeaIosCore", "Package.swift"),
-    os.path.join(root, "TeaIosHelper.xcodeproj", "project.pbxproj"),
+    os.path.join(root, "TeaHelper.xcodeproj", "project.pbxproj"),
+    os.path.join(root, "TeaHelper.xcodeproj", "xcshareddata", "xcschemes", "TeaHelperUITests.xcscheme"),
+    os.path.join(root, "scripts", "ensure-wda.sh"),
 ]
-exts = (".swift", ".plist", ".pbxproj")
+exts = (".swift", ".h", ".m", ".plist", ".pbxproj")
 
 paths = []
 for d in tracked_dirs:
@@ -71,7 +73,7 @@ for arg in "$@"; do
       ;;
     -h|--help)
       echo "Usage: $(basename "$0") [--force]"
-      echo "Builds unsigned iOS Simulator TeaIosHelperUITests test products into:"
+      echo "Builds unsigned iOS Simulator TeaHelperUITests test products into:"
       echo "  \${TEA_IOS_HELPER_CACHE_DIR:-~/.TEA/ios-helper/<version>-<arch>-<xcode>-<hash>}"
       exit 0
       ;;
@@ -101,7 +103,13 @@ fi
 
 mkdir -p "${CACHE_DIR}"
 
-echo "Building TeaIosHelperUITests for iOS Simulator -> ${CACHE_DIR}"
+if [[ "${FORCE_REBUILD}" -eq 1 && -d "${PRODUCTS_DIR}" ]]; then
+  rm -f "${PRODUCTS_DIR}"/*.xctestrun
+fi
+
+"${SCRIPT_DIR}/ensure-wda.sh"
+
+echo "Building TeaHelperUITests for iOS Simulator -> ${CACHE_DIR}"
 xcodebuild build-for-testing \
   -project "${PROJECT_PATH}" \
   -scheme "${SCHEME}" \
@@ -110,11 +118,48 @@ xcodebuild build-for-testing \
   -derivedDataPath "${CACHE_DIR}" \
   CODE_SIGNING_ALLOWED=NO \
   CODE_SIGNING_REQUIRED=NO \
-  CODE_SIGN_IDENTITY=""
+  CODE_SIGN_IDENTITY="" \
+  RUN_CLANG_STATIC_ANALYZER=NO
 
 built_xctestrun="$(find_xctestrun "${PRODUCTS_DIR}")"
 if [[ -z "${built_xctestrun}" ]]; then
   echo "error: build succeeded but no .xctestrun found under ${PRODUCTS_DIR}" >&2
+  exit 1
+fi
+
+# Ensure SystemAttachmentLifetime and UserAttachmentLifetime are set to keepNever
+# in the generated .xctestrun (disabling XCTest automatic diagnostic screenshot attachments).
+python3 - "${built_xctestrun}" <<'PY'
+import plistlib, sys
+
+path = sys.argv[1]
+with open(path, "rb") as fh:
+    data = plistlib.load(fh)
+
+def patch_node(node):
+    if isinstance(node, dict):
+        if "SystemAttachmentLifetime" in node or "TestBundlePath" in node:
+            node["SystemAttachmentLifetime"] = "keepNever"
+            node["UserAttachmentLifetime"] = "keepNever"
+        for value in node.values():
+            patch_node(value)
+    elif isinstance(node, list):
+        for item in node:
+            patch_node(item)
+
+patch_node(data)
+with open(path, "wb") as fh:
+    plistlib.dump(data, fh)
+PY
+
+WDA_FW="${PRODUCTS_DIR}/Debug-iphonesimulator/TeaHelperUITests-Runner.app/PlugIns/TeaHelperUITests.xctest/Frameworks/WebDriverAgentLib.framework"
+XCTEST_BIN="${PRODUCTS_DIR}/Debug-iphonesimulator/TeaHelperUITests-Runner.app/PlugIns/TeaHelperUITests.xctest/TeaHelperUITests"
+if [[ ! -f "${WDA_FW}/WebDriverAgentLib" ]]; then
+  echo "error: missing embedded WebDriverAgentLib.framework at ${WDA_FW}" >&2
+  exit 1
+fi
+if ! otool -L "${XCTEST_BIN}" | grep -q "WebDriverAgentLib.framework/WebDriverAgentLib"; then
+  echo "error: TeaHelperUITests binary does not link WebDriverAgentLib.framework" >&2
   exit 1
 fi
 

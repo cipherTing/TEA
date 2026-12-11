@@ -118,7 +118,7 @@ Every App Map is stored as plain Markdown and Wikilinks that open directly in Ob
 
 ## Quick Start
 
-**Prerequisites**: Node.js `>= 22` · Android requires `adb` (no JDK or Android SDK needed); iOS (Simulator and physical devices) requires macOS + Xcode (real devices also require a local signing certificate and `.mobileprovision`; optional: Python 3 for archive validation)
+**Prerequisites**: Node.js `>= 22` · Android requires `adb` (no JDK or Android SDK needed); iOS (Simulator and physical devices) requires macOS + Xcode (first-time iOS Helper builds automatically fetch and cache pinned `appium/WebDriverAgent`, or use `TEA_WDA_DIR` offline; real devices also require a local signing certificate and `.mobileprovision`; optional: Python 3 for archive validation)
 
 > [!NOTE]
 > `tea-mcp` bundles the signed Android Helper APK. Run `node <tea_skill_dir>/scripts/setup-helper.mjs --platform <platform>` (`skills/tea/scripts/setup-helper.mjs` in a repo checkout) whenever installing, building, re-signing, or upgrading the helper with live progress; `preflight` stays lightweight and only verifies readiness and attaches.
@@ -151,7 +151,7 @@ Every App Map is stored as plain Markdown and Wikilinks that open directly in Ob
 | `JEV_BASE_URL` | No | Endpoint URL (`https://api.typesafe.ai` for System One; `https://openrouter.ai` for OpenRouter) |
 | `JEV_MODEL` | No | Model name (`jev-latest` for System One; `typesafe/jev-latest` for OpenRouter) |
 
-*See [storage &amp; configuration](docs/development/storage.md) for optional iOS Simulator and real-device environment variables (`TEA_IOS_HELPER_CACHE_DIR`, `TEA_IOS_HELPER_IPA`, `TEA_IOS_PROVISIONING_PROFILE`, `TEA_IOS_DEVICE_LAUNCH_MODE`).*
+*See [storage &amp; configuration](docs/development/storage.md) for optional iOS Simulator and real-device environment variables (`TEA_IOS_HELPER_CACHE_DIR`, `TEA_IOS_HELPER_DIR`, `TEA_WDA_CACHE_DIR`, `TEA_WDA_DIR`, `TEA_IOS_HELPER_IPA`, `TEA_IOS_PROVISIONING_PROFILE`, `TEA_IOS_DEVICE_LAUNCH_MODE`).*
 
 <details>
 <summary>Other MCP clients (Claude Code, VS Code, Codex CLI, OpenCode)</summary>
@@ -207,13 +207,15 @@ unzip tea-skills-v0.1.1.zip -d ~/.claude/skills/
 <details>
 <summary>Build from source (for contributors)</summary>
 
-Requires Node.js `>= 22`, JDK 17, and Android SDK:
+Requires Node.js `>= 22`, JDK 17, and Android SDK (iOS requires macOS + Xcode; iOS build scripts automatically run `ensure-wda.sh` to fetch and cache pinned `appium/WebDriverAgent` `v16.15.3` under `~/.TEA/cache/WebDriverAgent/v16.15.3`, or set `TEA_WDA_DIR=/path/to/WebDriverAgent` for offline builds):
 
 ```bash
 git clone https://github.com/cipherTing/TEA.git && cd TEA
 npm install && npm run build
 cd apps/android-helper && ./gradlew assembleRelease && cd ../..
-# Optional (macOS, for iOS real devices): build the unsigned arm64 Helper .ipa
+# Optional (macOS, for iOS Simulator): build the simulator Helper (runs ensure-wda.sh automatically)
+# bash apps/ios-helper/scripts/build-simulator.sh
+# Optional (macOS, for iOS real devices): build the unsigned arm64 Helper .ipa (runs ensure-wda.sh automatically)
 # bash apps/ios-helper/scripts/build-device-unsigned.sh
 npm link --workspace=tea-mcp
 cp -R skills/tea skills/tea-archive ~/.claude/skills/
@@ -279,8 +281,8 @@ Audit and organize the App Map in this workspace: fix misplaced routes, group no
 | Platform | Runtime `platform` | Status | Notes |
 |---|---|---|---|
 | **Android** | `android` | ![Ready](https://img.shields.io/badge/Ready-10B981?style=flat-square) | API 26+, bundled signed Helper APK installed/upgraded via `setup-helper.mjs` and attached by lightweight `preflight` |
-| **iOS Simulator** | `ios-simulator` | ![Ready](https://img.shields.io/badge/Ready-10B981?style=flat-square) | macOS + Xcode, built &amp; pre-installed via `setup-helper.mjs` (source-hash cached) and launched by lightweight `preflight` (shares `-ios` App Maps with real devices) |
-| **iOS Device** | `ios-device` | ![Ready](https://img.shields.io/badge/Ready-10B981?style=flat-square) | macOS + Xcode, in-place re-signed &amp; installed via `setup-helper.mjs` from unsigned `arm64` `.ipa` + `.mobileprovision`, then attached by read-only `preflight` over pure Node.js `usbmuxd` and `xcrun devicectl` (shares `-ios` App Maps with simulators) |
+| **iOS Simulator** | `ios-simulator` | ![Ready](https://img.shields.io/badge/Ready-10B981?style=flat-square) | macOS + Xcode, built &amp; pre-installed via `setup-helper.mjs` (auto-fetches cached `WebDriverAgentLib`, source-hash cached) and launched by lightweight `preflight` (shares `-ios` App Maps with real devices) |
+| **iOS Device** | `ios-device` | ![Ready](https://img.shields.io/badge/Ready-10B981?style=flat-square) | macOS + Xcode, bottom-up in-place re-signed &amp; installed via `setup-helper.mjs` from unsigned `arm64` `.ipa` (embedding `WebDriverAgentLib`) + `.mobileprovision`, then attached by read-only `preflight` over pure Node.js `usbmuxd` and `xcrun devicectl` (shares `-ios` App Maps with simulators) |
 
 <details>
 <summary>Reference: 5 MCP tools &amp; <code>tea.*</code> script APIs</summary>
@@ -291,8 +293,8 @@ Audit and organize the App Map in this workspace: fix misplaced routes, group no
 |---|---|
 | **Session Info** | `tea.getCapabilities()` |
 | **Apps &amp; Links** | `tea.listApps()`, `tea.openApp()`, `tea.openUrl()`, `tea.closeApp()` |
-| **Observe &amp; Wait** | `tea.uiTree()`, `tea.findElements()`, `tea.screenshot()`, `tea.waitTransient()` |
-| **Interactions** | `tea.click()`, `tea.inputText()`, `tea.setClipboard()`, `tea.swipe()`, `tea.pressKey()` |
+| **Observe &amp; Wait** | `tea.uiTree()`, `tea.findElements()`, `tea.screenshot()`, `tea.waitTransient()`, `tea.isAccessibilityReady()` *(iOS only)* |
+| **Interactions** | `tea.click()`, `tea.typeText()`, `tea.setClipboard()`, `tea.swipe()`, `tea.pressKey()` |
 | **Visual Locate** | `tea.fastFindByImage()` *(optional, requires `JEV_*`)* |
 | **App Map Queries** | `tea.map.overview()`, `tea.map.inspect()`, `tea.map.route()` |
 | **Helpers** | `parseTree(snap)`, `inspect(...values)`, `console.*`, `setTimeout` / `clearTimeout` |
@@ -314,6 +316,6 @@ Audit and organize the App Map in this workspace: fix misplaced routes, group no
 
 ---
 
-**Acknowledgments**: Special thanks to **DSH's CUA (Computer Use Agent)** for inspiring TEA's `run_code` script orchestration and selective `inspect(...)` workflow.
+**Acknowledgments**: Special thanks to **DSH's CUA (Computer Use Agent)** for inspiring TEA's `run_code` script orchestration and selective `inspect(...)` workflow, and to **Appium [WebDriverAgent](https://github.com/appium/WebDriverAgent)**, whose `WebDriverAgentLib` is fetched at build time via `ensure-wda.sh` and embedded into the iOS Helper (not vendored in this repository; `FBWebServer` is not started).
 
-**License**: [Apache License 2.0](LICENSE)
+**License**: [Apache License 2.0](LICENSE) (the third-party `WebDriverAgentLib` fetched and linked when building the iOS Helper is licensed under the [BSD-3-Clause License](https://github.com/appium/WebDriverAgent/blob/master/LICENSE), Copyright © 2015-present Facebook, Inc.)

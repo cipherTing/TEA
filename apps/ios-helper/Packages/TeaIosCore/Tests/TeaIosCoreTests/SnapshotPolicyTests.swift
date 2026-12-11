@@ -2,37 +2,13 @@ import XCTest
 @testable import TeaIosCore
 
 final class SnapshotPolicyTests: XCTestCase {
-    func testSnapshotParametersClampDepthAndChildren() {
-        let defaults = SnapshotPolicy.buildSnapshotParameters()
-        XCTAssertEqual(defaults["maxDepth"] as? Int, 50)
-        XCTAssertEqual(defaults["maxChildren"] as? Int, 2000)
-        XCTAssertEqual(defaults["maxArrayCount"] as? Int, 2000)
-
-        let tooHigh = SnapshotPolicy.buildSnapshotParameters(maxDepth: 500, maxChildren: 3500)
-        XCTAssertEqual(tooHigh["maxDepth"] as? Int, 62)
-        XCTAssertEqual(tooHigh["maxChildren"] as? Int, 3500)
-        XCTAssertEqual(tooHigh["maxArrayCount"] as? Int, 3500)
-
-        let tooLow = SnapshotPolicy.buildSnapshotParameters(maxDepth: -5, maxChildren: 0)
-        XCTAssertEqual(tooLow["maxDepth"] as? Int, 1)
-        XCTAssertEqual(tooLow["maxChildren"] as? Int, 1)
-        XCTAssertEqual(tooLow["maxArrayCount"] as? Int, 1)
-    }
-
-    func testExtractSceneBundleIds() {
-        XCTAssertEqual(
-            SnapshotPolicy.extractSceneBundleIds(from: "sceneID:com.apple.Preferences-default"),
-            ["com.apple.Preferences"]
-        )
-        XCTAssertEqual(
-            SnapshotPolicy.extractSceneBundleIds(from: "sceneID:com.my-co.demo-app-main-1"),
-            ["com.my-co.demo-app-main", "com.my-co.demo-app", "com.my-co.demo", "com.my", "com.my-co.demo-app-main-1"]
-        )
-        XCTAssertTrue(SnapshotPolicy.extractSceneBundleIds(from: "not-a-scene-id").isEmpty)
-        XCTAssertTrue(SnapshotPolicy.extractSceneBundleIds(from: "sceneID:nodots").isEmpty)
-    }
-
     func testIgnoredHelperBundleIdsAndSystemAlertBundleIds() {
+        XCTAssertEqual(SnapshotPolicy.wdaErrorDomain, "dev.tea.helper.wda")
+        XCTAssertTrue(SnapshotPolicy.isIgnoredHelperBundleId("dev.tea.helper", ownBundleIds: []))
+        XCTAssertTrue(SnapshotPolicy.isIgnoredHelperBundleId("dev.tea.helper.host", ownBundleIds: []))
+        XCTAssertTrue(SnapshotPolicy.isIgnoredHelperBundleId("dev.tea.helper.uitests", ownBundleIds: []))
+        // Compatibility filtering for legacy dev.tea.ioshelper.* bundles still installed on device.
+        XCTAssertTrue(SnapshotPolicy.isIgnoredHelperBundleId("dev.tea.ioshelper", ownBundleIds: []))
         XCTAssertTrue(SnapshotPolicy.isIgnoredHelperBundleId("dev.tea.ioshelper.host", ownBundleIds: []))
         XCTAssertTrue(SnapshotPolicy.isIgnoredHelperBundleId("dev.tea.ioshelper.uitests", ownBundleIds: []))
         XCTAssertTrue(SnapshotPolicy.isIgnoredHelperBundleId("com.custom.resigned.Runner.xctrunner", ownBundleIds: []))
@@ -43,18 +19,25 @@ final class SnapshotPolicyTests: XCTestCase {
 
         XCTAssertTrue(SnapshotPolicy.systemAlertBundleIds.contains("com.apple.springboard"))
         XCTAssertTrue(SnapshotPolicy.systemAlertBundleIds.contains("com.apple.ContactsUI.LimitedAccessPromptView"))
+
+        XCTAssertEqual(
+            SnapshotPolicy.treeHeaders(activeApp: "com.apple.Preferences"),
+            ["X-Tea-Active-App": "com.apple.Preferences"]
+        )
+        XCTAssertEqual(
+            SnapshotPolicy.treeHeaders(activeApp: "  com.example.app\r\n "),
+            ["X-Tea-Active-App": "com.example.app"]
+        )
+        XCTAssertEqual(SnapshotPolicy.treeHeaders(activeApp: "   "), [:])
     }
 
-    func testResolveDisplayMetricsIgnoresCompatibilityRunnerBoundsInFavorOfSpringBoard() throws {
-        // iPhone 17 Pro where XCTRunner.app reports 320x480 compatibility bounds,
-        // while SpringBoard reports true 402x874 pt and UIScreen.nativeBounds reports 1206x2622 px.
+    func testResolveDisplayMetricsUsesSpringBoardAndNativeBounds() throws {
+        // iPhone 17 Pro: SpringBoard reports true 402x874 pt and UIScreen.nativeBounds reports 1206x2622 px.
         let metrics = try SnapshotPolicy.resolveDisplayMetrics(
             springboardSizePt: IosSizePt(width: 402, height: 874),
             cachedBaseline: nil,
             nativeBoundsPx: IosSizePt(width: 1206, height: 2622),
             nativeScale: 3.0,
-            screenBoundsPt: IosSizePt(width: 320, height: 480),
-            screenScale: 3.0,
             deviceOrientationRaw: 1
         )
         XCTAssertEqual(metrics.widthPt, 402, accuracy: 0.001)
@@ -66,16 +49,14 @@ final class SnapshotPolicyTests: XCTestCase {
         XCTAssertFalse(metrics.isLandscape)
     }
 
-    func testResolveDisplayMetricsFallsBackToNativeBoundsInsteadOfCompatibilityBounds() throws {
+    func testResolveDisplayMetricsFallsBackToNativeBoundsWhenSpringBoardAbsent() throws {
         // When SpringBoard frame is unavailable (e.g. busy /ping before first snapshot),
-        // nativeBounds / nativeScale must still yield 402x874 @3x (1206x2622), never 320x480 (960x1440).
+        // nativeBounds / nativeScale must still yield 402x874 @3x (1206x2622).
         let metrics = try SnapshotPolicy.resolveDisplayMetrics(
             springboardSizePt: nil,
             cachedBaseline: nil,
             nativeBoundsPx: IosSizePt(width: 1206, height: 2622),
             nativeScale: 3.0,
-            screenBoundsPt: IosSizePt(width: 320, height: 480),
-            screenScale: 3.0,
             deviceOrientationRaw: 1
         )
         XCTAssertEqual(metrics.widthPt, 402, accuracy: 0.001)
@@ -92,8 +73,6 @@ final class SnapshotPolicyTests: XCTestCase {
             cachedBaseline: nil,
             nativeBoundsPx: IosSizePt(width: 1179, height: 2556),
             nativeScale: 3.0,
-            screenBoundsPt: IosSizePt(width: 320, height: 480),
-            screenScale: 3.0,
             deviceOrientationRaw: 1
         )
         XCTAssertEqual(zoomed.widthPt, 320, accuracy: 0.001)
@@ -117,8 +96,6 @@ final class SnapshotPolicyTests: XCTestCase {
             cachedBaseline: baseline,
             nativeBoundsPx: IosSizePt(width: 1206, height: 2622),
             nativeScale: 3.0,
-            screenBoundsPt: IosSizePt(width: 320, height: 480),
-            screenScale: 3.0,
             deviceOrientationRaw: 3
         )
         XCTAssertEqual(landscape.widthPt, 874, accuracy: 0.001)
@@ -134,8 +111,6 @@ final class SnapshotPolicyTests: XCTestCase {
             cachedBaseline: baseline,
             nativeBoundsPx: nil,
             nativeScale: nil,
-            screenBoundsPt: nil,
-            screenScale: nil,
             deviceOrientationRaw: 5
         )
         XCTAssertNil(faceUp.rotation)
@@ -150,8 +125,6 @@ final class SnapshotPolicyTests: XCTestCase {
                 cachedBaseline: nil,
                 nativeBoundsPx: nil,
                 nativeScale: nil,
-                screenBoundsPt: nil,
-                screenScale: nil,
                 deviceOrientationRaw: 0
             )
         ) { error in
@@ -160,15 +133,13 @@ final class SnapshotPolicyTests: XCTestCase {
         }
     }
 
-    func testResolveDisplayMetricsEdgeFallbacks() throws {
+    func testResolveDisplayMetricsEdgeCases() throws {
         // Aspect-ratio mismatch between SpringBoard and nativeBounds falls back to nativeScale.
         let aspectMismatch = try SnapshotPolicy.resolveDisplayMetrics(
             springboardSizePt: IosSizePt(width: 400, height: 800),
             cachedBaseline: nil,
             nativeBoundsPx: IosSizePt(width: 1200, height: 1200),
             nativeScale: 3.0,
-            screenBoundsPt: nil,
-            screenScale: 2.0,
             deviceOrientationRaw: 0
         )
         XCTAssertEqual(aspectMismatch.scale, 3.0, accuracy: 0.001)
@@ -181,26 +152,164 @@ final class SnapshotPolicyTests: XCTestCase {
             cachedBaseline: nil,
             nativeBoundsPx: nil,
             nativeScale: 3.0,
-            screenBoundsPt: nil,
-            screenScale: nil,
             deviceOrientationRaw: 0
         )
         XCTAssertNil(inferredLandscape.rotation)
         XCTAssertTrue(inferredLandscape.isLandscape)
         XCTAssertEqual(inferredLandscape.widthPt, 874, accuracy: 0.001)
         XCTAssertEqual(inferredLandscape.heightPt, 402, accuracy: 0.001)
+    }
 
-        // Last-resort screenBoundsPt fallback when SpringBoard and nativeBounds are absent.
-        let lastResort = try SnapshotPolicy.resolveDisplayMetrics(
-            springboardSizePt: nil,
-            cachedBaseline: nil,
-            nativeBoundsPx: nil,
-            nativeScale: nil,
-            screenBoundsPt: IosSizePt(width: 390, height: 844),
-            screenScale: 3.0,
-            deviceOrientationRaw: 1
+    func testClassifySnapshotErrorDistinguishesServerNotFoundTimeoutAndGenericErrors() {
+        // Only kAXErrorServerNotFound maps to .appNotReady
+        XCTAssertEqual(
+            SnapshotPolicy.classifySnapshotError(
+                descriptions: ["Error getting main window kAXErrorServerNotFound"]
+            ),
+            .appNotReady
         )
-        XCTAssertEqual(lastResort.widthPx, 1170)
-        XCTAssertEqual(lastResort.heightPx, 2532)
+        XCTAssertEqual(
+            SnapshotPolicy.classifySnapshotError(
+                descriptions: ["Outer wrapper", "Underlying kAXErrorServerNotFound (-25204)"]
+            ),
+            .appNotReady
+        )
+
+        // kAXErrorIPCTimeout / IPC timeout / WDA timeout codes map honestly to .timeout (NEVER .appNotReady!)
+        XCTAssertEqual(
+            SnapshotPolicy.classifySnapshotError(
+                descriptions: ["Error getting main window kAXErrorIPCTimeout"]
+            ),
+            .timeout
+        )
+        XCTAssertEqual(
+            SnapshotPolicy.classifySnapshotError(
+                descriptions: ["IPC timeout while requesting snapshot"]
+            ),
+            .timeout
+        )
+        XCTAssertEqual(
+            SnapshotPolicy.classifySnapshotError(
+                descriptions: ["Timed out capturing accessibility snapshot after 4.0s."]
+            ),
+            .timeout
+        )
+        for timeoutCode in [3, 6, 9, 10] {
+            XCTAssertEqual(
+                SnapshotPolicy.classifySnapshotError(
+                    descriptions: ["Bridge error"],
+                    domain: SnapshotPolicy.wdaErrorDomain,
+                    code: timeoutCode
+                ),
+                .timeout
+            )
+        }
+
+        // Generic "Error getting main window" without kAXErrorServerNotFound maps to .internalError (NOT .appNotReady)
+        XCTAssertEqual(
+            SnapshotPolicy.classifySnapshotError(
+                descriptions: ["Error getting main window (-25200)"]
+            ),
+            .internalError
+        )
+        XCTAssertEqual(
+            SnapshotPolicy.classifySnapshotError(
+                descriptions: ["Unexpected snapshot error"],
+                domain: SnapshotPolicy.wdaErrorDomain,
+                code: 4
+            ),
+            .internalError
+        )
+    }
+
+    func testExtractShortErrorNameAndFormatSemanticMessages() {
+        XCTAssertEqual(
+            SnapshotPolicy.extractShortErrorName(
+                descriptions: ["Error getting main window kAXErrorIPCTimeout (-25205) UserInfo={...}"],
+                domain: "XCTDaemonErrorDomain",
+                code: 17
+            ),
+            "kAXErrorIPCTimeout"
+        )
+        XCTAssertEqual(
+            SnapshotPolicy.extractShortErrorName(
+                descriptions: ["Could not locate an active accessibility element for 'com.demo.app'."],
+                domain: SnapshotPolicy.wdaErrorDomain,
+                code: 2
+            ),
+            "ElementNotActive"
+        )
+        XCTAssertEqual(
+            SnapshotPolicy.extractShortErrorName(
+                descriptions: ["Some verbose underlying stack dump"],
+                domain: "XCTDaemonErrorDomain",
+                code: 99
+            ),
+            "XCTDaemonErrorDomain#99"
+        )
+
+        let appTimeout = SnapshotPolicy.formatSnapshotErrorMessage(
+            role: .app,
+            bundleId: "com.demo.app",
+            kind: .timeout,
+            timeoutSec: 4.0,
+            errorName: "kAXErrorIPCTimeout"
+        )
+        XCTAssertTrue(appTimeout.contains("within 4.0s"))
+        XCTAssertTrue(appTimeout.contains("main thread may be busy"))
+        XCTAssertTrue(appTimeout.hasSuffix("(kAXErrorIPCTimeout)."))
+
+        let sbTimeout = SnapshotPolicy.formatSnapshotErrorMessage(
+            role: .springBoard,
+            bundleId: "com.apple.springboard",
+            kind: .timeout,
+            timeoutSec: 2.0,
+            errorName: "SpringBoardTimeout"
+        )
+        XCTAssertTrue(sbTimeout.contains("System overlay (SpringBoard)"))
+        XCTAssertTrue(sbTimeout.hasSuffix("(SpringBoardTimeout)."))
+
+        let alertGone = SnapshotPolicy.formatSnapshotErrorMessage(
+            role: .externalSystemAlert,
+            bundleId: "com.apple.ContactsUI.LimitedAccessPromptView",
+            kind: .internalError,
+            errorName: "ElementNotActive"
+        )
+        XCTAssertTrue(alertGone.contains("dismissed or exited"))
+        XCTAssertTrue(alertGone.hasSuffix("(ElementNotActive)."))
+
+        // extractShortErrorName(from:) extracts nested kAXError, mapped WDA code, or Domain#Code.
+        let nestedAxErr = NSError(
+            domain: "OuterDomain",
+            code: 1,
+            userInfo: [
+                NSLocalizedDescriptionKey: "Wrapper failure",
+                NSUnderlyingErrorKey: NSError(
+                    domain: "XCTDaemonErrorDomain",
+                    code: 17,
+                    userInfo: [NSLocalizedDescriptionKey: "Failed with kAXErrorIPCTimeout (-25205)"]
+                ),
+            ]
+        )
+        XCTAssertEqual(SnapshotPolicy.extractShortErrorName(from: nestedAxErr), "kAXErrorIPCTimeout")
+
+        let wdaBridgeErr = NSError(
+            domain: SnapshotPolicy.wdaErrorDomain,
+            code: 8,
+            userInfo: [NSLocalizedDescriptionKey: "Failed to encode clipboard text as UTF-8."]
+        )
+        XCTAssertEqual(SnapshotPolicy.extractShortErrorName(from: wdaBridgeErr), "ClipboardEncodeFailed")
+
+        let genericNsErr = NSError(
+            domain: "com.facebook.WebDriverAgent",
+            code: 1,
+            userInfo: [NSLocalizedDescriptionKey: "Cannot take a screenshot within 20000 ms timeout"]
+        )
+        XCTAssertEqual(SnapshotPolicy.extractShortErrorName(from: genericNsErr), "com.facebook.WebDriverAgent#1")
+
+        XCTAssertEqual(
+            SnapshotPolicy.extractShortErrorName(descriptions: ["Generic XCTest issue"], fallback: "XCTIssue"),
+            "XCTIssue"
+        )
     }
 }

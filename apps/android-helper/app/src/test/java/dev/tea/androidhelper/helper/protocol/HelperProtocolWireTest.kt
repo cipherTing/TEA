@@ -11,10 +11,40 @@ import org.junit.Test
 class HelperProtocolWireTest {
 
     @Test
-    fun `simple response keeps wire shape`() {
+    fun `simple response omits null warning and serializes non-null warning`() {
         assertEquals(
             """{"ok":true,"detail":"expanded"}""",
             HelperJson.encodeToString(SimpleResponse.serializer(), SimpleResponse(detail = "expanded")),
+        )
+        assertEquals(
+            """{"ok":true,"detail":"clicked","warning":"ambiguous: matched 2 elements"}""",
+            HelperJson.encodeToString(
+                SimpleResponse.serializer(),
+                SimpleResponse(detail = "clicked", warning = "ambiguous: matched 2 elements"),
+            ),
+        )
+    }
+
+    @Test
+    fun `set_text wire contract accepts text and optional append only`() {
+        assertEquals(
+            HelperCommand.SetText(text = "hello", append = false),
+            HelperJson.decodeFromString(HelperCommand.SetText.serializer(), """{"text":"hello"}"""),
+        )
+        assertEquals(
+            HelperCommand.SetText(text = " world", append = true),
+            HelperJson.decodeFromString(HelperCommand.SetText.serializer(), """{"text":" world","append":true}"""),
+        )
+        assertEquals(
+            HelperCommand.SetText(text = "", append = false),
+            HelperJson.decodeFromString(HelperCommand.SetText.serializer(), """{"text":""}"""),
+        )
+        assertEquals(
+            HelperCommand.SetText(text = "hi", append = false),
+            HelperJson.decodeFromString(
+                HelperCommand.SetText.serializer(),
+                """{"text":"hi","target":{"text":"Search"},"timeout_ms":1000,"include_system_ui":true}""",
+            ),
         )
     }
 
@@ -190,6 +220,28 @@ class HelperProtocolWireTest {
             } catch (_: SerializationException) {
             }
         }
+    }
+
+    @Test
+    fun `screenshot command uses quality only and click_element omits default timeout_ms`() {
+        assertEquals(
+            HelperCommand.Screenshot(quality = 82),
+            HelperJson.decodeFromString(HelperCommand.Screenshot.serializer(), """{}"""),
+        )
+        assertEquals(
+            HelperCommand.Screenshot(quality = 70),
+            HelperJson.decodeFromString(HelperCommand.Screenshot.serializer(), """{"quality":70}"""),
+        )
+        val click = HelperJson.decodeFromString(
+            HelperCommand.ClickElement.serializer(),
+            """{"selector":{"text":"OK"}}""",
+        )
+        assertNull(click.timeoutMs)
+        val longPress = HelperJson.decodeFromString(
+            HelperCommand.LongPressElement.serializer(),
+            """{"selector":{"text":"OK"}}""",
+        )
+        assertNull(longPress.timeoutMs)
     }
 
     @Test

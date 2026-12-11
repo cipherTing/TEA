@@ -91,14 +91,12 @@ sealed interface HelperCommand {
         val duration: Long? = null,
     ) : HelperCommand
 
-    /** Set (or append) text on the focused editable field. */
+    /** Set (or append) text on the currently focused editable field. */
     @Serializable
     @SerialName("set_text")
     data class SetText(
         val text: String,
         val append: Boolean = false,
-        val target: ElementSelector? = null,
-        @SerialName("timeout_ms") val timeoutMs: Long? = null,
     ) : HelperCommand
 
     @Serializable
@@ -131,7 +129,6 @@ sealed interface HelperCommand {
     @Serializable
     @SerialName("screenshot")
     data class Screenshot(
-        val windowOnly: Boolean,
         val quality: Int = 82,
     ) : HelperCommand
 

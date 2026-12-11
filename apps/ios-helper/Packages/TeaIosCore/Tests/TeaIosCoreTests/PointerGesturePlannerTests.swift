@@ -18,6 +18,18 @@ final class PointerGesturePlannerTests: XCTestCase {
         XCTAssertEqual(pxPlan.liftOffsetSec, 0.05, accuracy: 0.0001)
         XCTAssertEqual(pxPlan.portraitInterfaceOrientation, 1)
 
+        // Pre-resolved pixel overload produces identical plan without re-validating the request.
+        let resolvedPlan = try PointerGesturePlanner.planClickScreen(
+            pxX: 300,
+            pxY: 600,
+            durationMs: nil,
+            screenWidthPx: 1179,
+            screenHeightPx: 2556,
+            scale: 3.0,
+            rotation: 0
+        )
+        XCTAssertEqual(resolvedPlan, pxPlan)
+
         // Valid percent with long-press duration clamping (40..10_000ms).
         let pctPlan = try PointerGesturePlanner.planClickScreen(
             ClickScreenRequest(x: 50, y: 50, unit: "percent", description: "Center", duration_ms: 15_000),

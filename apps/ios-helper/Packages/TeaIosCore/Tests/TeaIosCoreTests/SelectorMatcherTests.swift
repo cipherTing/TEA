@@ -17,8 +17,7 @@ final class SelectorMatcherTests: XCTestCase {
                     label: "Wi-Fi",
                     value: "0",
                     identifier: "switch_wifi",
-                    frame: IosRectPt(x: 320, y: 129, width: 51, height: 31),
-                    isHittable: true
+                    frame: IosRectPt(x: 320, y: 129, width: 51, height: 31)
                 ),
             ]
         )
@@ -36,8 +35,7 @@ final class SelectorMatcherTests: XCTestCase {
                     label: "Bluetooth",
                     value: "1",
                     identifier: "switch_bt",
-                    frame: IosRectPt(x: 320, y: 179, width: 51, height: 31),
-                    isHittable: true
+                    frame: IosRectPt(x: 320, y: 179, width: 51, height: 31)
                 ),
             ]
         )
@@ -62,15 +60,13 @@ final class SelectorMatcherTests: XCTestCase {
             value: "Search settings",
             placeholderValue: "Search settings",
             identifier: "search_box",
-            frame: IosRectPt(x: 16, y: 60, width: 361, height: 34),
-            isHittable: true
+            frame: IosRectPt(x: 16, y: 60, width: 361, height: 34)
         )
         let submitBtn = IosUiNode(
             elementType: "Button",
             label: "Apply\nNow",
             identifier: "btn_apply",
-            frame: IosRectPt(x: 20, y: 620, width: 353, height: 48),
-            isHittable: true
+            frame: IosRectPt(x: 20, y: 620, width: 353, height: 48)
         )
 
         let root = IosUiNode(
@@ -167,8 +163,7 @@ final class SelectorMatcherTests: XCTestCase {
                 elementType: "Button",
                 label: "Action Item \(i)",
                 identifier: "btn_\(i)",
-                frame: IosRectPt(x: 10, y: Double(100 + i * 50), width: 200, height: 40),
-                isHittable: true
+                frame: IosRectPt(x: 10, y: Double(100 + i * 50), width: 200, height: 40)
             )
         }
         let win = IosWindowSnapshot(
@@ -270,7 +265,7 @@ final class SelectorMatcherTests: XCTestCase {
             frame: IosRectPt(x: 0, y: 160, width: 393, height: 60),
             children: [
                 IosUiNode(elementType: "StaticText", label: "Row Beta", frame: IosRectPt(x: 16, y: 170, width: 120, height: 30)),
-                IosUiNode(elementType: "Button", label: "Edit", frame: IosRectPt(x: 300, y: 170, width: 60, height: 30), isHittable: true),
+                IosUiNode(elementType: "Button", label: "Edit", frame: IosRectPt(x: 300, y: 170, width: 60, height: 30)),
             ]
         )
         let scrollView = IosUiNode(
@@ -356,15 +351,13 @@ final class SelectorMatcherTests: XCTestCase {
                     title: "Email",
                     placeholderValue: "you@example.com",
                     identifier: "tf_primary_email",
-                    frame: IosRectPt(x: 16, y: 112, width: 280, height: 36),
-                    isHittable: true
+                    frame: IosRectPt(x: 16, y: 112, width: 280, height: 36)
                 ),
                 IosUiNode(
                     elementType: "Button",
                     label: "Clear",
                     identifier: "btn_clear_email",
-                    frame: IosRectPt(x: 310, y: 115, width: 60, height: 30),
-                    isHittable: true
+                    frame: IosRectPt(x: 310, y: 115, width: 60, height: 30)
                 ),
             ]
         )
@@ -373,8 +366,7 @@ final class SelectorMatcherTests: XCTestCase {
             label: nil,
             title: "Email",
             identifier: "tf_secondary_email",
-            frame: IosRectPt(x: 16, y: 180, width: 280, height: 36),
-            isHittable: true
+            frame: IosRectPt(x: 16, y: 180, width: 280, height: 36)
         )
         let hiddenField = IosUiNode(
             elementType: "TextField",
@@ -482,15 +474,13 @@ final class SelectorMatcherTests: XCTestCase {
             elementType: "Button",
             label: "Buy",
             identifier: "btn_buy_visible",
-            frame: IosRectPt(x: 20, y: 200, width: 120, height: 44),
-            isHittable: true
+            frame: IosRectPt(x: 20, y: 200, width: 120, height: 44)
         )
         let offScreenBtn = IosUiNode(
             elementType: "Button",
             label: "Buy",
             identifier: "btn_buy_offscreen",
-            frame: IosRectPt(x: 20, y: 700, width: 120, height: 44),
-            isHittable: false
+            frame: IosRectPt(x: 20, y: 700, width: 120, height: 44)
         )
         let table = IosUiNode(
             elementType: "Table",
@@ -537,5 +527,243 @@ final class SelectorMatcherTests: XCTestCase {
             return XCTFail("Expected both visible and off-screen matches when visibleOnly=false, got \(discoveryOutcome)")
         }
         XCTAssertEqual(allMatches.count, 2)
+    }
+
+    func testIdenticalBoundsGhostDeduplicationAndDistinctPreservation() {
+        let frameSame = IosRectPt(x: 20, y: 200, width: 140, height: 44)
+        let frameOtherPos = IosRectPt(x: 20, y: 300, width: 140, height: 44)
+
+        // Two ghost duplicates in the same window: same type, same text/label/id/value, exact same pixel bounds.
+        let ghost1 = IosUiNode(
+            elementType: "Button",
+            label: "Save",
+            identifier: "btn_save",
+            frame: frameSame
+        )
+        let ghost2 = IosUiNode(
+            elementType: "Button",
+            title: "Save",
+            identifier: "btn_save",
+            frame: frameSame
+        )
+        // Same bounds and text, DIFFERENT element type -> must NOT collapse.
+        let differentType = IosUiNode(
+            elementType: "StaticText",
+            label: "Save",
+            identifier: "btn_save",
+            frame: frameSame
+        )
+        // Same bounds, type, text, DIFFERENT id -> must NOT collapse.
+        let differentId = IosUiNode(
+            elementType: "Button",
+            label: "Save",
+            identifier: "btn_save_alt",
+            frame: frameSame
+        )
+        // Same type, text, id, DIFFERENT position -> must NOT collapse.
+        let distinctPos = IosUiNode(
+            elementType: "Button",
+            label: "Save",
+            identifier: "btn_save",
+            frame: frameOtherPos
+        )
+        // Same bounds, type, text, DIFFERENT value -> must NOT collapse.
+        let switchOn = IosUiNode(
+            elementType: "Switch",
+            label: "Sync",
+            value: "1",
+            frame: IosRectPt(x: 20, y: 400, width: 60, height: 32)
+        )
+        let switchOff = IosUiNode(
+            elementType: "Switch",
+            label: "Sync",
+            value: "0",
+            frame: IosRectPt(x: 20, y: 400, width: 60, height: 32)
+        )
+
+        let appWin = IosWindowSnapshot(
+            appId: "com.demo.ghost",
+            type: .app,
+            layer: 1,
+            boundsPt: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+            focused: true,
+            root: IosUiNode(
+                elementType: "Application",
+                frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+                children: [ghost1, ghost2]
+            )
+        )
+
+        // 1. Pure ghost duplicate collapses to a single match (no warning, no ambiguity!)
+        let dedupOutcome = SelectorMatcher.match(
+            selector: ElementSelector(text: "Save", element_type: "Button", id: "btn_save"),
+            windows: [appWin],
+            scale: 2,
+            screenWidthPx: 786,
+            screenHeightPx: 1704,
+            visibleOnly: true
+        )
+        guard case .matched(let single) = dedupOutcome else {
+            return XCTFail("Expected ghost duplicate to collapse to 1 match, got \(dedupOutcome)")
+        }
+        XCTAssertEqual(single.node.identifier, "btn_save")
+        if case .selected(_, let warning) = SelectorMatcher.selectForAction(
+            outcome: dedupOutcome,
+            selector: ElementSelector(text: "Save", element_type: "Button", id: "btn_save")
+        ) {
+            XCTAssertNil(warning)
+        } else {
+            XCTFail("Expected clean selection without warning")
+        }
+
+        // 2. Different type, different id, different position, and different value all stay distinct.
+        let mixedWin = IosWindowSnapshot(
+            appId: "com.demo.ghost",
+            type: .app,
+            layer: 1,
+            boundsPt: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+            focused: true,
+            root: IosUiNode(
+                elementType: "Application",
+                frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+                children: [ghost1, ghost2, differentType, differentId, distinctPos, switchOn, switchOff]
+            )
+        )
+        let saveOutcome = SelectorMatcher.match(
+            selector: ElementSelector(text: "Save"),
+            windows: [mixedWin],
+            scale: 2,
+            screenWidthPx: 786,
+            screenHeightPx: 1704,
+            visibleOnly: false
+        )
+        guard case .ambiguous(let saveMatches, _) = saveOutcome else {
+            return XCTFail("Expected 4 distinct Save matches after deduping ghost2, got \(saveOutcome)")
+        }
+        // ghost1 kept, ghost2 dropped, differentType kept, differentId kept, distinctPos kept -> 4 total.
+        XCTAssertEqual(saveMatches.count, 4)
+
+        let switchOutcome = SelectorMatcher.match(
+            selector: ElementSelector(text: "Sync", element_type: "Switch"),
+            windows: [mixedWin],
+            scale: 2,
+            screenWidthPx: 786,
+            screenHeightPx: 1704,
+            visibleOnly: false
+        )
+        guard case .ambiguous(let switchMatches, _) = switchOutcome else {
+            return XCTFail("Expected 2 switches with distinct values to remain distinct, got \(switchOutcome)")
+        }
+        XCTAssertEqual(switchMatches.count, 2)
+
+        // 3. Same bounds/type/text across DIFFERENT windows must NOT collapse.
+        let overlayWin = IosWindowSnapshot(
+            appId: "com.apple.springboard",
+            type: .system,
+            layer: 100,
+            boundsPt: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+            focused: true,
+            root: IosUiNode(
+                elementType: "Alert",
+                frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+                children: [ghost1]
+            )
+        )
+        let crossWinOutcome = SelectorMatcher.match(
+            selector: ElementSelector(text: "Save", element_type: "Button", id: "btn_save"),
+            windows: [appWin, overlayWin],
+            scale: 2,
+            screenWidthPx: 786,
+            screenHeightPx: 1704,
+            visibleOnly: true
+        )
+        guard case .ambiguous(let crossWinMatches, _) = crossWinOutcome else {
+            return XCTFail("Expected cross-window identical nodes to stay distinct, got \(crossWinOutcome)")
+        }
+        XCTAssertEqual(crossWinMatches.count, 2)
+    }
+
+    func testSelectForActionDefaultsAmbiguousToIndexZeroWithWarning() {
+        let first = IosUiNode(
+            elementType: "Button",
+            label: "Add",
+            identifier: "btn_add_0",
+            frame: IosRectPt(x: 20, y: 120, width: 100, height: 40)
+        )
+        let second = IosUiNode(
+            elementType: "Button",
+            label: "Add",
+            identifier: "btn_add_1",
+            frame: IosRectPt(x: 20, y: 200, width: 100, height: 40)
+        )
+        let win = IosWindowSnapshot(
+            appId: "com.demo.list",
+            type: .app,
+            layer: 1,
+            boundsPt: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+            focused: true,
+            root: IosUiNode(
+                elementType: "Application",
+                frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+                children: [first, second]
+            )
+        )
+
+        let sel = ElementSelector(text: "Add")
+        let outcome = SelectorMatcher.match(
+            selector: sel,
+            windows: [win],
+            scale: 2,
+            screenWidthPx: 786,
+            screenHeightPx: 1704,
+            visibleOnly: true
+        )
+        XCTAssertNil(outcome.errorCode)
+
+        let selection = SelectorMatcher.selectForAction(outcome: outcome, selector: sel)
+        guard case .selected(let picked, let warning) = selection else {
+            return XCTFail("Expected ambiguous action to pick index 0 with warning, got \(selection)")
+        }
+        XCTAssertEqual(picked.node.identifier, "btn_add_0")
+        XCTAssertNotNil(warning)
+        XCTAssertTrue(warning?.contains("ambiguous: matched 2 elements") == true)
+        XCTAssertTrue(warning?.contains("acted on matchIndex=0 by default") == true)
+
+        // Explicit index=1 selects second item cleanly without warning.
+        let indexedSel = ElementSelector(text: "Add", index: 1)
+        let indexedOutcome = SelectorMatcher.match(
+            selector: indexedSel,
+            windows: [win],
+            scale: 2,
+            screenWidthPx: 786,
+            screenHeightPx: 1704,
+            visibleOnly: true
+        )
+        guard case .selected(let pickedSecond, let indexedWarning) = SelectorMatcher.selectForAction(
+            outcome: indexedOutcome,
+            selector: indexedSel
+        ) else {
+            return XCTFail("Expected explicit index=1 selection")
+        }
+        XCTAssertEqual(pickedSecond.node.identifier, "btn_add_1")
+        XCTAssertNil(indexedWarning)
+
+        // Explicit out-of-range index still reports elementIndexOutOfRange.
+        let oobSel = ElementSelector(text: "Add", index: 5)
+        let oobOutcome = SelectorMatcher.match(
+            selector: oobSel,
+            windows: [win],
+            scale: 2,
+            screenWidthPx: 786,
+            screenHeightPx: 1704,
+            visibleOnly: true
+        )
+        XCTAssertEqual(oobOutcome.errorCode, .elementIndexOutOfRange)
+        guard case .retryableIndexOutOfRange = SelectorMatcher.selectForAction(
+            outcome: oobOutcome,
+            selector: oobSel
+        ) else {
+            return XCTFail("Expected retryableIndexOutOfRange for index=5")
+        }
     }
 }

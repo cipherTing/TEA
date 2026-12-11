@@ -30,6 +30,14 @@ export interface SequencedEvent extends TimelineEvent {
   seq: number;
 }
 
+export type TimelineCallOp =
+  | "isAccessibilityReady"
+  | "uiTree"
+  | "screenshot"
+  | "findElements"
+  | "waitTransient"
+  | "fastFindByImage";
+
 export type RunTimelineEntry =
   | {
       kind: "action";
@@ -45,8 +53,10 @@ export type RunTimelineEntry =
       kind: "call";
       epochMs: number;
       orderSeq: number;
-      op: "uiTree" | "screenshot" | "findElements" | "waitTransient" | "fastFindByImage";
+      op: TimelineCallOp;
       detail: string;
+      durationMs?: number;
+      collapsedCount?: number;
     }
   | {
       kind: "inspect";
@@ -375,6 +385,9 @@ export function formatRunTimelineEntry(
       return `  ${paddedTs}  >>> ${entry.label}  ${outcome}${warningPart}`;
     }
     case "call":
+      if (entry.collapsedCount !== undefined && entry.collapsedCount > 1) {
+        return `  ${paddedTs}  ${entry.op} x${entry.collapsedCount} ${entry.detail}`;
+      }
       return `  ${paddedTs}  ${entry.op.padEnd(20, " ")}  ${entry.detail}`;
     case "inspect": {
       const lines = entry.text.split(/\r?\n/);
@@ -430,6 +443,59 @@ export function resolveTimelineAnchorMs(
   runStartEpochMs: number,
 ): number {
   return runStartEpochMs;
+}
+
+function isNotReadyAccessibilityPoll(
+  entry: RunTimelineEntry,
+): entry is Extract<RunTimelineEntry, { kind: "call" }> {
+  return (
+    entry.kind === "call" &&
+    entry.op === "isAccessibilityReady" &&
+    (entry.detail === "ready=false" || entry.detail.startsWith("ready=false "))
+  );
+}
+
+/**
+ * Collapses consecutive `isAccessibilityReady` polls where `ready=false` into a single
+ * summarized timeline entry (e.g. `isAccessibilityReady x14 ready=false (7.2s)`), while
+ * preserving single polls, `ready=true`, error lines, and chronological ordering.
+ * Raw `trace.jsonl` records are unaffected.
+ */
+export function collapseRunTimelineEntries(
+  sortedEntries: readonly RunTimelineEntry[],
+): RunTimelineEntry[] {
+  const out: RunTimelineEntry[] = [];
+  let i = 0;
+  while (i < sortedEntries.length) {
+    const entry = sortedEntries[i]!;
+    if (!isNotReadyAccessibilityPoll(entry)) {
+      out.push(entry);
+      i += 1;
+      continue;
+    }
+    let j = i + 1;
+    while (j < sortedEntries.length && isNotReadyAccessibilityPoll(sortedEntries[j]!)) {
+      j += 1;
+    }
+    const count = j - i;
+    if (count === 1) {
+      out.push(entry);
+    } else {
+      const last = sortedEntries[j - 1] as Extract<RunTimelineEntry, { kind: "call" }>;
+      const spanMs = Math.max(0, last.epochMs + (last.durationMs ?? 0) - entry.epochMs);
+      out.push({
+        kind: "call",
+        epochMs: entry.epochMs,
+        orderSeq: entry.orderSeq,
+        op: "isAccessibilityReady",
+        detail: `ready=false (${formatDurationSec(spanMs)})`,
+        durationMs: spanMs,
+        collapsedCount: count,
+      });
+    }
+    i = j;
+  }
+  return out;
 }
 
 const DEFAULT_MAX_EVENTS = 10_000;

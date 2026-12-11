@@ -606,4 +606,108 @@ class TreeAndTransientTest {
         assertEquals(0, TreeDumper.surfaceRotationToDegrees(-1))
         assertEquals(0, TreeDumper.surfaceRotationToDegrees(99))
     }
+
+    @Test
+    fun `compact tree deduplicates identical-bounds ghost nodes within a window while preserving distinct positions, classes, semantics, off-screen items, and cross-window nodes`() {
+        val sharedBounds = NodeBounds(100, 500, 980, 620)
+        val secondBounds = NodeBounds(100, 700, 980, 820)
+        val screen = NodeBounds(0, 0, 1080, 2400)
+
+        val win1 = node(
+            fullClass = "android.widget.FrameLayout",
+            clickable = true,
+            bounds = screen,
+            windowMeta = WindowMeta("app", 1, screen, focused = false),
+            children = listOf(
+                node(
+                    fullClass = "android.widget.TextView",
+                    text = "登录",
+                    id = "com.example.app:id/login",
+                    clickable = true,
+                    bounds = sharedBounds,
+                ),
+                // Exact ghost duplicate in same window with a non-duplicate child that must be hoisted.
+                node(
+                    fullClass = "android.widget.TextView",
+                    text = "登录",
+                    id = "com.example.app:id/login",
+                    clickable = true,
+                    bounds = sharedBounds,
+                    children = listOf(
+                        node(
+                            fullClass = "android.widget.ImageView",
+                            desc = "badge",
+                            bounds = NodeBounds(920, 510, 960, 550),
+                        ),
+                    ),
+                ),
+                // Same text/class/id at distinct bounds -> must stay untouched.
+                node(
+                    fullClass = "android.widget.TextView",
+                    text = "登录",
+                    id = "com.example.app:id/login",
+                    clickable = true,
+                    bounds = secondBounds,
+                ),
+                // Different widget class at exact same bounds -> must stay untouched.
+                node(
+                    fullClass = "android.widget.Button",
+                    text = "登录",
+                    id = "com.example.app:id/login",
+                    clickable = true,
+                    bounds = sharedBounds,
+                ),
+                // Two off-screen items with identical text and empty bounds -> must NOT collapse.
+                node(
+                    fullClass = "android.widget.TextView",
+                    text = "更多",
+                    bounds = NodeBounds.EMPTY,
+                    offscreenDirection = "below",
+                ),
+                node(
+                    fullClass = "android.widget.TextView",
+                    text = "更多",
+                    bounds = NodeBounds.EMPTY,
+                    offscreenDirection = "below",
+                ),
+            ),
+        )
+
+        // Different window containing the exact same class/text/id/bounds -> must NOT collapse across windows.
+        val win2 = node(
+            fullClass = "android.widget.FrameLayout",
+            clickable = true,
+            bounds = NodeBounds(50, 400, 1030, 900),
+            windowMeta = WindowMeta("app", 20, NodeBounds(50, 400, 1030, 900), focused = true),
+            children = listOf(
+                node(
+                    fullClass = "android.widget.TextView",
+                    text = "登录",
+                    id = "com.example.app:id/login",
+                    clickable = true,
+                    bounds = sharedBounds,
+                ),
+            ),
+        )
+
+        val rendered = TreeDumper.renderPreparedTree(
+            width = 1080,
+            height = 2400,
+            rotation = 0,
+            roots = mutableListOf(win2, win1),
+            collapseOffscreen = true,
+        )
+
+        // TextView text="登录" at [100,500][980,620] appears ONCE in win2 and ONCE in win1 (ghost dropped -> total 2).
+        val targetLine = """- TextView text="登录" id="com.example.app:id/login" clickable [100,500][980,620]"""
+        assertEquals(2, rendered.lines().count { it.trim() == targetLine })
+        // Hoisted non-duplicate child from dropped ghost node survives.
+        assertTrue(rendered.contains("""- ImageView label="badge" [920,510][960,550]"""))
+        // Distinct-position node with identical text survives.
+        assertTrue(rendered.contains("""- TextView text="登录" id="com.example.app:id/login" clickable [100,700][980,820]"""))
+        // Different widget class at identical bounds survives.
+        assertTrue(rendered.contains("""- Button text="登录" id="com.example.app:id/login" clickable [100,500][980,620]"""))
+        // Off-screen empty-bounds nodes keep full count of 2.
+        assertTrue(rendered.contains("""... off-screen below (2): "更多""""))
+    }
 }

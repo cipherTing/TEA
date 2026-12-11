@@ -1,6 +1,9 @@
 package dev.tea.androidhelper.helper
 
+import android.accessibilityservice.AccessibilityService
 import android.os.Build
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import dev.tea.androidhelper.helper.protocol.ElementSelector
 import dev.tea.androidhelper.helper.protocol.ErrorCode
 import dev.tea.androidhelper.helper.protocol.HelperCommand
@@ -13,6 +16,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -47,24 +51,27 @@ class HelperCommandExecutorTest {
         throw AssertionError("unreachable")
     }
 
-    // ----- single-route applySetText -----
+    // ----- single-route applySetText & executeSetText -----
 
     @Test
     fun `applySetText rejects missing focus, non-editable nodes, and ACTION_SET_TEXT rejection without fallback`() {
-        expectError(ErrorCode.NO_FOCUS) {
+        val noFocus = expectError(ErrorCode.NO_FOCUS) {
             HelperCommandExecutor.applySetText(focused = null, text = "abc", append = false)
         }
+        assertEquals("No input field currently has focus.", noFocus.message)
 
         val nonEditable = FakeSetTextTarget(isEditable = false, initialText = "old")
-        expectError(ErrorCode.NOT_EDITABLE) {
+        val notEditable = expectError(ErrorCode.NOT_EDITABLE) {
             HelperCommandExecutor.applySetText(focused = nonEditable, text = "abc", append = false)
         }
+        assertEquals("Focused control is not editable.", notEditable.message)
         assertTrue(nonEditable.setTextCalls.isEmpty())
 
         val rejected = FakeSetTextTarget(isEditable = true, initialText = "old", setTextResult = false)
-        expectError(ErrorCode.SET_TEXT_REJECTED) {
+        val rejectedEx = expectError(ErrorCode.SET_TEXT_REJECTED) {
             HelperCommandExecutor.applySetText(focused = rejected, text = "abc", append = false)
         }
+        assertEquals("Focused control rejected ACTION_SET_TEXT.", rejectedEx.message)
         assertEquals(listOf("abc"), rejected.setTextCalls)
     }
 
@@ -91,159 +98,157 @@ class HelperCommandExecutorTest {
     }
 
     @Test
-    fun `awaitEditableFocus waits up to timeoutMs for focus transition, disposes stale nodes, and honors zero timeout`() {
-        runBlocking {
-            // 1. Transitions from non-editable -> null -> editable before deadline
-            var clock = 1_000L
-            val stale = FakeSetTextTarget(isEditable = false, initialText = "")
-            val ready = FakeSetTextTarget(isEditable = true, initialText = "")
-            val sequence = ArrayDeque<FakeSetTextTarget?>(listOf(stale, null, ready))
-            val disposed = mutableListOf<FakeSetTextTarget>()
-            val slept = mutableListOf<Long>()
-
-            val found = HelperCommandExecutor.awaitEditableFocus(
-                timeoutMs = 2_500L,
-                pollIntervalMs = 50L,
-                nowMs = { clock },
-                sleepMs = { ms ->
-                    slept += ms
-                    clock += ms
+    fun `executeSetText performs a single immediate probe with zero polling and always disposes focused node`() {
+        // 1. Missing focus -> immediate NO_FOCUS after exactly 1 probe, zero dispose calls.
+        var nullProbes = 0
+        var nullDisposes = 0
+        val noFocus = expectError(ErrorCode.NO_FOCUS) {
+            HelperCommandExecutor.executeSetText<FakeSetTextTarget>(
+                command = HelperCommand.SetText(text = "hello"),
+                probe = {
+                    nullProbes += 1
+                    null
                 },
-                probe = { sequence.removeFirstOrNull() },
-                isEditable = { it.isEditable },
-                dispose = { disposed += it },
+                wrap = { it },
+                dispose = { nullDisposes += 1 },
             )
-            assertEquals(ready, found)
-            assertEquals(listOf(stale), disposed)
-            assertEquals(listOf(50L, 50L), slept)
-
-            // 2. Immediate editable focus returns without sleeping
-            var immediateSleeps = 0
-            val immediate = HelperCommandExecutor.awaitEditableFocus(
-                timeoutMs = 1_500L,
-                nowMs = { 5_000L },
-                sleepMs = { immediateSleeps += 1 },
-                probe = { ready },
-                isEditable = { it.isEditable },
-            )
-            assertEquals(ready, immediate)
-            assertEquals(0, immediateSleeps)
-
-            // 3. Timeout on permanently non-editable node returns last node so caller reports NOT_EDITABLE
-            var t3 = 0L
-            val stuck = FakeSetTextTarget(isEditable = false, initialText = "")
-            val stuckRes = HelperCommandExecutor.awaitEditableFocus(
-                timeoutMs = 120L,
-                pollIntervalMs = 50L,
-                nowMs = { t3 },
-                sleepMs = { ms -> t3 += ms },
-                probe = { stuck },
-                isEditable = { it.isEditable },
-            )
-            assertEquals(stuck, stuckRes)
-            assertEquals(120L, t3)
-            expectError(ErrorCode.NOT_EDITABLE) {
-                HelperCommandExecutor.applySetText(focused = stuckRes, text = "abc", append = false)
-            }
-
-            // 4. Timeout on missing focus returns null so caller reports NO_FOCUS
-            var t4 = 0L
-            val noneRes = HelperCommandExecutor.awaitEditableFocus<FakeSetTextTarget>(
-                timeoutMs = 100L,
-                pollIntervalMs = 50L,
-                nowMs = { t4 },
-                sleepMs = { ms -> t4 += ms },
-                probe = { null },
-                isEditable = { it.isEditable },
-            )
-            assertNull(noneRes)
-            assertEquals(100L, t4)
-
-            // 5. timeoutMs = 0 performs a single probe with zero sleep
-            var zeroSleeps = 0
-            val zeroRes = HelperCommandExecutor.awaitEditableFocus(
-                timeoutMs = 0L,
-                nowMs = { 0L },
-                sleepMs = { zeroSleeps += 1 },
-                probe = { stuck },
-                isEditable = { it.isEditable },
-            )
-            assertEquals(stuck, zeroRes)
-            assertEquals(0, zeroSleeps)
         }
+        assertEquals("No input field currently has focus.", noFocus.message)
+        assertEquals(1, nullProbes)
+        assertEquals(0, nullDisposes)
+
+        // 2. Non-editable focused node -> immediate NOT_EDITABLE after 1 probe, node disposed in finally.
+        val nonEditable = FakeSetTextTarget(isEditable = false, initialText = "old")
+        var nonEditableProbes = 0
+        val disposedNonEditable = mutableListOf<FakeSetTextTarget>()
+        val notEditable = expectError(ErrorCode.NOT_EDITABLE) {
+            HelperCommandExecutor.executeSetText(
+                command = HelperCommand.SetText(text = "hello"),
+                probe = {
+                    nonEditableProbes += 1
+                    nonEditable
+                },
+                wrap = { it },
+                dispose = { disposedNonEditable += it },
+            )
+        }
+        assertEquals("Focused control is not editable.", notEditable.message)
+        assertEquals(1, nonEditableProbes)
+        assertEquals(listOf(nonEditable), disposedNonEditable)
+        assertTrue(nonEditable.setTextCalls.isEmpty())
+
+        // 3. Rejected ACTION_SET_TEXT -> immediate SET_TEXT_REJECTED, node disposed in finally.
+        val rejected = FakeSetTextTarget(isEditable = true, initialText = "old", setTextResult = false)
+        val disposedRejected = mutableListOf<FakeSetTextTarget>()
+        expectError(ErrorCode.SET_TEXT_REJECTED) {
+            HelperCommandExecutor.executeSetText(
+                command = HelperCommand.SetText(text = "hello"),
+                probe = { rejected },
+                wrap = { it },
+                dispose = { disposedRejected += it },
+            )
+        }
+        assertEquals(listOf(rejected), disposedRejected)
+        assertEquals(listOf("hello"), rejected.setTextCalls)
+
+        // 4. Replace, append, and empty-string clear all succeed on single probe and dispose focused node.
+        val editable = FakeSetTextTarget(isEditable = true, initialText = "stale")
+        var editableProbes = 0
+        var editableDisposes = 0
+        val replaced = HelperCommandExecutor.executeSetText(
+            command = HelperCommand.SetText(text = "hello"),
+            probe = {
+                editableProbes += 1
+                editable
+            },
+            wrap = { it },
+            dispose = { editableDisposes += 1 },
+        )
+        assertEquals(SimpleResponse(detail = "set (5 chars)"), replaced)
+        assertEquals("hello", editable.currentText)
+        assertEquals(1, editableProbes)
+        assertEquals(1, editableDisposes)
+
+        val appended = HelperCommandExecutor.executeSetText(
+            command = HelperCommand.SetText(text = "!", append = true),
+            probe = { editable },
+            wrap = { it },
+            dispose = { editableDisposes += 1 },
+        )
+        assertEquals(SimpleResponse(detail = "appended (1 chars)"), appended)
+        assertEquals("hello!", editable.currentText)
+        assertEquals(2, editableDisposes)
+
+        val cleared = HelperCommandExecutor.executeSetText(
+            command = HelperCommand.SetText(text = "", append = false),
+            probe = { editable },
+            wrap = { it },
+            dispose = { editableDisposes += 1 },
+        )
+        assertEquals(SimpleResponse(detail = "set (0 chars)"), cleared)
+        assertEquals("", editable.currentText)
+        assertEquals(3, editableDisposes)
     }
 
     @Test
-    fun `completeTargetedSetText recovers when focus is null or on wrong field and reports accurate NO_FOCUS detail`() {
-        val targetBox = BoundsBox(0, 100, 500, 200)
-        val otherBox = BoundsBox(0, 400, 500, 500)
+    fun `findFocusedInput queries service findFocus with FOCUS_INPUT across windows without reading rootInActiveWindow`() {
+        val dialogInputNode = AccessibilityNodeInfo()
+        val queriedFocusTypes = mutableListOf<Int>()
+        var rootInActiveWindowCalls = 0
+        var returnNode: AccessibilityNodeInfo? = dialogInputNode
 
-        // 1. focused == null -> direct recovery succeeds
-        var recoveryCalls = 0
-        val recoveredFromNull = HelperCommandExecutor.completeTargetedSetText<FakeSetTextTarget>(
-            focused = null,
-            focusedBox = null,
-            targetBox = targetBox,
-            text = "12345",
-            append = false,
-            tryDirectRecovery = {
-                recoveryCalls += 1
-                true
+        val fakeService = object : AccessibilityService() {
+            override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+            override fun onInterrupt() {}
+
+            override fun getRootInActiveWindow(): AccessibilityNodeInfo? {
+                rootInActiveWindowCalls += 1
+                throw AssertionError("findFocusedInput must use service.findFocus(FOCUS_INPUT), not rootInActiveWindow")
+            }
+
+            override fun findFocus(focus: Int): AccessibilityNodeInfo? {
+                queriedFocusTypes += focus
+                return if (focus == AccessibilityNodeInfo.FOCUS_INPUT) returnNode else null
+            }
+        }
+
+        val found = HelperCommandExecutor.findFocusedInput(fakeService)
+        assertSame(dialogInputNode, found)
+        assertEquals(listOf(AccessibilityNodeInfo.FOCUS_INPUT), queriedFocusTypes)
+        assertEquals(0, rootInActiveWindowCalls)
+
+        // End-to-end with executeSetText: dialog focused node is updated and disposed once.
+        val fakeTarget = FakeSetTextTarget(isEditable = true, initialText = "")
+        val disposed = mutableListOf<AccessibilityNodeInfo>()
+        val result = HelperCommandExecutor.executeSetText(
+            command = HelperCommand.SetText(text = "dialog text"),
+            probe = { HelperCommandExecutor.findFocusedInput(fakeService) },
+            wrap = { node ->
+                assertSame(dialogInputNode, node)
+                fakeTarget
             },
-            applyOnFocused = { fail("should not call applyOnFocused when focused is null"); SimpleResponse(detail = "") },
+            dispose = { disposed += it },
         )
-        assertEquals(1, recoveryCalls)
-        assertEquals(SimpleResponse(detail = "set (5 chars)"), recoveredFromNull)
+        assertEquals(SimpleResponse(detail = "set (11 chars)"), result)
+        assertEquals("dialog text", fakeTarget.currentText)
+        assertEquals(1, disposed.size)
+        assertSame(dialogInputNode, disposed.single())
 
-        // 2. focused == null -> direct recovery fails -> accurate selector-present NO_FOCUS message
-        val nullFail = expectError(ErrorCode.NO_FOCUS) {
-            HelperCommandExecutor.completeTargetedSetText<FakeSetTextTarget>(
-                focused = null,
-                focusedBox = null,
-                targetBox = targetBox,
-                text = "12345",
-                append = false,
-                tryDirectRecovery = { false },
-                applyOnFocused = { fail("unreachable"); SimpleResponse(detail = "") },
-            )
-        }
-        assertEquals("Tapped target did not acquire input focus.", nullFail.message)
-        assertFalse(nullFail.message.orEmpty().contains("pass a selector"))
+        // When no window holds input focus, returns null cleanly without touching rootInActiveWindow.
+        returnNode = null
+        assertNull(HelperCommandExecutor.findFocusedInput(fakeService))
+        assertEquals(0, rootInActiveWindowCalls)
+    }
 
-        // 3. wrong field focused -> disposes stale node, direct recovery fails -> accurate detail
-        val wrongNode = FakeSetTextTarget(isEditable = true, initialText = "")
-        var wrongDisposed = false
-        val wrongFail = expectError(ErrorCode.NO_FOCUS) {
-            HelperCommandExecutor.completeTargetedSetText(
-                focused = wrongNode,
-                focusedBox = otherBox,
-                targetBox = targetBox,
-                text = "abc",
-                append = true,
-                tryDirectRecovery = { false },
-                applyOnFocused = { fail("unreachable"); SimpleResponse(detail = "") },
-                dispose = { wrongDisposed = true },
-            )
-        }
-        assertTrue(wrongDisposed)
-        assertEquals("Tapped target did not acquire input focus; focus remains on a different field.", wrongFail.message)
-
-        // 4. matching field focused -> applies normally and disposes
-        val okNode = FakeSetTextTarget(isEditable = true, initialText = "a")
-        var okDisposed = false
-        val okRes = HelperCommandExecutor.completeTargetedSetText(
-            focused = okNode,
-            focusedBox = targetBox,
-            targetBox = targetBox,
-            text = "b",
-            append = true,
-            tryDirectRecovery = { fail("should not invoke recovery"); false },
-            applyOnFocused = { HelperCommandExecutor.applySetText(it, "b", append = true) },
-            dispose = { okDisposed = true },
-        )
-        assertTrue(okDisposed)
-        assertEquals("ab", okNode.currentText)
-        assertEquals(SimpleResponse(detail = "appended (1 chars)"), okRes)
+    @Test
+    fun `resolveClickTimeoutMs defaults to 0ms and clamps to 0 to 500ms`() {
+        assertEquals(0L, HelperCommandExecutor.resolveClickTimeoutMs(null))
+        assertEquals(0L, HelperCommandExecutor.resolveClickTimeoutMs(-100L))
+        assertEquals(0L, HelperCommandExecutor.resolveClickTimeoutMs(0L))
+        assertEquals(150L, HelperCommandExecutor.resolveClickTimeoutMs(150L))
+        assertEquals(500L, HelperCommandExecutor.resolveClickTimeoutMs(500L))
+        assertEquals(500L, HelperCommandExecutor.resolveClickTimeoutMs(1500L))
+        assertEquals(500L, HelperCommandExecutor.resolveClickTimeoutMs(3000L))
     }
 
     // ----- geometry & API < 30 screenshot -----

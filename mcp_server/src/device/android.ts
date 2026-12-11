@@ -5,6 +5,7 @@ import {
   combineAbortSignals,
   currentAbortSignal,
   isAbortLikeError,
+  runWithoutAbortSignal,
 } from "../abort.js";
 import { type ApkVersionInfo, apkVersionInfo, resolveAdb, resolveApk } from "../config.js";
 import { Frame } from "../observation.js";
@@ -52,6 +53,7 @@ export {
 } from "./android-input-monitor.js";
 
 export interface AndroidConnection extends Connection {
+  token: string;
   sdkInt?: number | null;
   inputMonitor?: AndroidUserInputMonitor;
   refreshing?: Promise<void> | null;
@@ -155,7 +157,7 @@ function opPath(op: DeviceOp): string {
       return "/click_screen";
     case "long_press":
       return "/long_press_element";
-    case "input_text":
+    case "type_text":
       return "/text";
     case "swipe":
       return "/swipe";
@@ -186,10 +188,19 @@ export class AndroidProvider implements DeviceProvider {
   readonly platform = "android" as const;
   readonly adb: string;
   private readonly spawnInputProcess?: InputProcessSpawner;
+  private readonly disposedConnections = new WeakSet<Connection>();
 
   constructor(adb?: string, opts?: AndroidProviderOptions) {
     this.adb = adb ?? resolveAdb();
     this.spawnInputProcess = opts?.spawnInputProcess;
+  }
+
+  private requireConnection(c: Connection): AndroidConnection {
+    const conn = c as Partial<AndroidConnection>;
+    if (typeof conn.token !== "string" || conn.token.length === 0) {
+      throw DeviceError.authentication("Android helper connection is missing a session token.");
+    }
+    return conn as AndroidConnection;
   }
 
   private startUserInputMonitor(serial: string): AndroidUserInputMonitor {
@@ -202,10 +213,24 @@ export class AndroidProvider implements DeviceProvider {
 
   async dispose(c: Connection): Promise<void> {
     if (!c || typeof c !== "object") return;
+    if (this.disposedConnections.has(c)) return;
+    this.disposedConnections.add(c);
     const conn = c as AndroidConnection;
     if (conn.inputMonitor) {
       conn.inputMonitor.stop();
       conn.inputMonitor = undefined;
+    }
+    if (typeof conn.serial === "string" && conn.serial.trim().length > 0) {
+      await runWithoutAbortSignal(async () => {
+        try {
+          await this.adbCmdWithTimeout(
+            ["-s", conn.serial, "forward", "--remove", `tcp:${HELPER_PORT}`],
+            5,
+          );
+        } catch {
+          // Best-effort port forward cleanup
+        }
+      });
     }
   }
 
@@ -302,7 +327,7 @@ export class AndroidProvider implements DeviceProvider {
     budgetMs: number,
   ): Promise<string> {
     const extSignal = currentAbortSignal();
-    const res = await this.response(c, endpointPath, body, budgetMs);
+    const res = await this.response(this.requireConnection(c), endpointPath, body, budgetMs);
     let text: string;
     try {
       text = await res.text();
@@ -318,8 +343,9 @@ export class AndroidProvider implements DeviceProvider {
     return this.getText(c, system ? "/tree?system=1" : "/tree");
   }
 
-  async shot(c: AndroidConnection): Promise<Frame> {
-    if (typeof c.sdkInt === "number" && c.sdkInt > 0 && c.sdkInt < 30) {
+  async shot(c: Connection | AndroidConnection): Promise<Frame> {
+    const sdkInt = (c as AndroidConnection).sdkInt;
+    if (typeof sdkInt === "number" && sdkInt > 0 && sdkInt < 30) {
       return this.adbScreencap(c.serial);
     }
     return this.helperShot(c);
@@ -329,7 +355,7 @@ export class AndroidProvider implements DeviceProvider {
     const extSignal = currentAbortSignal();
     const endpointPath = "/screenshot?quality=80";
     const budgetMs = 6000;
-    const res = await this.response(c, endpointPath, null, budgetMs);
+    const res = await this.response(this.requireConnection(c), endpointPath, null, budgetMs);
     if (!res.ok) {
       let text = "";
       try {
@@ -682,8 +708,8 @@ export class AndroidProvider implements DeviceProvider {
     }
   }
 
-  async page(c: AndroidConnection): Promise<string | null> {
-    return this.pageOfSerial(c.serial, c.sdkInt ?? null);
+  async page(c: Connection | AndroidConnection): Promise<string | null> {
+    return this.pageOfSerial(c.serial, (c as AndroidConnection).sdkInt ?? null);
   }
 
   async launch(c: Connection, pkg: string, entry?: string): Promise<string> {

@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { apkVersion, apkVersionInfo, resolveAdb, resolveApk } from "../src/config.js";
 import { errorDetail } from "../src/failure.js";
+import { computePerformBudgetMs, responseError } from "../src/device/helper-http.js";
 import { SERVER_INSTRUCTIONS, buildApiReference } from "../src/guidance.js";
 import { formatDelaySec } from "../src/kernel.js";
 import { TeaServer } from "../src/server.js";
@@ -40,6 +41,7 @@ import {
   RunTimelineEntry,
   TIMELINE_CONTENT_INDENT,
   TimelineBuffer,
+  collapseRunTimelineEntries,
   formatPageTransition,
   formatRunTimelineEntry,
   formatTimelineDelta,
@@ -146,13 +148,7 @@ describe("core stateless utilities", () => {
     expect(unsupportedKey).toContain("[unsupported_key]");
     expect(unsupportedKey).toContain("supportedKeys");
 
-    const ambiguous = errorDetail({ code: "ambiguous_element", message: "2 matches" }, "click");
-    expect(ambiguous).toContain("matchType");
-    expect(ambiguous).toContain("matchLabel");
-    expect(ambiguous).not.toContain("matchClass");
-    expect(ambiguous).toContain("fastFindByImage");
-
-    // When vision is unconfigured, element_not_found and ambiguous_element omit fastFindByImage
+    // When vision is unconfigured, element_not_found omits fastFindByImage
     const notFoundNoVision = errorDetail(
       { code: "element_not_found", message: "missing" },
       "click",
@@ -163,33 +159,62 @@ describe("core stateless utilities", () => {
     expect(notFoundNoVision).toContain("inspect(await tea.screenshot())");
     expect(notFoundNoVision).toContain("tea.click([x, y])");
 
-    const ambiguousNoVision = errorDetail(
-      { code: "ambiguous_element", message: "2 matches" },
-      "click",
-      null,
-      { visionConfigured: false },
-    );
-    expect(ambiguousNoVision).not.toContain("fastFindByImage");
-    expect(ambiguousNoVision).toContain("inspect(await tea.screenshot())");
-    expect(ambiguousNoVision).toContain("tea.click([x, y])");
-
     // Platform-neutral wording for text entry & screenshot errors
-    const notEditable = errorDetail({ code: "not_editable", message: "" }, "inputText");
+    const noFocus = errorDetail({ code: "no_focus", message: "" }, "typeText");
+    expect(noFocus).toContain("tea.click(...)");
+    expect(noFocus).toContain(">= 200ms");
+    expect(noFocus).toContain("tea.typeText(...)");
+    expect(noFocus).not.toContain("inputText");
+
+    const notEditable = errorDetail({ code: "not_editable", message: "" }, "typeText");
     expect(notEditable).toContain("direct text entry");
+    expect(notEditable).toContain("tea.click(...)");
+    expect(notEditable).toContain(">= 200ms");
+    expect(notEditable).toContain("tea.typeText(...)");
     expect(notEditable.toLowerCase()).not.toContain("accessibility");
 
-    const setTextRejected = errorDetail({ code: "set_text_rejected", message: "" }, "inputText");
+    const setTextRejected = errorDetail({ code: "set_text_rejected", message: "" }, "typeText");
     expect(setTextRejected).toContain("direct text entry");
     expect(setTextRejected.toLowerCase()).not.toContain("accessibility");
+
+    const clipboardFailed = errorDetail({ code: "clipboard_failed", message: "" }, "setClipboard");
+    expect(clipboardFailed).toContain("tea.typeText(...)");
+    expect(clipboardFailed).not.toContain("inputText");
 
     const screenshotUnsupported = errorDetail({ code: "screenshot_unsupported", message: "" }, "screenshot");
     expect(screenshotUnsupported).toContain("Direct helper screenshots");
     expect(screenshotUnsupported.toLowerCase()).not.toContain("accessibility");
 
-    const setTextFailed = errorDetail({ code: "set_text_failed", message: "" }, "inputText");
+    const setTextFailed = errorDetail({ code: "set_text_failed", message: "" }, "typeText");
     expect(setTextFailed).toContain("Text entry could not be delivered");
+    expect(setTextFailed).toContain("tea.click(...)");
+    expect(setTextFailed).toContain(">= 200ms");
+    expect(setTextFailed).toContain("tea.typeText(...)");
     expect(setTextFailed).toContain("tea.setClipboard(text)");
+    expect(setTextFailed).not.toContain("inputText");
     expect(setTextFailed).not.toContain("tea.paste(");
+
+    const appNotReady = errorDetail({ code: "app_not_ready", message: "" }, "uiTree");
+    expect(appNotReady).toContain("[app_not_ready] op=uiTree");
+    expect(appNotReady).toContain("accessibility service is not ready yet");
+    expect(appNotReady).toContain("tea.isAccessibilityReady()");
+
+    const httpNotReadyFallback = responseError(
+      409,
+      JSON.stringify({ ok: false, error: { code: "app_not_ready" } }),
+    );
+    expect(httpNotReadyFallback?.code).toBe("app_not_ready");
+    expect(httpNotReadyFallback?.message).toContain("accessibility service is not ready yet");
+
+    const httpNotReadyCustom = responseError(
+      409,
+      JSON.stringify({
+        ok: false,
+        error: { code: "app_not_ready", message: "com.example.App is still booting" },
+      }),
+    );
+    expect(httpNotReadyCustom?.code).toBe("app_not_ready");
+    expect(httpNotReadyCustom?.message).toBe("com.example.App is still booting");
 
     expect(formatDelaySec(1)).toBe("0.1s");
     expect(formatDelaySec(49)).toBe("0.1s");
@@ -474,7 +499,47 @@ describe("core stateless utilities", () => {
       durationMs: 250,
     });
     expect(warnedActionLine).toContain(">>> swipe(up)  ok 0.3s");
-    expect(warnedActionLine).toContain("Swipe clamped to safe area");
+    expect(warnedActionLine).toContain("[warning: Swipe clamped to safe area]");
+
+    // Collapsing consecutive isAccessibilityReady ready=false polls preserves single polls, ready=true, errors, and events
+    const pollAnchor = 2_000_000;
+    const rawPolls: RunTimelineEntry[] = [
+      { kind: "action", epochMs: pollAnchor, orderSeq: 1, label: "openApp(com.demo.App)", ok: true, durationMs: 20 },
+      // Single ready=false followed by device event -> stays uncollapsed
+      { kind: "call", epochMs: pollAnchor + 100, orderSeq: 2, op: "isAccessibilityReady", detail: "ready=false (booting)", durationMs: 30 },
+      {
+        kind: "device",
+        epochMs: pollAnchor + 200,
+        orderSeq: 100,
+        event: { epochMs: pollAnchor + 200, kind: "app_changed", pkg: "com.demo.App", component: "com.demo.App", pid: null, detail: "com.demo.App" },
+      },
+      // 14 consecutive ready=false polls spanning 7.2s -> collapsed into one summary line
+      ...Array.from({ length: 14 }, (_, idx): RunTimelineEntry => ({
+        kind: "call",
+        epochMs: pollAnchor + 300 + idx * 550,
+        orderSeq: 3 + idx,
+        op: "isAccessibilityReady",
+        detail: "ready=false (com.demo.App)",
+        durationMs: 50,
+      })),
+      // Error line breaks any run and stays intact
+      { kind: "call", epochMs: pollAnchor + 8000, orderSeq: 17, op: "isAccessibilityReady", detail: "error timeout 3.0s", durationMs: 3000 },
+      // 2 more ready=false polls followed by ready=true
+      { kind: "call", epochMs: pollAnchor + 11100, orderSeq: 18, op: "isAccessibilityReady", detail: "ready=false", durationMs: 20 },
+      { kind: "call", epochMs: pollAnchor + 11600, orderSeq: 19, op: "isAccessibilityReady", detail: "ready=false", durationMs: 100 },
+      { kind: "call", epochMs: pollAnchor + 12100, orderSeq: 20, op: "isAccessibilityReady", detail: "ready=true (com.demo.App)", durationMs: 20 },
+    ];
+    const collapsedPolls = collapseRunTimelineEntries(rawPolls);
+    const renderedPolls = collapsedPolls
+      .map((e) => formatRunTimelineEntry(formatTimelineDelta(pollAnchor, e.epochMs), e))
+      .join("\n");
+    expect(collapsedPolls).toHaveLength(7);
+    expect(renderedPolls).toContain("+0.1s  isAccessibilityReady  ready=false (booting)");
+    expect(renderedPolls).toContain("+0.2s  app_changed           com.demo.App");
+    expect(renderedPolls).toContain("+0.3s  isAccessibilityReady x14 ready=false (7.2s)");
+    expect(renderedPolls).toContain("+8.0s  isAccessibilityReady  error timeout 3.0s");
+    expect(renderedPolls).toContain("+11.1s  isAccessibilityReady x2 ready=false (0.6s)");
+    expect(renderedPolls).toContain("+12.1s  isAccessibilityReady  ready=true (com.demo.App)");
 
     const watchdogLine = formatRunTimelineEntry("+0.2s", {
       kind: "device",
@@ -1025,9 +1090,8 @@ describe("core stateless utilities", () => {
             order.push("prepare:start");
           }
           return {
-            connection: { serial: `dev-${callIdx}`, token: `tok-${callIdx}` },
+            connection: { serial: `dev-${callIdx}` },
             warnings: [],
-            setupNotes: callIdx === 2 ? ["runner: fresh"] : undefined,
           };
         },
         dispose: async () => {
@@ -1074,10 +1138,31 @@ describe("core stateless utilities", () => {
       });
 
       expect(order).toEqual(["dispose:start", "dispose:end", "prepare:start"]);
-      expect(second.setupNotes).toEqual(["runner: fresh"]);
+      expect(second.warnings).toEqual([]);
+      expect("setupNotes" in second).toBe(false);
       await sm.stopAsync();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it("computePerformBudgetMs defaults wait to 0, honors custom minBudgetMs, and failure catalog covers bad_request and interrupted", () => {
+    expect(computePerformBudgetMs({})).toBe(6000);
+    expect(computePerformBudgetMs({}, 10_000)).toBe(10_000);
+    expect(computePerformBudgetMs({ timeout_ms: 500 }, 10_000)).toBe(10_000);
+    expect(computePerformBudgetMs({ timeout_ms: 5000 })).toBe(8000);
+    expect(computePerformBudgetMs({ timeout_ms: 8000 }, 10_000)).toBe(11_000);
+    expect(computePerformBudgetMs({ duration: 4000 })).toBe(7000);
+    expect(computePerformBudgetMs({ duration_ms: 5000 }, 10_000)).toBe(10_000);
+
+    const badReq = errorDetail({ code: "bad_request", message: "" }, "click");
+    expect(badReq).toContain("[bad_request] op=click");
+    expect(badReq).toContain("parameters or bounds");
+    expect(badReq).toContain("tea_get_api_reference");
+
+    const interrupted = errorDetail({ code: "interrupted", message: "" }, "swipe");
+    expect(interrupted).toContain("[interrupted] op=swipe");
+    expect(interrupted).toContain("interrupted by the system");
+    expect(interrupted).toContain("tea.uiTree()");
   });
 });

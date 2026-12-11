@@ -11,7 +11,7 @@ import {
   execFailureDetail,
 } from "../process.js";
 
-export const DEFAULT_DEVICE_RUNNER_BUNDLE_ID = "dev.tea.ioshelper.uitests.xctrunner";
+export const DEFAULT_DEVICE_RUNNER_BUNDLE_ID = "dev.tea.helper.uitests.xctrunner";
 
 const FORBIDDEN_EMBEDDED_FRAMEWORK_PATTERNS: readonly RegExp[] = [
   /^XC.*\.framework$/i,
@@ -505,7 +505,7 @@ export function deriveConcreteBundleIdAndEntitlements(
     if (fallbackRunner.startsWith(prefix) && fallbackRunner.length > prefix.length) {
       bundleId = fallbackRunner;
     } else {
-      bundleId = `${prefix}tea-ios-helper.xctrunner`;
+      bundleId = `${prefix}tea-helper.xctrunner`;
     }
   } else {
     throw DeviceError.failure(
@@ -623,7 +623,7 @@ function emptySkipSummary(): ProfileSkipSummary {
 }
 
 function patternPriority(bundlePattern: string): number {
-  if (bundlePattern.startsWith("dev.tea.ioshelper")) return 3;
+  if (bundlePattern.startsWith("dev.tea.helper")) return 3;
   if (bundlePattern === "*" || bundlePattern.endsWith(".*")) return 2;
   return 1;
 }
@@ -1076,6 +1076,9 @@ export async function ensureResignedDeviceRunner(
     // Collect helper bundle IDs (for filtering out helper from tea.apps())
     const helperBundleIdSet = new Set<string>([
       derived.bundleId,
+      "dev.tea.helper.uitests",
+      "dev.tea.helper.uitests.xctrunner",
+      "dev.tea.helper.host",
       "dev.tea.ioshelper.uitests",
       "dev.tea.ioshelper.uitests.xctrunner",
       "dev.tea.ioshelper.host",

@@ -46,6 +46,90 @@ class ClickOcclusionGuardTest {
     }
 
     @Test
+    fun `allows click on higher-layer dialog or system overlay above soft keyboard while blocking lower-layer app`() {
+        val windows = listOf(
+            WindowSnapshot(id = 1, layer = 10, bounds = BoundsBox(0, 0, 1080, 2400), packageName = "com.demo"),
+            WindowSnapshot(id = 2, layer = 30, bounds = BoundsBox(0, 1400, 1080, 2400), isInputMethod = true, packageName = "com.ime"),
+            WindowSnapshot(
+                id = 3,
+                layer = 40,
+                bounds = BoundsBox(80, 1200, 1000, 1900),
+                isSystemWindow = true,
+                isFocusedOrActive = true,
+                title = "PermissionDialog",
+                packageName = "com.android.permissioncontroller",
+            ),
+            WindowSnapshot(
+                id = 4,
+                layer = 35,
+                bounds = BoundsBox(100, 1500, 980, 1850),
+                isFocusedOrActive = true,
+                title = "AlertDialog",
+                packageName = "com.demo",
+            ),
+        )
+
+        // 1. High-layer system overlay (layer 40) above IME (layer 30) inside IME bounds is NOT occluded.
+        val sysOverlayTarget = ClickOcclusionGuard.resolveTapTarget(
+            targetBounds = BoundsBox(300, 1600, 780, 1720),
+            targetWindowId = 3,
+            targetWindowLayer = 40,
+            targetIsInputMethod = false,
+            windows = windows,
+            helperPackage = helperPkg,
+            screenWidth = screenW,
+            screenHeight = screenH,
+        )
+        assertTrue("Expected TapPoint for high-layer system dialog above IME, got $sysOverlayTarget", sysOverlayTarget is TargetTapResolution.TapPoint)
+        val sysPt = sysOverlayTarget as TargetTapResolution.TapPoint
+        assertEquals(540f, sysPt.x, 0.01f)
+        assertEquals(1660f, sysPt.y, 0.01f)
+
+        // 2. Higher-layer app dialog (layer 35) above IME (layer 30), outside system dialog id=3, is NOT occluded by IME.
+        val appDialogOnlyWindows = windows.filterNot { it.id == 3 }
+        val appDialogTarget = ClickOcclusionGuard.resolveTapTarget(
+            targetBounds = BoundsBox(300, 1600, 780, 1720),
+            targetWindowId = 4,
+            targetWindowLayer = 35,
+            targetIsInputMethod = false,
+            windows = appDialogOnlyWindows,
+            helperPackage = helperPkg,
+            screenWidth = screenW,
+            screenHeight = screenH,
+        )
+        assertTrue("Expected TapPoint for app dialog above IME, got $appDialogTarget", appDialogTarget is TargetTapResolution.TapPoint)
+
+        // 3. Low-layer app (layer 10) below IME (layer 30) IS still occluded by IME.
+        val lowAppTarget = ClickOcclusionGuard.resolveTapTarget(
+            targetBounds = BoundsBox(300, 2000, 780, 2120),
+            targetWindowId = 1,
+            targetWindowLayer = 10,
+            targetIsInputMethod = false,
+            windows = windows,
+            helperPackage = helperPkg,
+            screenWidth = screenW,
+            screenHeight = screenH,
+        )
+        assertTrue("Expected Occluded for low-layer app under IME, got $lowAppTarget", lowAppTarget is TargetTapResolution.Occluded)
+        val finding = (lowAppTarget as TargetTapResolution.Occluded).finding
+        assertTrue(finding.isKeyboard)
+        assertEquals("soft keyboard", finding.occluderLabel)
+
+        // 4. Unknown target window layer does not falsely occlude against IME.
+        val unknownLayerTarget = ClickOcclusionGuard.resolveTapTarget(
+            targetBounds = BoundsBox(300, 2000, 780, 2120),
+            targetWindowId = 1,
+            targetWindowLayer = null,
+            targetIsInputMethod = false,
+            windows = windows,
+            helperPackage = helperPkg,
+            screenWidth = screenW,
+            screenHeight = screenH,
+        )
+        assertTrue(unknownLayerTarget is TargetTapResolution.TapPoint)
+    }
+
+    @Test
     fun `blocks click covered by higher layer dialog or floating window`() {
         val windows = listOf(
             WindowSnapshot(id = 1, layer = 10, bounds = BoundsBox(0, 0, 1080, 2400), packageName = "com.demo"),

@@ -7,6 +7,7 @@ import { ImageContent, ToolCallResult, ToolContentBlock } from "../reply.js";
 import { TeaServer } from "../server.js";
 import {
   RunTimelineEntry,
+  collapseRunTimelineEntries,
   formatDurationSec,
   formatRunTimelineEntry,
   formatTimelineDelta,
@@ -773,6 +774,7 @@ export class ReplManager {
           orderSeq: call.orderSeq,
           op: call.op,
           detail: call.detail,
+          ...(call.durationMs !== undefined ? { durationMs: call.durationMs } : {}),
         });
       }
     }
@@ -795,7 +797,7 @@ export class ReplManager {
       });
     });
 
-    const sorted = sortRunTimelineEntries(entries);
+    const sorted = collapseRunTimelineEntries(sortRunTimelineEntries(entries));
     const anchorMs = resolveTimelineAnchorMs(sorted, toDeviceEpoch(scope.runStartHostMs));
 
     const shotSession =

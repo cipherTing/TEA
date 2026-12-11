@@ -3,24 +3,22 @@ import Foundation
 /// Closed error-code set shared between the iOS helper HTTP server and host provider.
 public enum HelperErrorCode: String, Codable, Equatable, Sendable, CaseIterable {
     case badRequest = "bad_request"
-    case noFocus = "no_focus"
-    case notEditable = "not_editable"
+    case invalidArgument = "invalid_argument"
+    case setTextFailed = "set_text_failed"
     case keyFailed = "key_failed"
     case unsupportedKey = "unsupported_key"
-    case interrupted = "interrupted"
     case displayMetricsUnavailable = "display_metrics_unavailable"
     case screenGeometryChanged = "screen_geometry_changed"
-    case noTokenSet = "no_token_set"
-    case unauthorized = "unauthorized"
     case internalError = "internal"
     case invalidSelector = "invalid_selector"
     case elementNotFound = "element_not_found"
-    case ambiguousElement = "ambiguous_element"
     case elementIndexOutOfRange = "element_index_out_of_range"
     case targetOccluded = "target_occluded"
     case screenshotFailed = "screenshot_failed"
     case clipboardFailed = "clipboard_failed"
     case deviceLocked = "device_locked"
+    case appNotReady = "app_not_ready"
+    case timeout = "timeout"
 }
 
 /// Wire error payload inside `HelperErrorResponse`.
@@ -123,10 +121,12 @@ public struct ElementSelector: Codable, Equatable, Sendable {
 public struct ClickElementRequest: Codable, Equatable, Sendable {
     public var selector: ElementSelector
     public var timeout_ms: Int?
+    public var target_app: String?
 
-    public init(selector: ElementSelector, timeout_ms: Int? = nil) {
+    public init(selector: ElementSelector, timeout_ms: Int? = nil, target_app: String? = nil) {
         self.selector = selector
         self.timeout_ms = timeout_ms
+        self.target_app = target_app
     }
 }
 
@@ -134,11 +134,18 @@ public struct LongPressElementRequest: Codable, Equatable, Sendable {
     public var selector: ElementSelector
     public var duration_ms: Int?
     public var timeout_ms: Int?
+    public var target_app: String?
 
-    public init(selector: ElementSelector, duration_ms: Int? = nil, timeout_ms: Int? = nil) {
+    public init(
+        selector: ElementSelector,
+        duration_ms: Int? = nil,
+        timeout_ms: Int? = nil,
+        target_app: String? = nil
+    ) {
         self.selector = selector
         self.duration_ms = duration_ms
         self.timeout_ms = timeout_ms
+        self.target_app = target_app
     }
 }
 
@@ -146,17 +153,25 @@ public struct FindElementsRequest: Codable, Equatable, Sendable {
     public var selector: ElementSelector
     public var include_system_ui: Bool
     public var limit: Int?
+    public var target_app: String?
 
-    public init(selector: ElementSelector, include_system_ui: Bool = false, limit: Int? = nil) {
+    public init(
+        selector: ElementSelector,
+        include_system_ui: Bool = false,
+        limit: Int? = nil,
+        target_app: String? = nil
+    ) {
         self.selector = selector
         self.include_system_ui = include_system_ui
         self.limit = limit
+        self.target_app = target_app
     }
 
     private enum CodingKeys: String, CodingKey {
         case selector
         case include_system_ui
         case limit
+        case target_app
     }
 
     public init(from decoder: Decoder) throws {
@@ -164,6 +179,7 @@ public struct FindElementsRequest: Codable, Equatable, Sendable {
         selector = try container.decode(ElementSelector.self, forKey: .selector)
         include_system_ui = try container.decodeIfPresent(Bool.self, forKey: .include_system_ui) ?? false
         limit = try container.decodeIfPresent(Int.self, forKey: .limit)
+        target_app = try container.decodeIfPresent(String.self, forKey: .target_app)
     }
 }
 
@@ -213,15 +229,44 @@ public struct SwipeRequest: Codable, Equatable, Sendable {
 
 public struct SetTextRequest: Codable, Equatable, Sendable {
     public var text: String
-    public var append: Bool?
-    public var target: ElementSelector?
-    public var timeout_ms: Int?
 
-    public init(text: String, append: Bool? = nil, target: ElementSelector? = nil, timeout_ms: Int? = nil) {
+    public init(text: String) {
         self.text = text
-        self.append = append
-        self.target = target
-        self.timeout_ms = timeout_ms
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case text
+    }
+
+    private struct AnyCodingKey: CodingKey {
+        var stringValue: String
+        var intValue: Int?
+
+        init?(stringValue: String) {
+            self.stringValue = stringValue
+            self.intValue = nil
+        }
+
+        init?(intValue: Int) {
+            self.stringValue = "\(intValue)"
+            self.intValue = intValue
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let rawContainer = try decoder.container(keyedBy: AnyCodingKey.self)
+        let unknownKeys = rawContainer.allKeys
+            .map(\.stringValue)
+            .filter { $0 != CodingKeys.text.rawValue }
+            .sorted()
+        if !unknownKeys.isEmpty {
+            throw HelperCommandError(
+                code: .invalidArgument,
+                message: "POST /text only accepts { \"text\": string }; unsupported field(s): \(unknownKeys.joined(separator: ", "))."
+            )
+        }
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.text = try container.decode(String.self, forKey: .text)
     }
 }
 
@@ -290,11 +335,10 @@ public struct SimpleResponse: Codable, Equatable, Sendable {
     }
 }
 
-/// Unauthenticated `GET /ping` response carrying iOS display geometry and device clock.
+/// `GET /ping` response carrying iOS display geometry and device clock.
 public struct PingResponse: Codable, Equatable, Sendable {
     public var ok: Bool
     public var service: String
-    public var tokenSet: Bool
     public var width_pt: Double
     public var height_pt: Double
     public var scale: Double
@@ -303,8 +347,7 @@ public struct PingResponse: Codable, Equatable, Sendable {
 
     public init(
         ok: Bool = true,
-        service: String = "tea-ios-helper",
-        tokenSet: Bool,
+        service: String = "tea-helper",
         width_pt: Double,
         height_pt: Double,
         scale: Double,
@@ -313,7 +356,6 @@ public struct PingResponse: Codable, Equatable, Sendable {
     ) {
         self.ok = ok
         self.service = service
-        self.tokenSet = tokenSet
         self.width_pt = width_pt
         self.height_pt = height_pt
         self.scale = scale
@@ -324,7 +366,6 @@ public struct PingResponse: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case ok
         case service
-        case tokenSet
         case width_pt
         case height_pt
         case scale
@@ -373,6 +414,43 @@ public struct StateResponse: Codable, Equatable, Sendable {
         self.active_app = active_app
         self.events = events
         self.locked = locked
+    }
+}
+
+/// `GET /accessibility_ready` response reporting whether the target or foreground app's
+/// accessibility service is ready for non-blocking UI snapshot capture.
+public struct AccessibilityReadinessResponse: Codable, Equatable, Sendable {
+    public var ok: Bool
+    public var ready: Bool
+    public var app: String?
+    public var detail: String?
+
+    public init(
+        ok: Bool = true,
+        ready: Bool,
+        app: String? = nil,
+        detail: String? = nil
+    ) {
+        self.ok = ok
+        self.ready = ready
+        self.app = app
+        self.detail = detail
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case ok
+        case ready
+        case app
+        case detail
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(ok, forKey: .ok)
+        try container.encode(ready, forKey: .ready)
+        // Always emit `"app": null` when nil so wire shape strictly matches `{ ok, ready, app: string | null, detail? }`.
+        try container.encode(app, forKey: .app)
+        try container.encodeIfPresent(detail, forKey: .detail)
     }
 }
 
@@ -553,7 +631,6 @@ public struct IosUiNode: Codable, Equatable, Sendable {
     public var isEnabled: Bool
     public var isSelected: Bool
     public var hasFocus: Bool
-    public var isHittable: Bool
     public var isVisible: Bool
     public var crossProcessWindowOffset: IosPointPt?
     public var children: [IosUiNode]
@@ -570,7 +647,6 @@ public struct IosUiNode: Codable, Equatable, Sendable {
         isEnabled: Bool = true,
         isSelected: Bool = false,
         hasFocus: Bool = false,
-        isHittable: Bool = false,
         isVisible: Bool = true,
         crossProcessWindowOffset: IosPointPt? = nil,
         children: [IosUiNode] = []
@@ -586,7 +662,6 @@ public struct IosUiNode: Codable, Equatable, Sendable {
         self.isEnabled = isEnabled
         self.isSelected = isSelected
         self.hasFocus = hasFocus
-        self.isHittable = isHittable
         self.isVisible = isVisible
         self.crossProcessWindowOffset = crossProcessWindowOffset
         self.children = children

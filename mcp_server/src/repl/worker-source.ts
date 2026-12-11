@@ -78,7 +78,11 @@ function encodeScreenshotForRpc(handle, meta) {
 }
 
 function encodeRpcArgs(args) {
-  return args.map((arg) => {
+  let end = args.length;
+  while (end > 0 && args[end - 1] === undefined) {
+    end -= 1;
+  }
+  return args.slice(0, end).map((arg) => {
     if (!arg || typeof arg !== "object") return arg;
     const directMeta = screenshotRegistry.get(arg);
     if (directMeta) {
@@ -153,11 +157,12 @@ function makeTeaNamespace() {
     "openApp",
     "closeApp",
     "openUrl",
+    "isAccessibilityReady",
     "uiTree",
     "findElements",
     "screenshot",
     "click",
-    "inputText",
+    "typeText",
     "setClipboard",
     "swipe",
     "pressKey",

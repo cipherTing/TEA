@@ -78,7 +78,6 @@ export async function executePreflight(
           }
         : {}),
       ...(replacedRunDir !== null ? { replaced_run_dir: replacedRunDir } : {}),
-      ...(session.setupNotes.length > 0 ? { setup_notes: [...session.setupNotes] } : {}),
       ...(preflightWarnings.length > 0 ? { warnings: preflightWarnings } : {}),
     });
 
@@ -91,9 +90,6 @@ export async function executePreflight(
       foregroundHeader(session.platform, session.currentPage),
       session.runDir.notice(),
     ];
-    if (session.setupNotes.length > 0) {
-      lines.push("setup_notes:", ...session.setupNotes.map((note) => `- ${note}`));
-    }
     if (session.warnings.length > 0) {
       lines.push(...session.warnings);
     }

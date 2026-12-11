@@ -43,11 +43,13 @@ internal struct HttpResponse: Sendable {
     static func plainText(
         _ text: String,
         statusCode: Int = 200,
+        extraHeaders: [String: String] = [:],
         onSent: (@Sendable () -> Void)? = nil
     ) -> HttpResponse {
         HttpResponse(
             statusCode: statusCode,
             contentType: "text/plain; charset=utf-8",
+            extraHeaders: extraHeaders,
             body: Data(text.utf8),
             onSent: onSent
         )
@@ -89,10 +91,12 @@ internal struct HttpResponse: Sendable {
 
     private static func statusCode(for code: HelperErrorCode) -> Int {
         switch code {
-        case .noTokenSet, .unauthorized:
-            return 401
-        case .badRequest:
+        case .badRequest, .invalidArgument:
             return 400
+        case .timeout:
+            return 408
+        case .appNotReady:
+            return 409
         case .internalError, .screenshotFailed:
             return 500
         default:
@@ -104,9 +108,10 @@ internal struct HttpResponse: Sendable {
         switch code {
         case 200: return "OK"
         case 400: return "Bad Request"
-        case 401: return "Unauthorized"
         case 404: return "Not Found"
         case 405: return "Method Not Allowed"
+        case 408: return "Request Timeout"
+        case 409: return "Conflict"
         case 500: return "Internal Server Error"
         default: return "OK"
         }
@@ -115,7 +120,7 @@ internal struct HttpResponse: Sendable {
 
 /// Loopback-only HTTP/1.1 server bound strictly to `127.0.0.1`.
 internal final class LoopbackHttpServer: @unchecked Sendable {
-    typealias RequestHandler = @Sendable (HttpRequest, LoopbackHttpServer) async throws -> HttpResponse
+    typealias RequestHandler = @Sendable (HttpRequest) async throws -> HttpResponse
 
     enum ServerError: Error, LocalizedError {
         case invalidPort(UInt16)
@@ -143,33 +148,14 @@ internal final class LoopbackHttpServer: @unchecked Sendable {
 
     let port: UInt16
     private let handler: RequestHandler
-    private let serverQueue = DispatchQueue(label: "dev.tea.ioshelper.http", qos: .userInitiated)
-    private let tokenLock = NSLock()
-    private var authToken: String?
+    private let serverQueue = DispatchQueue(label: "dev.tea.helper.http", qos: .userInitiated)
     private var listener: NWListener?
     private var activeConnections: [ObjectIdentifier: NWConnection] = [:]
 
-    init(port: UInt16, token: String?, handler: @escaping RequestHandler) {
+    init(port: UInt16, handler: @escaping RequestHandler) {
         self.port = port
-        self.authToken = Self.normalizeToken(token)
         self.handler = handler
         self.serverQueue.setSpecific(key: Self.serverQueueKey, value: 1)
-    }
-
-    var isTokenSet: Bool {
-        tokenLock.lock()
-        defer { tokenLock.unlock() }
-        return authToken != nil
-    }
-
-    func setToken(_ token: String?) {
-        tokenLock.lock()
-        authToken = Self.normalizeToken(token)
-        tokenLock.unlock()
-    }
-
-    func clearToken() {
-        setToken(nil)
     }
 
     func start() throws {
@@ -347,18 +333,10 @@ internal final class LoopbackHttpServer: @unchecked Sendable {
     }
 
     private func dispatch(request: HttpRequest, on connection: NWConnection) {
-        let isOpenPing = (request.method == "GET" && request.path == "/ping")
-        if !isOpenPing {
-            if let authError = verifyAuth(request: request) {
-                sendResponse(authError, on: connection)
-                return
-            }
-        }
-
         Task { [handler] in
             let response: HttpResponse
             do {
-                response = try await handler(request, self)
+                response = try await handler(request)
             } catch let err as HelperCommandError {
                 response = HttpResponse.error(code: err.code, message: err.message)
             } catch let decodingErr as DecodingError {
@@ -368,38 +346,15 @@ internal final class LoopbackHttpServer: @unchecked Sendable {
                     statusCode: 400
                 )
             } catch {
+                let shortName = SnapshotPolicy.extractShortErrorName(from: error)
                 response = HttpResponse.error(
                     code: .internalError,
-                    message: error.localizedDescription,
+                    message: "Unexpected error handling \(request.method) \(request.path) (\(shortName)).",
                     statusCode: 500
                 )
             }
             self.sendResponse(response, on: connection)
         }
-    }
-
-    private func verifyAuth(request: HttpRequest) -> HttpResponse? {
-        tokenLock.lock()
-        let expected = authToken
-        tokenLock.unlock()
-
-        guard let expected else {
-            return HttpResponse.error(
-                code: .noTokenSet,
-                message: "No helper token configured; pass TEA_HELPER_TOKEN or TEST_RUNNER_TEA_HELPER_TOKEN when starting the test runner.",
-                statusCode: 401
-            )
-        }
-
-        let supplied = request.header("x-tea-token") ?? request.query("token")
-        guard supplied == expected else {
-            return HttpResponse.error(
-                code: .unauthorized,
-                message: "token mismatch (caller stale or cleared)",
-                statusCode: 401
-            )
-        }
-        return nil
     }
 
     private func sendResponse(_ response: HttpResponse, on connection: NWConnection) {
@@ -422,15 +377,6 @@ internal final class LoopbackHttpServer: @unchecked Sendable {
         })
     }
 
-    private static func normalizeToken(_ token: String?) -> String? {
-        guard let trimmed = token?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !trimmed.isEmpty
-        else {
-            return nil
-        }
-        return trimmed
-    }
-
     private static func describeDecodingError(_ error: DecodingError) -> String {
         switch error {
         case .keyNotFound(let key, _):
@@ -442,7 +388,7 @@ internal final class LoopbackHttpServer: @unchecked Sendable {
         case .dataCorrupted(let ctx):
             return ctx.debugDescription
         @unknown default:
-            return error.localizedDescription
+            return "invalid JSON payload (\(SnapshotPolicy.extractShortErrorName(from: error)))"
         }
     }
 }

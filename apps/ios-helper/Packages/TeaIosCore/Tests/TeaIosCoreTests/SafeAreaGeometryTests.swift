@@ -15,21 +15,22 @@ final class SafeAreaGeometryTests: XCTestCase {
         XCTAssertEqual(selector.include_system_ui, false)
 
         let ping = PingResponse(
-            tokenSet: true,
             width_pt: 393,
             height_pt: 852,
             scale: 3,
             rotation: nil
         )
+        XCTAssertEqual(ping.service, "tea-helper")
         let encoded = try JSONEncoder().encode(ping)
         let encodedJson = String(data: encoded, encoding: .utf8) ?? ""
+        XCTAssertTrue(encodedJson.contains("\"service\":\"tea-helper\""), "Expected service tea-helper: \(encodedJson)")
+        XCTAssertFalse(encodedJson.contains("tokenSet"), "PingResponse must not include tokenSet: \(encodedJson)")
         XCTAssertFalse(encodedJson.contains("rotation"), "Unknown rotation must be omitted from JSON: \(encodedJson)")
         XCTAssertFalse(encodedJson.contains("safe_area"), "PingResponse must not include safe_area: \(encodedJson)")
         let decoded = try JSONDecoder().decode(PingResponse.self, from: encoded)
         XCTAssertEqual(decoded, ping)
 
         let pingWithRotation = PingResponse(
-            tokenSet: true,
             width_pt: 393,
             height_pt: 852,
             scale: 3,
@@ -38,25 +39,30 @@ final class SafeAreaGeometryTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(PingResponse.self, from: try JSONEncoder().encode(pingWithRotation)), pingWithRotation)
 
         let errorCodes: [HelperErrorCode] = [
-            .badRequest, .noFocus, .notEditable, .keyFailed, .unsupportedKey,
-            .interrupted, .displayMetricsUnavailable, .screenGeometryChanged,
-            .noTokenSet, .unauthorized, .internalError, .invalidSelector,
-            .elementNotFound, .ambiguousElement, .elementIndexOutOfRange, .targetOccluded,
-            .screenshotFailed, .clipboardFailed, .deviceLocked,
+            .badRequest, .invalidArgument, .setTextFailed, .keyFailed, .unsupportedKey,
+            .displayMetricsUnavailable, .screenGeometryChanged,
+            .internalError, .invalidSelector,
+            .elementNotFound, .elementIndexOutOfRange, .targetOccluded,
+            .screenshotFailed, .clipboardFailed, .deviceLocked, .appNotReady, .timeout,
         ]
-        XCTAssertEqual(errorCodes.count, 19)
-        XCTAssertEqual(HelperErrorCode.allCases.count, 19)
+        XCTAssertEqual(errorCodes.count, 17)
+        XCTAssertEqual(HelperErrorCode.allCases.count, 17)
+        XCTAssertEqual(HelperErrorCode.invalidArgument.rawValue, "invalid_argument")
+        XCTAssertEqual(HelperErrorCode.setTextFailed.rawValue, "set_text_failed")
+        XCTAssertEqual(HelperErrorCode.timeout.rawValue, "timeout")
     }
 
     func testNewRealDeviceProtocolModelsRoundTrip() throws {
         let encoder = JSONEncoder()
         let decoder = JSONDecoder()
 
+        XCTAssertEqual(HelperErrorCode.setTextFailed.rawValue, "set_text_failed")
         XCTAssertEqual(HelperErrorCode.screenshotFailed.rawValue, "screenshot_failed")
         XCTAssertEqual(HelperErrorCode.clipboardFailed.rawValue, "clipboard_failed")
         XCTAssertEqual(HelperErrorCode.deviceLocked.rawValue, "device_locked")
+        XCTAssertEqual(HelperErrorCode.appNotReady.rawValue, "app_not_ready")
 
-        for code in [HelperErrorCode.screenshotFailed, .clipboardFailed, .deviceLocked] {
+        for code in [HelperErrorCode.setTextFailed, .screenshotFailed, .clipboardFailed, .deviceLocked, .appNotReady] {
             let err = HelperErrorResponse(ok: false, error: HelperErrorInfo(code: code, message: "msg"))
             let encoded = try encoder.encode(err)
             let decoded = try decoder.decode(HelperErrorResponse.self, from: encoded)
@@ -79,7 +85,6 @@ final class SafeAreaGeometryTests: XCTestCase {
         )
 
         let pingWithEpoch = PingResponse(
-            tokenSet: true,
             width_pt: 393,
             height_pt: 852,
             scale: 3,
@@ -92,7 +97,6 @@ final class SafeAreaGeometryTests: XCTestCase {
         XCTAssertEqual(try decoder.decode(PingResponse.self, from: pingEncoded), pingWithEpoch)
 
         let pingWithoutEpoch = PingResponse(
-            tokenSet: true,
             width_pt: 393,
             height_pt: 852,
             scale: 3,
@@ -147,13 +151,24 @@ final class SafeAreaGeometryTests: XCTestCase {
         )
         XCTAssertEqual(try decoder.decode(FindElementsRequest.self, from: try encoder.encode(findFull)), findFull)
 
-        let setText = SetTextRequest(
-            text: "hello@example.com",
-            append: false,
-            target: ElementSelector(label: "Email", element_type: "TextField"),
-            timeout_ms: 2500
-        )
+        let setText = SetTextRequest(text: "hello@example.com")
         XCTAssertEqual(try decoder.decode(SetTextRequest.self, from: try encoder.encode(setText)), setText)
+
+        // SimpleResponse omits nil warning and emits non-nil warning cleanly.
+        let cleanResp = SimpleResponse(ok: true, detail: "clicked")
+        let cleanJson = String(data: try encoder.encode(cleanResp), encoding: .utf8) ?? ""
+        XCTAssertFalse(cleanJson.contains("warning"), "nil warning must be omitted from JSON: \(cleanJson)")
+        XCTAssertEqual(try decoder.decode(SimpleResponse.self, from: try encoder.encode(cleanResp)), cleanResp)
+
+        let warnedResp = SimpleResponse(
+            ok: true,
+            detail: "clicked",
+            warning: "ambiguous: matched 2 elements; acted on matchIndex=0 by default."
+        )
+        let warnedEncoded = try encoder.encode(warnedResp)
+        let warnedJson = String(data: warnedEncoded, encoding: .utf8) ?? ""
+        XCTAssertTrue(warnedJson.contains("\"warning\":\"ambiguous:"), "Expected warning in JSON: \(warnedJson)")
+        XCTAssertEqual(try decoder.decode(SimpleResponse.self, from: warnedEncoded), warnedResp)
 
         let state = StateResponse(
             ok: true,
@@ -198,5 +213,77 @@ final class SafeAreaGeometryTests: XCTestCase {
 
         let swipeReq = SwipeRequest(x1: 500, y1: 1800, x2: 500, y2: 600, duration: 350)
         XCTAssertEqual(try decoder.decode(SwipeRequest.self, from: try encoder.encode(swipeReq)), swipeReq)
+    }
+
+    func testAccessibilityReadinessAndTargetAppDtosCodableRoundTrip() throws {
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+
+        let readyResp = AccessibilityReadinessResponse(
+            ok: true,
+            ready: true,
+            app: "com.example.demo",
+            detail: nil
+        )
+        let readyData = try encoder.encode(readyResp)
+        let readyJson = String(data: readyData, encoding: .utf8) ?? ""
+        XCTAssertTrue(readyJson.contains("\"ready\":true"), "Expected ready:true: \(readyJson)")
+        XCTAssertTrue(readyJson.contains("\"app\":\"com.example.demo\""), "Expected app bundle id: \(readyJson)")
+        XCTAssertFalse(readyJson.contains("detail"), "nil detail must be omitted when ready: \(readyJson)")
+        XCTAssertEqual(try decoder.decode(AccessibilityReadinessResponse.self, from: readyData), readyResp)
+
+        let notReadyNilApp = AccessibilityReadinessResponse(
+            ok: true,
+            ready: false,
+            app: nil,
+            detail: "Waiting for com.example.demo to enter foreground."
+        )
+        let notReadyData = try encoder.encode(notReadyNilApp)
+        let notReadyJson = String(data: notReadyData, encoding: .utf8) ?? ""
+        XCTAssertTrue(notReadyJson.contains("\"ready\":false"), "Expected ready:false: \(notReadyJson)")
+        XCTAssertTrue(notReadyJson.contains("\"app\":null"), "nil app must encode explicitly as null: \(notReadyJson)")
+        XCTAssertTrue(notReadyJson.contains("\"detail\":\"Waiting for com.example.demo"), "Expected detail: \(notReadyJson)")
+        XCTAssertEqual(try decoder.decode(AccessibilityReadinessResponse.self, from: notReadyData), notReadyNilApp)
+
+        let findWithTarget = try decoder.decode(
+            FindElementsRequest.self,
+            from: Data(#"{"selector":{"text":"Login"},"target_app":"com.example.demo"}"#.utf8)
+        )
+        XCTAssertEqual(findWithTarget.target_app, "com.example.demo")
+        XCTAssertEqual(try decoder.decode(FindElementsRequest.self, from: try encoder.encode(findWithTarget)), findWithTarget)
+
+        let clickWithTarget = ClickElementRequest(
+            selector: ElementSelector(text: "Login"),
+            timeout_ms: 500,
+            target_app: "com.example.demo"
+        )
+        XCTAssertEqual(try decoder.decode(ClickElementRequest.self, from: try encoder.encode(clickWithTarget)), clickWithTarget)
+
+        let longPressWithTarget = LongPressElementRequest(
+            selector: ElementSelector(text: "Search"),
+            duration_ms: 700,
+            timeout_ms: 500,
+            target_app: "com.example.demo"
+        )
+        XCTAssertEqual(try decoder.decode(LongPressElementRequest.self, from: try encoder.encode(longPressWithTarget)), longPressWithTarget)
+
+        // POST /text strictly accepts { "text": string } only and rejects legacy fields with invalid_argument.
+        let textOnly = SetTextRequest(text: "1234")
+        XCTAssertEqual(try decoder.decode(SetTextRequest.self, from: try encoder.encode(textOnly)), textOnly)
+
+        for legacyPayload in [
+            #"{"text":"abc","append":true}"#,
+            #"{"text":"abc","target":{"text":"Email"}}"#,
+            #"{"text":"abc","timeout_ms":500}"#,
+            #"{"text":"abc","include_system_ui":true}"#,
+            #"{"text":"abc","target_app":"com.example.demo"}"#,
+        ] {
+            XCTAssertThrowsError(
+                try decoder.decode(SetTextRequest.self, from: Data(legacyPayload.utf8))
+            ) { error in
+                let cmdErr = error as? HelperCommandError
+                XCTAssertEqual(cmdErr?.code, .invalidArgument, "Expected invalid_argument for \(legacyPayload)")
+            }
+        }
     }
 }

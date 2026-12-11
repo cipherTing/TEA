@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import {
   readFile as nodeReadFile,
   readdir as nodeReadDir,
@@ -11,6 +10,7 @@ import type { Frame } from "../../observation.js";
 import { type PressKey, validateOpenUrl } from "../../params.js";
 import type { AppInfo } from "../../reply.js";
 import {
+  AccessibilityReadinessResult,
   Connection,
   CrashReport,
   DeviceError,
@@ -21,6 +21,7 @@ import {
   PlatformCapabilities,
   PrepareResult,
   TransientWaitResult,
+  TreeCaptureResult,
   UiSignals,
   helperSetupRequiredError,
 } from "../types.js";
@@ -174,7 +175,15 @@ export function parseSimctlAppsPlistJson(
       continue;
     }
     const appId = nonEmptyString(rec.CFBundleIdentifier) ?? nonEmptyString(key);
-    if (!appId || /\s/.test(appId) || appId.startsWith("dev.tea.ioshelper.") || seen.has(appId)) {
+    if (
+      !appId ||
+      /\s/.test(appId) ||
+      appId === "dev.tea.helper" ||
+      appId.startsWith("dev.tea.helper.") ||
+      appId === "dev.tea.ioshelper" ||
+      appId.startsWith("dev.tea.ioshelper.") ||
+      seen.has(appId)
+    ) {
       continue;
     }
     seen.add(appId);
@@ -195,6 +204,7 @@ export class IosSimulatorProvider implements DeviceProvider {
   private readonly deps: IosSimDeps;
   private readonly helperClient: IosHelperClient;
   private readonly ipsScanner: IpsDiagnosticsScanner;
+  private readonly disposedConnections = new WeakSet<Connection>();
 
   constructor(deps?: Partial<IosSimDeps>) {
     const defaults = createDefaultDeps();
@@ -305,12 +315,26 @@ export class IosSimulatorProvider implements DeviceProvider {
 
     const xctestrunPath = readyBuild.xctestrunPath;
 
+    // Best-effort cleanup of any stale Runner process left from an interrupted session
+    try {
+      await this.deps.execFile(
+        "xcrun",
+        ["simctl", "terminate", selected.udid, SIMULATOR_RUNNER_BUNDLE_ID],
+        { timeout: 5_000, signal: extSignal },
+      );
+    } catch (err) {
+      if (extSignal?.aborted) {
+        throw err instanceof DeviceError
+          ? err
+          : DeviceError.timeout("iOS Simulator preparation cancelled.");
+      }
+      // Best-effort stale runner cleanup
+    }
+
     const port = await this.deps.allocatePort();
-    const token = randomUUID().replace(/-/g, "");
     const env: NodeJS.ProcessEnv = {
       ...(this.deps.env?.() ?? process.env),
       TEST_RUNNER_TEA_HELPER_PORT: String(port),
-      TEST_RUNNER_TEA_HELPER_TOKEN: token,
     };
 
     const runnerProcess = this.deps.spawn(
@@ -321,7 +345,7 @@ export class IosSimulatorProvider implements DeviceProvider {
         xctestrunPath,
         "-destination",
         `platform=iOS Simulator,id=${selected.udid}`,
-        "-only-testing:TeaIosHelperUITests/TeaIosHelperUITests/testRunner",
+        "-only-testing:TeaHelperUITests/TeaHelperUITests/testRunner",
       ],
       {
         env,
@@ -347,7 +371,7 @@ export class IosSimulatorProvider implements DeviceProvider {
     runnerProcess.once?.("error", onError);
 
     try {
-      const ping = await this.helperClient.waitForPing(port, token, {
+      const ping = await this.helperClient.waitForPing(port, {
         signal: extSignal,
         label: "iOS Simulator",
         checkAbortReason: () => {
@@ -360,7 +384,6 @@ export class IosSimulatorProvider implements DeviceProvider {
 
       const connection: IosSimulatorConnection = {
         serial: selected.udid,
-        token,
         port,
         scale: ping.scale,
         widthPx: ping.widthPx,
@@ -371,7 +394,7 @@ export class IosSimulatorProvider implements DeviceProvider {
       };
       return { connection, warnings: [] };
     } catch (err) {
-      terminateRunner(runnerProcess);
+      await terminateRunner(runnerProcess);
       throw err;
     } finally {
       runnerProcess.on?.("error", () => {});
@@ -388,16 +411,20 @@ export class IosSimulatorProvider implements DeviceProvider {
     if (!c || typeof c !== "object") {
       return;
     }
+    if (this.disposedConnections.has(c)) {
+      return;
+    }
+    this.disposedConnections.add(c);
     this.helperClient.clearBufferedSignals(c);
     const conn = c as Partial<IosSimulatorConnection>;
     if (this.helperClient.hasLanded(c)) {
-      terminateRunner(conn.runnerProcess);
+      await terminateRunner(conn.runnerProcess);
       return;
     }
     try {
       await this.helperClient.sendBestEffortLanding(c);
     } finally {
-      terminateRunner(conn.runnerProcess);
+      await terminateRunner(conn.runnerProcess);
     }
   }
 
@@ -409,8 +436,19 @@ export class IosSimulatorProvider implements DeviceProvider {
     return this.helperClient.page(c);
   }
 
-  tree(c: Connection, system = false): Promise<string> {
-    return this.helperClient.tree(c, system);
+  isAccessibilityReady(
+    c: Connection,
+    targetAppId?: string | null,
+  ): Promise<AccessibilityReadinessResult> {
+    return this.helperClient.isAccessibilityReady(c, targetAppId);
+  }
+
+  tree(
+    c: Connection,
+    system = false,
+    targetAppId?: string | null,
+  ): Promise<TreeCaptureResult> {
+    return this.helperClient.tree(c, system, targetAppId);
   }
 
   shot(c: Connection): Promise<Frame> {

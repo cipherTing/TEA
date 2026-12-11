@@ -1,6 +1,5 @@
 import CoreGraphics
 import Foundation
-import ObjectiveC.runtime
 import TeaIosCore
 import XCTest
 
@@ -10,8 +9,10 @@ internal func isFiniteRect(_ rect: CGRect) -> Bool {
         rect.size.width.isFinite && rect.size.height.isFinite
 }
 
-/// Captures and converts `XCUIElementSnapshot` trees with bounded IPC parameters,
-/// pre-snapshot responsiveness probing (`accessibilityDeadline`), and Maestro 3-signal cross-process offsets.
+/// Converts `XCUIElementSnapshot` trees returned by `TEAWDABridge` (`WebDriverAgentLib`)
+/// into `TeaIosCore.IosUiNode` with Maestro 3-signal cross-process offsets.
+/// IPC snapshot parameter bounds (`maxDepth`, `maxChildren`, `maxArrayCount`) are managed
+/// solely by `WebDriverAgentLib` via `TEAWDABridge.configure(...)`.
 @MainActor
 internal final class SnapshotEngine {
     internal struct ConversionState {
@@ -25,134 +26,13 @@ internal final class SnapshotEngine {
         }
     }
 
-    private static let swizzleLock = NSLock()
-    private static var didInstallDefaultParametersSwizzle = false
-
-    init() {
-        Self.installBoundedDefaultParametersOnce()
-    }
-
-    /// Swizzles `-[XCAXClient_iOS defaultParameters]` once per process so `testmanagerd` enforces
-    /// `maxDepth=50`, `maxChildren=2000`, `maxArrayCount=2000` over Apple's native defaults without
-    /// losing Apple's native attribute set (`visibleFrame`, `windowContextID`, `isRemote`, `hasFocus`).
-    static func installBoundedDefaultParametersOnce() {
-        swizzleLock.lock()
-        defer { swizzleLock.unlock() }
-        guard !didInstallDefaultParametersSwizzle else { return }
-
-        guard let axClientClass = NSClassFromString("XCAXClient_iOS") else {
-            return
-        }
-        let selector = NSSelectorFromString("defaultParameters")
-        guard let method = class_getInstanceMethod(axClientClass, selector) else {
-            return
-        }
-
-        let originalImp = method_getImplementation(method)
-        typealias OriginalDefaultParametersFn = @convention(c) (AnyObject, Selector) -> Unmanaged<NSDictionary>?
-
-        let replacementBlock: @convention(block) (AnyObject) -> NSDictionary = { receiver in
-            let originalFn = unsafeBitCast(originalImp, to: OriginalDefaultParametersFn.self)
-            var merged = (originalFn(receiver, selector)?.takeUnretainedValue() as? [AnyHashable: Any]) ?? [:]
-            for (key, value) in SnapshotPolicy.buildSnapshotParameters() {
-                merged[key] = value
-            }
-            return merged as NSDictionary
-        }
-
-        let newImp = imp_implementationWithBlock(replacementBlock)
-        method_setImplementation(method, newImp)
-        didInstallDefaultParametersSwizzle = true
-    }
-
-    /// Fast pre-snapshot single-attribute responsiveness probe constrained by `accessibilityDeadlineSec`.
-    /// Fails promptly with a structured error if the target app's main thread / accessibility server is hung.
-    func probeAccessibilityResponsiveness(
-        of app: XCUIApplication,
-        bundleId: String,
-        deadlineSec: TimeInterval = SnapshotPolicy.accessibilityDeadlineSec
-    ) async throws {
-        // Touch state once so XCUIApplication resolves its current process / accessibilityElement.
-        _ = app.state
-
-        let axElementSel = NSSelectorFromString("accessibilityElement")
-        let appObj = app as NSObject
-        guard appObj.responds(to: axElementSel),
-              let axElement = appObj.perform(axElementSel)?.takeUnretainedValue() as? NSObject
-        else {
-            return
-        }
-
-        guard let remoteInterface = resolveRemoteAccessibilityInterface() else {
-            return
-        }
-        let fetchSel = NSSelectorFromString("fetchAttributes:forElement:reply:")
-        guard let fetchMethod = class_getInstanceMethod(type(of: remoteInterface), fetchSel) else {
-            return
-        }
-
-        typealias FetchAttributesFn = @convention(c) (
-            NSObject,
-            Selector,
-            NSArray,
-            NSObject,
-            @escaping @convention(block) (NSDictionary?, NSError?) -> Void
-        ) -> Void
-        let fetchImp = unsafeBitCast(method_getImplementation(fetchMethod), to: FetchAttributesFn.self)
-
-        let probeAttrs: NSArray = ["XC_kAXXCAttributeFrame"] as NSArray
-        let safeDeadline = max(0.2, deadlineSec)
-
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            let lock = NSLock()
-            var finished = false
-
-            let timeoutWork = DispatchWorkItem {
-                lock.lock()
-                let shouldResume = !finished
-                finished = true
-                lock.unlock()
-                guard shouldResume else { return }
-                continuation.resume(
-                    throwing: HelperCommandError(
-                        code: .internalError,
-                        message: "Accessibility responsiveness probe timed out after \(safeDeadline)s for \(bundleId)."
-                    )
-                )
-            }
-
-            DispatchQueue.global(qos: .userInitiated).asyncAfter(
-                deadline: .now() + safeDeadline,
-                execute: timeoutWork
-            )
-
-            fetchImp(remoteInterface, fetchSel, probeAttrs, axElement) { attrs, error in
-                lock.lock()
-                let shouldResume = !finished
-                finished = true
-                lock.unlock()
-                timeoutWork.cancel()
-                guard shouldResume else { return }
-                if let error, attrs == nil {
-                    continuation.resume(
-                        throwing: HelperCommandError(
-                            code: .internalError,
-                            message: "Accessibility responsiveness probe failed for \(bundleId): \(error.localizedDescription)"
-                        )
-                    )
-                } else {
-                    continuation.resume()
-                }
-            }
-        }
-    }
+    init() {}
 
     func convertSnapshot(
         _ snapshot: any XCUIElementSnapshot,
         depth: Int,
         state: inout ConversionState,
         deadline: Date,
-        inheritedOffset: IosPointPt,
         parentWindowContextID: Double?
     ) -> IosUiNode? {
         if depth > SnapshotPolicy.maxTreeDepth {
@@ -194,7 +74,6 @@ internal final class SnapshotEngine {
                 windowContextID: windowContextID
             )
             : nil
-        let childInheritedOffset = localOffset.map { inheritedOffset.adding($0) } ?? inheritedOffset
 
         var children: [IosUiNode] = []
         let rawChildren = snapshot.children
@@ -214,7 +93,6 @@ internal final class SnapshotEngine {
                     depth: depth + 1,
                     state: &state,
                     deadline: deadline,
-                    inheritedOffset: childInheritedOffset,
                     parentWindowContextID: windowContextID
                 ) {
                     children.append(convertedChild)
@@ -238,8 +116,7 @@ internal final class SnapshotEngine {
             frame: framePt,
             isEnabled: snapshot.isEnabled,
             isSelected: snapshot.isSelected,
-            hasFocus: snapshot.hasFocus,
-            isHittable: false,
+            hasFocus: snapshotHasKeyboardFocus(snapshot),
             isVisible: isVisible,
             crossProcessWindowOffset: localOffset,
             children: children
@@ -247,29 +124,6 @@ internal final class SnapshotEngine {
     }
 
     // MARK: - Private Helpers
-
-    private func resolveRemoteAccessibilityInterface() -> NSObject? {
-        let sharedDevice = XCUIDevice.shared as NSObject
-        let axInterfaceSel = NSSelectorFromString("accessibilityInterface")
-        let remoteInterfaceSel = NSSelectorFromString("remoteAccessibilityInterface")
-        if sharedDevice.responds(to: axInterfaceSel),
-           let axClient = sharedDevice.perform(axInterfaceSel)?.takeUnretainedValue() as? NSObject,
-           axClient.responds(to: remoteInterfaceSel),
-           let remote = axClient.perform(remoteInterfaceSel)?.takeUnretainedValue() as? NSObject
-        {
-            return remote
-        }
-
-        let sharedSessionSel = NSSelectorFromString("sharedSession")
-        if let sessionClass = NSClassFromString("XCTRunnerDaemonSession") as? NSObject.Type,
-           let method = class_getClassMethod(sessionClass, sharedSessionSel)
-        {
-            typealias SharedSessionFn = @convention(c) (AnyClass, Selector) -> Unmanaged<NSObject>?
-            let imp = unsafeBitCast(method_getImplementation(method), to: SharedSessionFn.self)
-            return imp(sessionClass, sharedSessionSel)?.takeUnretainedValue()
-        }
-        return nil
-    }
 
     private func crossProcessWindowOffset(
         snapshot: any XCUIElementSnapshot,
@@ -318,6 +172,15 @@ internal final class SnapshotEngine {
         }
         let rect = value.cgRectValue
         return isFiniteRect(rect) ? rect : nil
+    }
+
+    private func snapshotHasKeyboardFocus(_ snapshot: any XCUIElementSnapshot) -> Bool {
+        guard let obj = snapshot as? NSObject,
+              obj.responds(to: NSSelectorFromString("hasKeyboardFocus"))
+        else {
+            return false
+        }
+        return (obj.value(forKey: "hasKeyboardFocus") as? NSNumber)?.boolValue ?? false
     }
 
     private func kvcDouble(_ snapshot: any XCUIElementSnapshot, _ key: String) -> Double? {

@@ -193,6 +193,19 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       for (const term of FORBIDDEN_CONTRACT_TERMS) {
         expect(SERVER_INSTRUCTIONS, `SERVER_INSTRUCTIONS leaked ${term}`).not.toContain(term);
       }
+      for (const engineTerm of [
+        "xcuitest",
+        "simctl",
+        "devicectl",
+        "webdriveragent",
+        "wda",
+        "isaccessibilityready",
+        "app_not_ready",
+      ]) {
+        expect(SERVER_INSTRUCTIONS.toLowerCase(), `SERVER_INSTRUCTIONS leaked ${engineTerm}`).not.toContain(
+          engineTerm,
+        );
+      }
 
       for (const tool of tools) {
         expect(tool.title).toBeTruthy();
@@ -209,6 +222,17 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
         });
         for (const term of FORBIDDEN_CONTRACT_TERMS) {
           expect(serialized, `${tool.name} leaked ${term}`).not.toContain(term);
+        }
+        for (const engineTerm of [
+          "xcuitest",
+          "simctl",
+          "devicectl",
+          "webdriveragent",
+          "wda",
+          "isaccessibilityready",
+          "app_not_ready",
+        ]) {
+          expect(serialized.toLowerCase(), `${tool.name} leaked ${engineTerm}`).not.toContain(engineTerm);
         }
         expect((tool.description ?? "").toLowerCase()).not.toContain("android");
         expect((tool.description ?? "").toLowerCase()).not.toContain("ios");
@@ -337,11 +361,12 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       expect(recoveryIdx).toBeGreaterThan(-1);
       const recoverySection = ref.slice(recoveryIdx);
       const notFoundRow = recoverySection.split("\n").find((l) => l.includes("`element_not_found`")) ?? "";
-      const ambiguousRow = recoverySection.split("\n").find((l) => l.includes("`ambiguous_element`")) ?? "";
+      const ambiguousRow = recoverySection.split("\n").find((l) => l.includes("`ambiguous` (warning)")) ?? "";
       expect(notFoundRow).not.toContain("fastFindByImage");
       expect(notFoundRow).toContain("inspect(await tea.screenshot())");
       expect(ambiguousRow).not.toContain("fastFindByImage");
       expect(ambiguousRow).toContain("inspect(await tea.screenshot())");
+      expect(recoverySection).not.toContain("`ambiguous_element`");
     }
     for (const ref of [refAndroidConfigured, refIosSimConfigured, refIosDevConfigured]) {
       expect(ref).toContain("tea.fastFindByImage(");
@@ -384,12 +409,16 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       expect(ref).toContain("matchLabel");
       expect(ref).toContain("matchType");
       expect(ref).toContain("unsupported_key");
-      expect(ref).toContain("Partial<Selector>");
+      expect(ref).toContain("tea.typeText(");
+      expect(ref).toContain("currently focused input field");
+      expect(ref).toContain("await tea.typeText(\"<text>\");");
+      expect(ref).toContain("ambiguous");
       expect(ref).toContain("Avoid tight-polling `uiTree()`");
       expect(ref).toContain("Compact trees omit `scrollable` attributes on all nodes");
       expect(ref).toContain("silent in timeline unless passed to inspect(res.report)");
       expect(ref).toContain("type ActionResult = { dispatched: true; detail?: string; warning?: string };");
       for (const legacy of [
+        "inputText",
         "tea.fast(",
         "tea.paste(",
         "tea.swipeTo",
@@ -418,15 +447,25 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
         "contentDesc",
         "content-desc",
         "announcement",
+        "FBTypeText",
+        "GET /screenshot",
+        "TeaIosHelper",
+        "setup_notes",
+        "1500ms",
+        "2500ms",
       ]) {
         expect(ref, `API reference leaked legacy term ${legacy}`).not.toContain(legacy);
       }
+      expect(ref).toContain("defaults to `0ms` with no retry, extendable up to `500ms` via `timeoutMs`");
+      expect(ref).toContain("| `timeout` |");
     }
 
     for (const ref of [refAndroidUnconfigured, refAndroidConfigured]) {
       expect(ref).toContain("Android package name");
       expect(ref).toContain("com.example.app/com.example.app.MainActivity");
       expect(ref).toContain("ACTION_SET_TEXT");
+      expect(ref).toContain("textOrOpts: string | { text: string; append?: boolean }");
+      expect(ref).toContain("no_focus");
       expect(ref).toContain("tea.setClipboard(");
       expect(ref).toContain('tea.pressKey("paste")');
       expect(ref).toContain('"paste"');
@@ -442,6 +481,11 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       expect(ref).not.toContain("hittable");
       expect(ref).not.toContain("SpringBoard");
       expect(ref).not.toContain(".ips");
+      expect(ref).not.toContain("isAccessibilityReady");
+      expect(ref).not.toContain("app_not_ready");
+      expect(ref).not.toContain("device_not_paired");
+      expect(ref).not.toContain("developer_mode_disabled");
+      expect(ref).not.toContain("signing_identity_missing");
       for (const term of FORBIDDEN_CONTRACT_TERMS) {
         expect(ref, `Android API reference leaked ${term}`).not.toContain(term);
       }
@@ -468,6 +512,16 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       expect(ref).toContain("ContactsUI.LimitedAccessPromptView");
       expect(ref).toContain("target_occluded");
       expect(ref).toContain("device_locked");
+      expect(ref).toContain("app_not_ready");
+      expect(ref).toContain("tea.isAccessibilityReady()");
+      expect(ref).not.toContain("FBTypeText");
+      expect(ref).not.toContain("GET /screenshot");
+      expect(ref).not.toContain("and `uiTree()` throttling");
+      expect(ref).not.toContain("uiTree throttle");
+      expect(ref).toContain("tea.typeText(textOrOpts: string | { text: string }): Promise<ActionResult>");
+      expect(ref).not.toContain("| `not_editable` |");
+      expect(ref).not.toContain("targeted `");
+      expect(ref).toContain("dispatches launch only");
       expect(ref).toContain("bundleId");
       expect(ref).toContain(".ips");
       expect(ref).toContain("Watchdog");
@@ -494,6 +548,11 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
         "snap.page",
         "append?: boolean",
         "entry?: string",
+        "WebDriverAgent",
+        "WDA",
+        "XCUITest",
+        "xcuitest",
+        "devicectl",
         "7 天",
         "1 年",
         "$99",
@@ -511,11 +570,14 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
     for (const simRef of [refIosSimUnconfigured, refIosSimConfigured]) {
       expect(simRef).toContain('platform: "ios-simulator"');
       expect(simRef).toContain("iOS Simulator");
-      expect(simRef).toContain("GET /screenshot");
+      expect(simRef).toContain("Captured directly on the simulator as orientation-normalized JPEG");
       expect(simRef).toContain("simulator pasteboard");
       expect(simRef).not.toContain("simctl");
       expect(simRef).not.toContain("UIPasteboard");
       expect(simRef).not.toContain("Developer Mode");
+      expect(simRef).not.toContain("| `device_not_paired` |");
+      expect(simRef).not.toContain("| `developer_mode_disabled` |");
+      expect(simRef).not.toContain("| `signing_identity_missing` |");
     }
     for (const devRef of [refIosDevUnconfigured, refIosDevConfigured]) {
       expect(devRef).toContain('platform: "ios-device"');
@@ -523,15 +585,18 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       expect(devRef).toContain("Developer Mode");
       expect(devRef).toContain("UIPasteboard");
       expect(devRef).toContain("zero UI side effects");
-      expect(devRef).toContain("GET /screenshot");
+      expect(devRef).toContain("Captured directly on the device as orientation-normalized JPEG");
+      expect(devRef).toContain("| `device_not_paired` |");
+      expect(devRef).toContain("| `developer_mode_disabled` |");
+      expect(devRef).toContain("| `signing_identity_missing` |");
       expect(devRef).not.toContain("simctl");
     }
   });
 
-  it("enforces all tea_get_api_reference session/platform states, cross-variant mismatch notices, and preflight setupNotes", async () => {
+  it("enforces all tea_get_api_reference session/platform states, cross-variant mismatch notices, and clean preflight without setupNotes or duplicate replace reminders", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-api-ref-states-"));
     try {
-      const makeProviderFor = (platform: TargetPlatform, setupNotes?: string[]): DeviceProvider =>
+      const makeProviderFor = (platform: TargetPlatform): DeviceProvider =>
         ({
           platform,
           capabilities: () =>
@@ -549,9 +614,11 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
                   supportsInputAppend: false,
                 },
           prepare: async () => ({
-            connection: { serial: `${platform}-dev`, token: "tok" },
+            connection:
+              platform === "android"
+                ? { serial: `${platform}-dev`, token: "tok" }
+                : { serial: `${platform}-dev` },
             warnings: [],
-            ...(setupNotes ? { setupNotes } : {}),
           }),
           deviceEpochMs: async () => Date.now(),
           page: async () => (platform === "android" ? "com.demo/.MainActivity" : "com.demo.ios"),
@@ -666,37 +733,51 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       expect(iosNoArgText).not.toContain("Platform Mismatch Notice");
       await iosSimServer.dispose();
 
-      // State 5: preflight surfaces PrepareResult.setupNotes verbatim in reply text and trace.jsonl session_start
-      const sampleNotes = [
-        "ipa: /opt/tea/TeaIosHelper-unsigned-arm64.ipa (sha256=abcdef012345)",
-        "provisioning_profile: auto-scanned MyDevProfile (uuid=11111111-2222-3333-4444-555555555555)",
-        "runner_bundle_id: com.example.team.tea-helper-runner",
-        "resign: cache-hit (key=deadbeef)",
-        "launch_mode: devicectl",
-        "usbmuxd_forward: 127.0.0.1:19889 -> device:18889",
-      ];
+      // State 5: preflight omits setup_notes in reply/trace and deduplicates replaced-session notice to <system-reminder> only
       const deviceServer = new TeaServer({
-        sessions: new SessionManager((p) => makeProviderFor(p, sampleNotes)),
+        sessions: new SessionManager((p) => makeProviderFor(p)),
       });
       const deviceTools = createDirectToolHandlers(deviceServer);
-      const devPre = await deviceTools.get("preflight")!({
+      const devPre1 = await deviceTools.get("preflight")!({
         platform: "ios-device",
-        goal: "Verify setupNotes transparency in preflight and trace",
+        goal: "Verify clean preflight without setup_notes",
         workspace_root: tmp,
       });
-      expect(devPre.isError).not.toBe(true);
-      const devPreText = (devPre.content[0] as { text: string }).text;
-      for (const note of sampleNotes) {
-        expect(devPreText).toContain(note);
-      }
-      const traceRel = devPreText.match(/^Trace log: (.+)$/m)?.[1];
-      expect(traceRel).toBeTruthy();
+      expect(devPre1.isError).not.toBe(true);
+      const devPre1Text = (devPre1.content[0] as { text: string }).text;
+      expect(devPre1Text).not.toContain("setup_notes");
+      const traceRel1 = devPre1Text.match(/^Trace log: (.+)$/m)?.[1];
+      expect(traceRel1).toBeTruthy();
       const firstTrace = JSON.parse(
-        fs.readFileSync(path.join(tmp, traceRel!), "utf8").trim().split("\n")[0]!,
+        fs.readFileSync(path.join(tmp, traceRel1!), "utf8").trim().split("\n")[0]!,
       ) as Record<string, unknown>;
       expect(firstTrace.type).toBe("session_start");
       expect(firstTrace.platform).toBe("ios-device");
-      expect(firstTrace.setup_notes).toEqual(sampleNotes);
+      expect("setup_notes" in firstTrace).toBe(false);
+
+      // Replacing an unclosed prior session emits replaced-session notice EXACTLY ONCE (inside <system-reminder>)
+      const devPre2 = await deviceTools.get("preflight")!({
+        platform: "ios-device",
+        goal: "Verify deduplicated replace notice",
+        workspace_root: tmp,
+      });
+      expect(devPre2.isError).not.toBe(true);
+      const devPre2Text = (devPre2.content[0] as { text: string }).text;
+      const replaceMatches = devPre2Text.match(/Replaced unclosed prior session/g) ?? [];
+      expect(replaceMatches).toHaveLength(1);
+      const reminderStart = devPre2Text.indexOf("<system-reminder>");
+      expect(reminderStart).toBeGreaterThan(-1);
+      expect(devPre2Text.indexOf("Replaced unclosed prior session")).toBeGreaterThan(reminderStart);
+      const traceRel2 = devPre2Text.match(/^Trace log: (.+)$/m)?.[1];
+      const secondTrace = JSON.parse(
+        fs.readFileSync(path.join(tmp, traceRel2!), "utf8").trim().split("\n")[0]!,
+      ) as Record<string, unknown>;
+      expect(secondTrace.replaced_run_dir).toBeTruthy();
+      expect(
+        Array.isArray(secondTrace.warnings)
+          ? (secondTrace.warnings as string[]).some((w) => w.includes("Replaced unclosed prior session"))
+          : false,
+      ).toBe(false);
       await deviceServer.dispose();
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });

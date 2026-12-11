@@ -122,6 +122,42 @@ public enum PointerGesturePlanner {
         return (pxX, pxY, trimmedDesc)
     }
 
+    /// Plans a `POST /click_screen` tap or long press in SpringBoard portrait coordinates
+    /// from already-validated screen pixel coordinates.
+    public static func planClickScreen(
+        pxX: Double,
+        pxY: Double,
+        durationMs: Int?,
+        screenWidthPx: Int,
+        screenHeightPx: Int,
+        scale: Double,
+        rotation: Int?
+    ) throws -> PointerGesturePlan {
+        guard scale.isFinite, scale > 0 else {
+            throw HelperCommandError(
+                code: .displayMetricsUnavailable,
+                message: "Display metrics are unavailable."
+            )
+        }
+        let screenSizePt = IosSizePt(
+            width: Double(screenWidthPx) / scale,
+            height: Double(screenHeightPx) / scale
+        )
+        let holdSec: Double
+        if let rawDuration = durationMs {
+            let clamped = min(maxClickDurationMs, max(minClickDurationMs, rawDuration))
+            holdSec = Double(clamped) / 1000.0
+        } else {
+            holdSec = defaultTapHoldSec
+        }
+        return planTap(
+            atScreenPt: IosPointPt(x: pxX / scale, y: pxY / scale),
+            screenSizePt: screenSizePt,
+            rotation: rotation,
+            holdSec: holdSec
+        )
+    }
+
     /// Validates and plans a `POST /click_screen` tap or long press in SpringBoard portrait coordinates.
     public static func planClickScreen(
         _ req: ClickScreenRequest,
@@ -141,22 +177,14 @@ public enum PointerGesturePlanner {
             screenWidthPx: screenWidthPx,
             screenHeightPx: screenHeightPx
         )
-        let screenSizePt = IosSizePt(
-            width: Double(screenWidthPx) / scale,
-            height: Double(screenHeightPx) / scale
-        )
-        let holdSec: Double
-        if let rawDuration = req.duration_ms {
-            let clamped = min(maxClickDurationMs, max(minClickDurationMs, rawDuration))
-            holdSec = Double(clamped) / 1000.0
-        } else {
-            holdSec = defaultTapHoldSec
-        }
-        return planTap(
-            atScreenPt: IosPointPt(x: pxX / scale, y: pxY / scale),
-            screenSizePt: screenSizePt,
-            rotation: rotation,
-            holdSec: holdSec
+        return try planClickScreen(
+            pxX: pxX,
+            pxY: pxY,
+            durationMs: req.duration_ms,
+            screenWidthPx: screenWidthPx,
+            screenHeightPx: screenHeightPx,
+            scale: scale,
+            rotation: rotation
         )
     }
 

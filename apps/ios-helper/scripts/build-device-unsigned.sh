@@ -3,8 +3,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 IOS_HELPER_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
-PROJECT_PATH="${IOS_HELPER_DIR}/TeaIosHelper.xcodeproj"
-SCHEME="TeaIosHelperUITests"
+PROJECT_PATH="${IOS_HELPER_DIR}/TeaHelper.xcodeproj"
+SCHEME="TeaHelperUITests"
 
 if ! command -v xcodebuild >/dev/null 2>&1; then
   echo "error: xcodebuild is required (install Xcode on macOS)." >&2
@@ -30,8 +30,8 @@ while [[ $# -gt 0 ]]; do
       ;;
     -h|--help)
       echo "Usage: $(basename "$0") [--output <dir>] [--force]"
-      echo "Builds unsigned arm64 iOS real-device TeaIosHelperUITests-Runner.app into:"
-      echo "  <output>/TeaIosHelper-unsigned-arm64.ipa (+ .sha256)"
+      echo "Builds unsigned arm64 iOS real-device TeaHelperUITests-Runner.app into:"
+      echo "  <output>/TeaHelper-unsigned-arm64.ipa (+ .sha256)"
       echo "Default <output>: ${IOS_HELPER_DIR}/build/device"
       exit 0
       ;;
@@ -44,7 +44,7 @@ done
 
 mkdir -p "${OUTPUT_DIR}"
 OUTPUT_DIR="$(cd "${OUTPUT_DIR}" && pwd)"
-IPA_NAME="TeaIosHelper-unsigned-arm64.ipa"
+IPA_NAME="TeaHelper-unsigned-arm64.ipa"
 IPA_PATH="${OUTPUT_DIR}/${IPA_NAME}"
 SHA_PATH="${IPA_PATH}.sha256"
 
@@ -54,8 +54,11 @@ if [[ "${FORCE_REBUILD}" -eq 0 && -f "${IPA_PATH}" && -f "${SHA_PATH}" ]]; then
     "${IOS_HELPER_DIR}/Runner" \
     "${IOS_HELPER_DIR}/Packages/TeaIosCore/Sources" \
     "${IOS_HELPER_DIR}/Packages/TeaIosCore/Package.swift" \
-    "${IOS_HELPER_DIR}/TeaIosHelper.xcodeproj/project.pbxproj" \
-    -type f \( -name '*.swift' -o -name '*.plist' -o -name '*.pbxproj' \) \
+    "${IOS_HELPER_DIR}/TeaHelper.xcodeproj/project.pbxproj" \
+    "${IOS_HELPER_DIR}/TeaHelper.xcodeproj/xcshareddata/xcschemes/TeaHelperUITests.xcscheme" \
+    "${IOS_HELPER_DIR}/scripts/ensure-wda.sh" \
+    "${IOS_HELPER_DIR}/scripts/build-device-unsigned.sh" \
+    -type f \( -name '*.swift' -o -name '*.h' -o -name '*.m' -o -name '*.plist' -o -name '*.pbxproj' -o -name '*.xcscheme' -o -name '*.sh' \) \
     -newer "${IPA_PATH}" -print -quit 2>/dev/null || true)"
   if [[ -z "${newer_sources}" ]] && (cd "${OUTPUT_DIR}" && shasum -a 256 -c "${SHA_PATH}" >/dev/null 2>&1); then
     echo "Using existing unsigned device IPA: ${IPA_PATH}"
@@ -74,7 +77,9 @@ STAGE_DIR="${WORK_DIR}/stage"
 PAYLOAD_DIR="${STAGE_DIR}/Payload"
 mkdir -p "${PAYLOAD_DIR}"
 
-echo "Building unsigned arm64 Release TeaIosHelperUITests for iphoneos..."
+"${SCRIPT_DIR}/ensure-wda.sh"
+
+echo "Building unsigned arm64 Release TeaHelperUITests for iphoneos..."
 xcodebuild build-for-testing \
   -project "${PROJECT_PATH}" \
   -scheme "${SCHEME}" \
@@ -86,15 +91,16 @@ xcodebuild build-for-testing \
   ONLY_ACTIVE_ARCH=NO \
   CODE_SIGNING_ALLOWED=NO \
   CODE_SIGNING_REQUIRED=NO \
-  CODE_SIGN_IDENTITY=""
+  CODE_SIGN_IDENTITY="" \
+  RUN_CLANG_STATIC_ANALYZER=NO
 
-RUNNER_APP_SRC="${DERIVED_DATA_DIR}/Build/Products/Release-iphoneos/TeaIosHelperUITests-Runner.app"
+RUNNER_APP_SRC="${DERIVED_DATA_DIR}/Build/Products/Release-iphoneos/TeaHelperUITests-Runner.app"
 if [[ ! -d "${RUNNER_APP_SRC}" ]]; then
   echo "error: expected built runner app not found at ${RUNNER_APP_SRC}" >&2
   exit 1
 fi
 
-APP_STAGE="${PAYLOAD_DIR}/TeaIosHelperUITests-Runner.app"
+APP_STAGE="${PAYLOAD_DIR}/TeaHelperUITests-Runner.app"
 cp -R "${RUNNER_APP_SRC}" "${APP_STAGE}"
 
 # Strip Xcode/XCTest/SwiftTesting runtime frameworks so the device dynamically links its
@@ -104,19 +110,21 @@ rm -rf \
   "${APP_STAGE}"/Frameworks/Testing.framework \
   "${APP_STAGE}"/Frameworks/_Testing_Foundation.framework \
   "${APP_STAGE}"/Frameworks/libXCTestSwiftSupport.dylib \
-  "${APP_STAGE}"/PlugIns/TeaIosHelperUITests.xctest/Frameworks/XC*.framework \
-  "${APP_STAGE}"/PlugIns/TeaIosHelperUITests.xctest/Frameworks/Testing.framework \
-  "${APP_STAGE}"/PlugIns/TeaIosHelperUITests.xctest/Frameworks/_Testing_Foundation.framework \
-  "${APP_STAGE}"/PlugIns/TeaIosHelperUITests.xctest/Frameworks/libXCTestSwiftSupport.dylib
+  "${APP_STAGE}"/PlugIns/TeaHelperUITests.xctest/Frameworks/XC*.framework \
+  "${APP_STAGE}"/PlugIns/TeaHelperUITests.xctest/Frameworks/Testing.framework \
+  "${APP_STAGE}"/PlugIns/TeaHelperUITests.xctest/Frameworks/_Testing_Foundation.framework \
+  "${APP_STAGE}"/PlugIns/TeaHelperUITests.xctest/Frameworks/libXCTestSwiftSupport.dylib
 
 find "${APP_STAGE}" -name "_CodeSignature" -exec rm -rf {} +
 find "${APP_STAGE}" -name "*.dSYM" -exec rm -rf {} +
 
 # Integrity assertions
-RUNNER_BIN="${APP_STAGE}/TeaIosHelperUITests-Runner"
-XCTEST_DIR="${APP_STAGE}/PlugIns/TeaIosHelperUITests.xctest"
-XCTEST_BIN="${XCTEST_DIR}/TeaIosHelperUITests"
+RUNNER_BIN="${APP_STAGE}/TeaHelperUITests-Runner"
+XCTEST_DIR="${APP_STAGE}/PlugIns/TeaHelperUITests.xctest"
+XCTEST_BIN="${XCTEST_DIR}/TeaHelperUITests"
 XCTEST_PLIST="${XCTEST_DIR}/Info.plist"
+WDA_FW="${XCTEST_DIR}/Frameworks/WebDriverAgentLib.framework"
+WDA_BIN="${WDA_FW}/WebDriverAgentLib"
 
 if [[ ! -f "${RUNNER_BIN}" ]]; then
   echo "error: missing runner binary at ${RUNNER_BIN}" >&2
@@ -130,8 +138,12 @@ if [[ ! -f "${XCTEST_PLIST}" ]]; then
   echo "error: missing xctest Info.plist at ${XCTEST_PLIST}" >&2
   exit 1
 fi
+if [[ ! -f "${WDA_BIN}" ]]; then
+  echo "error: missing embedded WebDriverAgentLib.framework binary at ${WDA_BIN}" >&2
+  exit 1
+fi
 
-for bin in "${RUNNER_BIN}" "${XCTEST_BIN}"; do
+for bin in "${RUNNER_BIN}" "${XCTEST_BIN}" "${WDA_BIN}"; do
   lipo_info="$(lipo -info "${bin}")"
   lipo_archs="$(lipo -archs "${bin}" | tr -s ' ' | sed 's/^ //; s/ $//')"
   if [[ "${lipo_archs}" != "arm64" ]]; then
@@ -140,9 +152,17 @@ for bin in "${RUNNER_BIN}" "${XCTEST_BIN}"; do
   fi
 done
 
+if ! otool -L "${XCTEST_BIN}" | grep -q "WebDriverAgentLib.framework/WebDriverAgentLib"; then
+  echo "error: ${XCTEST_BIN} does not link WebDriverAgentLib.framework" >&2
+  exit 1
+fi
+
+# Ensure headers were stripped from embedded WebDriverAgentLib.framework
+rm -rf "${WDA_FW}/Headers" "${WDA_FW}/PrivateHeaders" "${WDA_FW}/Modules"
+
 principal_class="$(/usr/libexec/PlistBuddy -c 'Print :NSPrincipalClass' "${XCTEST_PLIST}" 2>/dev/null || true)"
-if [[ "${principal_class}" != "TeaIosHelperUITests" ]]; then
-  echo "error: expected NSPrincipalClass == TeaIosHelperUITests in ${XCTEST_PLIST}, got: '${principal_class}'" >&2
+if [[ "${principal_class}" != "TeaHelperUITests" ]]; then
+  echo "error: expected NSPrincipalClass == TeaHelperUITests in ${XCTEST_PLIST}, got: '${principal_class}'" >&2
   exit 1
 fi
 

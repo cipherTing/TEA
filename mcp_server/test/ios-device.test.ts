@@ -65,9 +65,12 @@ function makeDevice(overrides?: Partial<PhysicalIosDevice>): PhysicalIosDevice {
 function makeResignedResult(signedAppPath: string, overrides?: Partial<ResignedRunnerResult>): ResignedRunnerResult {
   return {
     signedAppPath,
-    runnerBundleId: "com.acme.tea-ios-helper.xctrunner",
+    runnerBundleId: "com.acme.tea-helper.xctrunner",
     helperBundleIds: [
-      "com.acme.tea-ios-helper.xctrunner",
+      "com.acme.tea-helper.xctrunner",
+      "dev.tea.helper.uitests",
+      "dev.tea.helper.uitests.xctrunner",
+      "dev.tea.helper.host",
       "dev.tea.ioshelper.uitests",
       "dev.tea.ioshelper.uitests.xctrunner",
       "dev.tea.ioshelper.host",
@@ -103,7 +106,7 @@ function makeResignedResult(signedAppPath: string, overrides?: Partial<ResignedR
       parseFailed: 0,
       duplicateUuid: 0,
     },
-    applicationIdentifier: "TEAM123456.com.acme.tea-ios-helper.xctrunner",
+    applicationIdentifier: "TEAM123456.com.acme.tea-helper.xctrunner",
     ...overrides,
   };
 }
@@ -201,10 +204,10 @@ function createHarness(opts?: {
   const homeDir = path.join(root, "home");
   const tempDir = path.join(root, "tmp");
   const cwd = path.join(root, "repo");
-  const signedAppPath = path.join(root, "resigned", "TeaIosHelperUITests-Runner.app");
+  const signedAppPath = path.join(root, "resigned", "TeaHelperUITests-Runner.app");
   fs.mkdirSync(homeDir, { recursive: true });
   fs.mkdirSync(tempDir, { recursive: true });
-  fs.mkdirSync(path.join(signedAppPath, "PlugIns", "TeaIosHelperUITests.xctest"), {
+  fs.mkdirSync(path.join(signedAppPath, "PlugIns", "TeaHelperUITests.xctest"), {
     recursive: true,
   });
 
@@ -214,7 +217,7 @@ function createHarness(opts?: {
     "ios-helper",
     "build",
     "device",
-    "TeaIosHelper-unsigned-arm64.ipa",
+    "TeaHelper-unsigned-arm64.ipa",
   );
   if (opts?.createIpa !== false) {
     fs.mkdirSync(path.dirname(defaultIpaPath), { recursive: true });
@@ -225,9 +228,10 @@ function createHarness(opts?: {
   const fetchCalls: Array<{ url: string; method: string; body?: string; token?: string | null }> = [];
   const launchedProcesses: Array<{ device: string; bundleId: string; opts: unknown }> = [];
   const terminatedPids: number[] = [];
+  const terminatedByNameCalls: Array<{ device: string; executableName: string }> = [];
   const copiedCrashSources: string[] = [];
   const installedApps: string[] = [];
-  const spawnedCmds: Array<{ command: string; args: string[]; xctestrunXml?: string }> = [];
+  const spawnedCmds: Array<{ command: string; args: string[]; env?: NodeJS.ProcessEnv; xctestrunXml?: string }> = [];
   let forwarderClosed = false;
 
   const devicectl = {
@@ -245,6 +249,11 @@ function createHarness(opts?: {
     terminateProcess: vi.fn(async (_device: string, pid: number) => {
       events.push("terminate-runner");
       terminatedPids.push(pid);
+    }),
+    terminateProcessesByName: vi.fn(async (device: string, executableName: string) => {
+      events.push(`cleanup-stale:${executableName}`);
+      terminatedByNameCalls.push({ device, executableName });
+      return 0;
     }),
     listCrashFiles: vi.fn(async () => opts?.crashFiles ?? []),
     copyCrashFile: vi.fn(async (_device: string, relativePath: string, destPath: string) => {
@@ -304,13 +313,14 @@ function createHarness(opts?: {
     return origKill(sig);
   };
 
-  const spawn = vi.fn((command: string, args: readonly string[]) => {
+  const spawn = vi.fn((command: string, args: readonly string[], spawnOpts?: { env?: NodeJS.ProcessEnv }) => {
     const xctestrunIdx = args.indexOf("-xctestrun");
     let xctestrunXml: string | undefined;
     if (xctestrunIdx >= 0 && args[xctestrunIdx + 1]) {
       xctestrunXml = fs.readFileSync(args[xctestrunIdx + 1]!, "utf8");
     }
-    spawnedCmds.push({ command, args: [...args], xctestrunXml });
+    events.push("spawn-xcodebuild");
+    spawnedCmds.push({ command, args: [...args], env: spawnOpts?.env, xctestrunXml });
     return fakeProcess;
   });
 
@@ -333,8 +343,7 @@ function createHarness(opts?: {
       return new Response(
         JSON.stringify({
           ok: true,
-          service: "tea-ios-helper",
-          tokenSet: true,
+          service: "tea-helper",
           scale: 3,
           width_pt: 393,
           height_pt: 852,
@@ -376,6 +385,18 @@ function createHarness(opts?: {
         status: 200,
         headers: { "Content-Type": "application/json" },
       });
+    }
+    if (pathname === "/tree") {
+      return new Response(
+        '[1179x2556 rotation=0]\n- Application app-id="com.example.shop" [0,0][1179,2556]',
+        {
+          status: 200,
+          headers: {
+            "Content-Type": "text/plain; charset=utf-8",
+            "X-Tea-Active-App": "com.example.shop",
+          },
+        },
+      );
     }
     if (pathname === "/state") {
       return new Response(
@@ -426,6 +447,7 @@ function createHarness(opts?: {
     fetchCalls,
     launchedProcesses,
     terminatedPids,
+    terminatedByNameCalls,
     copiedCrashSources,
     installedApps,
     spawnedCmds,
@@ -434,7 +456,7 @@ function createHarness(opts?: {
 }
 
 describe("IosDeviceProvider", () => {
-  it("prepares iOS 26 device via devicectl launch, captures real device clock, and populates honest setupNotes", async () => {
+  it("prepares iOS 26 device via devicectl launch without token or setupNotes and captures real device clock", async () => {
     const h = createHarness({ pingEpochMs: 1_700_000_099_999 });
     expect(h.provider.platform).toBe("ios-device");
     expect(h.provider.capabilities()).toEqual({
@@ -450,48 +472,54 @@ describe("IosDeviceProvider", () => {
     expect(conn.serial).toBe(SYNTHETIC_UDID);
     expect(conn.udid).toBe(SYNTHETIC_UDID);
     expect(conn.coreDeviceId).toBe(SYNTHETIC_CORE_ID);
+    expect(conn.token).toBeUndefined();
     expect(conn.port).toBe(45123);
-    expect(conn.runnerBundleId).toBe("com.acme.tea-ios-helper.xctrunner");
+    expect(conn.runnerBundleId).toBe("com.acme.tea-helper.xctrunner");
     expect(conn.runnerPid).toBe(5511);
+    expect("setupNotes" in prepared).toBe(false);
 
     // Real device clock from /ping now_epoch_ms, NOT host Date.now()
     expect(await h.provider.deviceEpochMs(conn)).toBe(1_700_000_099_999);
 
-    // Launched via devicectl --no-activate, zero xcodebuild spawn
-    expect(h.spawnedCmds).toHaveLength(0);
-    expect(h.launchedProcesses).toHaveLength(1);
-    expect(h.launchedProcesses[0]!.bundleId).toBe("com.acme.tea-ios-helper.xctrunner");
-    expect(h.launchedProcesses[0]!.opts).toEqual(
-      expect.objectContaining({
-        terminateExisting: true,
-        activate: false,
-      }),
-    );
+    // Atomic tree() captures foreground app directly from X-Tea-Active-App header without X-Tea-Token
+    expect(await h.provider.tree(conn)).toEqual({
+      tree: '[1179x2556 rotation=0]\n- Application app-id="com.example.shop" [0,0][1179,2556]',
+      page: "com.example.shop",
+    });
+    expect(h.fetchCalls.every((c) => c.token === null)).toBe(true);
 
-    // Honest setupNotes contain all required transparency fields
-    const notesText = (prepared.setupNotes ?? []).join("\n");
-    expect(notesText).toContain("deadbeef0123"); // .ipa hash
-    expect(notesText).toContain("auto-scanned"); // profile discovery source
-    expect(notesText).toContain("Acme Dev Wildcard"); // profile name
-    expect(notesText).toContain("aaaa1111-2222-3333-4444-555555555555"); // profile UUID
-    expect(notesText).toContain("com.acme.tea-ios-helper.xctrunner"); // derived bundle_id
-    expect(notesText).toContain("cache_hit"); // resign status (read-only cache hit in preflight)
-    expect(notesText).toContain("verified (already installed on device)"); // never installs inside preflight
+    // Launched via devicectl --no-activate without token env vars, zero xcodebuild spawn
+    expect(h.spawnedCmds).toHaveLength(0);
     expect(h.installedApps).toHaveLength(0);
-    expect(notesText).toContain("devicectl"); // launch mode
-    expect(notesText).toContain("127.0.0.1:45123"); // usbmuxd local port
-    expect(notesText).toContain("device:18889"); // usbmuxd device port
+    expect(h.launchedProcesses).toHaveLength(1);
+    expect(h.launchedProcesses[0]!.bundleId).toBe("com.acme.tea-helper.xctrunner");
+    expect(h.launchedProcesses[0]!.opts).toEqual({
+      terminateExisting: true,
+      activate: false,
+      env: {
+        TEA_HELPER_PORT: "18889",
+        TEST_RUNNER_TEA_HELPER_PORT: "18889",
+      },
+    });
 
     await h.provider.dispose(conn);
   });
 
-  it("auto-dispatches iOS 27+ to zero-compile .xctestrun + xcodebuild test-without-building", async () => {
+  it("auto-dispatches iOS 27+ to zero-compile .xctestrun with keepNever, no token, and stale runner cleanup", async () => {
     const h = createHarness({
       devices: [makeDevice({ osVersion: "27.0", osMajorVersion: 27 })],
     });
 
     const prepared = await h.provider.prepare();
     const conn = prepared.connection as IosDeviceConnection;
+
+    // Must clean up stale runner BEFORE spawning xcodebuild
+    expect(h.terminatedByNameCalls).toEqual([
+      { device: SYNTHETIC_CORE_ID, executableName: "TeaHelperUITests-Runner" },
+    ]);
+    expect(h.events.indexOf("cleanup-stale:TeaHelperUITests-Runner")).toBeLessThan(
+      h.events.indexOf("spawn-xcodebuild"),
+    );
 
     // Must NOT use devicectl process launch on iOS 27+
     expect(h.launchedProcesses).toHaveLength(0);
@@ -500,29 +528,54 @@ describe("IosDeviceProvider", () => {
     expect(spawnCall.command).toBe("xcodebuild");
     expect(spawnCall.args).toContain("test-without-building");
     expect(spawnCall.args).toContain(`platform=iOS,id=${SYNTHETIC_UDID}`);
+    expect(spawnCall.args).toContain("-only-testing:TeaHelperUITests/TeaHelperUITests/testRunner");
+    expect(spawnCall.env?.TEST_RUNNER_TEA_HELPER_PORT).toBe("18889");
+    expect(spawnCall.env?.TEST_RUNNER_TEA_HELPER_TOKEN).toBeUndefined();
 
-    // Generated .xctestrun points directly at resigned .app and PlugIns/*.xctest, with NO TeaIosHelperHost
+    // Generated .xctestrun points directly at resigned .app and PlugIns/*.xctest, sets both keepNever, and omits token env vars
     expect(spawnCall.xctestrunXml).toBeDefined();
-    expect(spawnCall.xctestrunXml).not.toContain("TeaIosHelperHost");
+    expect(spawnCall.xctestrunXml).not.toContain("TeaIosHelper");
+    expect(spawnCall.xctestrunXml).not.toContain("TeaHelperHost");
     expect(spawnCall.xctestrunXml).not.toContain("UITargetAppPath");
+    expect(spawnCall.xctestrunXml).not.toContain("TEA_HELPER_TOKEN");
 
     const parsed = parsePlistXml(spawnCall.xctestrunXml!) as Record<string, unknown>;
     const configs = parsed.TestConfigurations as Array<Record<string, unknown>>;
     const targets = configs[0]!.TestTargets as Array<Record<string, unknown>>;
+    expect(targets[0]!.BlueprintName).toBe("TeaHelperUITests");
+    expect(targets[0]!.ProductModuleName).toBe("TeaHelperUITests");
+    expect(targets[0]!.SystemAttachmentLifetime).toBe("keepNever");
+    expect(targets[0]!.UserAttachmentLifetime).toBe("keepNever");
+    expect(targets[0]!.OnlyTestIdentifiers).toEqual(["TeaHelperUITests/testRunner"]);
     expect(targets[0]!.TestHostPath).toBe(h.signedAppPath);
     expect(targets[0]!.TestBundlePath).toBe(
-      path.join(h.signedAppPath, "PlugIns", "TeaIosHelperUITests.xctest"),
+      path.join(h.signedAppPath, "PlugIns", "TeaHelperUITests.xctest"),
     );
-    expect(targets[0]!.TestHostBundleIdentifier).toBe("com.acme.tea-ios-helper.xctrunner");
+    expect(targets[0]!.TestHostBundleIdentifier).toBe("com.acme.tea-helper.xctrunner");
     expect(targets[0]!.IsXCTRunnerHostedTestBundle).toBe(true);
     expect(targets[0]!.TestTimeoutsEnabled).toBe(false);
+    expect(targets[0]!.EnvironmentVariables).toEqual({
+      TEA_HELPER_PORT: "18889",
+      TEST_RUNNER_TEA_HELPER_PORT: "18889",
+    });
 
-    expect((prepared.setupNotes ?? []).join("\n")).toContain("mode=xctestrun");
-
-    // Verify xctestrun temp dir exists before dispose and is deleted on dispose
+    // Verify xctestrun temp dir exists before dispose and dispose awaits runner exit BEFORE closing forwarder and removing temp dir
     expect(conn.xctestrunTempDir).toBeDefined();
     expect(fs.existsSync(conn.xctestrunTempDir!)).toBe(true);
+    h.events.length = 0;
+    h.fakeProcess.kill = (sig) => {
+      h.fakeProcess.killed = true;
+      h.fakeProcess.killSignals.push(sig);
+      h.events.push("sigterm-sent");
+      setTimeout(() => {
+        h.events.push("runner-exited");
+        h.fakeProcess.exitCode = 0;
+        h.fakeProcess.emit("exit", 0, sig ?? null);
+      }, 25);
+      return true;
+    };
     await h.provider.dispose(conn);
+    expect(h.events).toEqual(["http:/landing", "sigterm-sent", "runner-exited", "usbmux-close"]);
     expect(fs.existsSync(conn.xctestrunTempDir!)).toBe(false);
   });
 
@@ -607,7 +660,7 @@ describe("IosDeviceProvider", () => {
     const h = createHarness({
       apps: [
         {
-          bundleIdentifier: "com.acme.tea-ios-helper.xctrunner",
+          bundleIdentifier: "com.acme.tea-helper.xctrunner",
           name: "Runner",
           isRemovable: true,
           isHidden: false,
@@ -615,8 +668,16 @@ describe("IosDeviceProvider", () => {
           isDeveloper: true,
         },
         {
+          bundleIdentifier: "dev.tea.helper.uitests",
+          name: "TeaHelper",
+          isRemovable: true,
+          isHidden: false,
+          isAppClip: false,
+          isDeveloper: true,
+        },
+        {
           bundleIdentifier: "dev.tea.ioshelper.uitests",
-          name: "TeaIosHelper",
+          name: "LegacyHelper",
           isRemovable: true,
           isHidden: false,
           isAppClip: false,
@@ -653,7 +714,7 @@ describe("IosDeviceProvider", () => {
     expect(clipReq?.method).toBe("POST");
     expect(JSON.parse(clipReq?.body ?? "{}")).toEqual({ text: "secret-token" });
 
-    // apps(false): filters out dynamically resigned runner, dev.tea.ioshelper.*, and com.apple.*
+    // apps(false): filters out dynamically resigned runner, dev.tea.helper.*, legacy dev.tea.ioshelper.*, and com.apple.*
     const userApps = await h.provider.apps(connection, false);
     expect(userApps).toEqual([{ appId: "com.example.shop", name: "Shop" }]);
 
@@ -818,11 +879,9 @@ describe("IosDeviceProvider", () => {
     });
     const prepared = await cachedHarness.provider.prepare();
     expect(cachedHarness.installedApps).toHaveLength(0);
-    const notes = (prepared.setupNotes ?? []).join("\n");
-    expect(notes).toContain("explicit (TEA_IOS_HELPER_IPA)");
-    expect(notes).toContain("discovery=explicit");
-    expect(notes).toContain("resign=cache_hit");
-    expect(notes).toContain("verified (already installed on device)");
+    expect(cachedHarness.checkResignedRunner).toHaveBeenCalledWith(
+      expect.objectContaining({ ipaPath: explicitIpa }),
+    );
     await cachedHarness.provider.dispose(prepared.connection);
 
     // 2. Explicit xctestrun mode + ping failure -> terminates spawned process, closes usbmuxd, removes temp xctestrun dir
@@ -985,7 +1044,7 @@ describe("IosDeviceProvider", () => {
 
     // 3. TEA_IOS_HELPER_DIR locates unsigned .ipa outside cwd
     const extHelperDir = makeTempDir("tea-ext-helper-");
-    const extIpa = path.join(extHelperDir, "build", "device", "TeaIosHelper-unsigned-arm64.ipa");
+    const extIpa = path.join(extHelperDir, "build", "device", "TeaHelper-unsigned-arm64.ipa");
     fs.mkdirSync(path.dirname(extIpa), { recursive: true });
     fs.writeFileSync(extIpa, "EXT-IPA");
     const envHarness = createHarness({
@@ -1024,6 +1083,90 @@ describe("IosDeviceProvider", () => {
       const formatted = errorDetail(DeviceError.failure(code, "example detail"), "preflight");
       expect(formatted).toContain(`[${code}] op=preflight`);
       expect(formatted).not.toContain("tea.uiTree()");
+    }
+  });
+
+  it("forwards isAccessibilityReady and tree target_app over usbmuxd loopback and propagates HTTP 409 app_not_ready", async () => {
+    const h = createHarness();
+    const seenPaths: string[] = [];
+    let readyFlag = false;
+    const origFetch = h.provider["helperClient"]["fetchImpl"];
+    const customFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const parsed = new URL(String(input));
+      if (parsed.pathname === "/accessibility_ready") {
+        seenPaths.push(`${parsed.pathname}${parsed.search}`);
+        return new Response(
+          JSON.stringify(
+            readyFlag
+              ? { ok: true, ready: true, app: "com.example.shop" }
+              : {
+                  ok: true,
+                  ready: false,
+                  app: null,
+                  detail: "com.example.shop is still starting.",
+                },
+          ),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (parsed.pathname === "/tree") {
+        seenPaths.push(`${parsed.pathname}${parsed.search}`);
+        if (!readyFlag) {
+          return new Response(
+            JSON.stringify({
+              ok: false,
+              error: { code: "app_not_ready", message: "com.example.shop not ready." },
+            }),
+            { status: 409, headers: { "Content-Type": "application/json" } },
+          );
+        }
+      }
+      return origFetch(input, init);
+    }) as unknown as typeof globalThis.fetch;
+
+    const provider = new IosDeviceProvider({
+      devicectl: h.devicectl,
+      usbmux: h.usbmux,
+      checkResignedRunner: h.checkResignedRunner,
+      spawn: h.spawn,
+      fetch: customFetch,
+      sleep: async () => {},
+      homeDir: () => h.homeDir,
+      tempDir: () => h.tempDir,
+      cwd: () => h.cwd,
+      helperRootDir: () => path.join(h.cwd, "apps", "ios-helper"),
+      env: () => ({}),
+      pingAttempts: 2,
+      pingIntervalMs: 1,
+    });
+
+    const { connection } = await provider.prepare();
+    try {
+      expect(await provider.isAccessibilityReady(connection, "com.example.shop")).toEqual({
+        ready: false,
+        app: null,
+        detail: "com.example.shop is still starting.",
+      });
+      await expect(provider.tree(connection, false, "com.example.shop")).rejects.toMatchObject({
+        code: "app_not_ready",
+      });
+
+      readyFlag = true;
+      expect(await provider.isAccessibilityReady(connection)).toEqual({
+        ready: true,
+        app: "com.example.shop",
+      });
+      const treeRes = await provider.tree(connection, true, "com.example.shop");
+      expect(treeRes.page).toBe("com.example.shop");
+
+      expect(seenPaths).toEqual([
+        "/accessibility_ready?app_id=com.example.shop",
+        "/tree?target_app=com.example.shop",
+        "/accessibility_ready",
+        "/tree?system=1&target_app=com.example.shop",
+      ]);
+    } finally {
+      await provider.dispose(connection);
     }
   });
 });

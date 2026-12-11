@@ -48,6 +48,12 @@ export interface DevicectlAppEntry {
   isDeveloper: boolean;
 }
 
+export interface DevicectlProcessEntry {
+  pid: number;
+  executable: string;
+  name: string;
+}
+
 export interface LaunchProcessOptions {
   env?: Record<string, string>;
   activate?: boolean;
@@ -130,6 +136,34 @@ function collectCrashEntries(entries: unknown[], out: DeviceCrashFile[]): void {
     if (modifiedEpochMs !== undefined) file.modifiedEpochMs = modifiedEpochMs;
     out.push(file);
   }
+}
+
+function extractProcessExecutable(rec: Record<string, unknown>): string | null {
+  const direct = nonEmptyString(rec.executable);
+  if (direct) return direct;
+  const execObj = asRecord(rec.executable);
+  if (execObj) {
+    return (
+      nonEmptyString(execObj.path) ??
+      nonEmptyString(execObj.url) ??
+      nonEmptyString(execObj.relativePath) ??
+      null
+    );
+  }
+  return nonEmptyString(rec.executablePath) ?? nonEmptyString(rec.path) ?? null;
+}
+
+function executableBasename(executable: string): string {
+  let cleaned = executable.trim();
+  if (cleaned.toLowerCase().startsWith("file://")) {
+    try {
+      cleaned = new URL(cleaned).pathname;
+    } catch {
+      cleaned = cleaned.slice("file://".length);
+    }
+  }
+  cleaned = cleaned.replace(/\/+$/, "");
+  return path.posix.basename(cleaned);
 }
 
 export class DevicectlClient {
@@ -373,6 +407,77 @@ export class DevicectlClient {
       }
       throw err;
     }
+  }
+
+  async listProcesses(
+    device: string,
+    timeoutMs: number = 10_000,
+  ): Promise<DevicectlProcessEntry[]> {
+    const json = await this.runJsonCommand(
+      ["device", "info", "processes", "--device", device],
+      [],
+      timeoutMs,
+    );
+    const result = asRecord(json.result);
+    const rawProcs = Array.isArray(result?.runningProcesses)
+      ? result.runningProcesses
+      : Array.isArray(result?.processes)
+        ? result.processes
+        : [];
+    const processes: DevicectlProcessEntry[] = [];
+    for (const raw of rawProcs) {
+      const rec = asRecord(raw);
+      if (!rec) continue;
+      const pidRaw = rec.processIdentifier ?? rec.pid;
+      const pid =
+        typeof pidRaw === "number" && Number.isInteger(pidRaw) && pidRaw > 0
+          ? pidRaw
+          : typeof pidRaw === "string" && /^\d+$/.test(pidRaw.trim())
+            ? Number.parseInt(pidRaw.trim(), 10)
+            : 0;
+      if (pid <= 0) continue;
+      const executable = extractProcessExecutable(rec) ?? "";
+      const name = nonEmptyString(rec.name) ?? (executable ? executableBasename(executable) : "");
+      if (!name && !executable) continue;
+      processes.push({ pid, executable, name });
+    }
+    return processes;
+  }
+
+  async terminateProcessesByName(
+    device: string,
+    executableName: string,
+    timeoutMs: number = 5_000,
+  ): Promise<number> {
+    const target = executableName.trim();
+    if (!target) return 0;
+    let processes: DevicectlProcessEntry[];
+    try {
+      processes = await this.listProcesses(device, timeoutMs);
+    } catch {
+      return 0;
+    }
+    const matchingPids = Array.from(
+      new Set(
+        processes
+          .filter(
+            (p) =>
+              p.name === target ||
+              (p.executable.length > 0 && executableBasename(p.executable) === target),
+          )
+          .map((p) => p.pid),
+      ),
+    );
+    let terminated = 0;
+    for (const pid of matchingPids) {
+      try {
+        await this.terminateProcess(device, pid, timeoutMs);
+        terminated += 1;
+      } catch {
+        // Best-effort stale runner termination
+      }
+    }
+    return terminated;
   }
 
   async listCrashFiles(device: string): Promise<DeviceCrashFile[]> {

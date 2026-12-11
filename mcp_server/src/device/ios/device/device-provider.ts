@@ -12,6 +12,7 @@ import type { Frame } from "../../../observation.js";
 import type { PressKey } from "../../../params.js";
 import type { AppInfo } from "../../../reply.js";
 import {
+  AccessibilityReadinessResult,
   Connection,
   CrashReport,
   DeviceError,
@@ -22,6 +23,7 @@ import {
   PlatformCapabilities,
   PrepareResult,
   TransientWaitResult,
+  TreeCaptureResult,
   UiSignals,
   helperSetupRequiredError,
 } from "../../types.js";
@@ -42,7 +44,6 @@ import {
 } from "../process.js";
 import { DevicectlClient, type PhysicalIosDevice } from "./devicectl.js";
 import {
-  type ProfileSkipSummary,
   checkCachedResignedDeviceRunner,
   normalizeIosUdid,
   serializePlistXml,
@@ -50,8 +51,8 @@ import {
 import { UsbmuxForwarder, type UsbmuxForwarderHandle } from "./usbmuxd.js";
 
 const DEFAULT_DEVICE_HELPER_PORT = 18889;
-export const UNSIGNED_IPA_FILENAME = "TeaIosHelper-unsigned-arm64.ipa";
-const DEFAULT_XCTEST_BUNDLE_NAME = "TeaIosHelperUITests.xctest";
+export const UNSIGNED_IPA_FILENAME = "TeaHelper-unsigned-arm64.ipa";
+const DEFAULT_XCTEST_BUNDLE_NAME = "TeaHelperUITests.xctest";
 const MAX_CRASH_FILES_COPIED_PER_POLL = 20;
 const CRASH_MTIME_SKEW_MARGIN_MS = 1_000;
 
@@ -73,7 +74,6 @@ export interface IosDeviceConnection extends IosHelperConnection {
 
 export interface IosDevicePrepareResult extends PrepareResult {
   connection: IosDeviceConnection;
-  setupNotes: string[];
 }
 
 export interface IosDeviceProviderDeps {
@@ -126,38 +126,24 @@ function createDefaultDeps(): IosDeviceProviderDeps {
   };
 }
 
-function formatSkipSummary(skipped: ProfileSkipSummary): string {
-  const parts: string[] = [];
-  if (skipped.expired > 0) parts.push(`expired=${skipped.expired}`);
-  if (skipped.udidMismatch > 0) parts.push(`udidMismatch=${skipped.udidMismatch}`);
-  if (skipped.noMatchingCert > 0) parts.push(`noMatchingCert=${skipped.noMatchingCert}`);
-  if (skipped.appStoreOrNoDevices > 0) {
-    parts.push(`appStoreOrNoDevices=${skipped.appStoreOrNoDevices}`);
-  }
-  if (skipped.parseFailed > 0) parts.push(`parseFailed=${skipped.parseFailed}`);
-  if (skipped.duplicateUuid > 0) parts.push(`duplicateUuid=${skipped.duplicateUuid}`);
-  return parts.length > 0 ? `, skipped: ${parts.join(", ")}` : "";
-}
-
 function resolveLaunchMode(
   device: PhysicalIosDevice,
   env: NodeJS.ProcessEnv,
-): { mode: IosDeviceLaunchMode; reason: string } {
+): IosDeviceLaunchMode {
   const raw = env.TEA_IOS_DEVICE_LAUNCH_MODE?.trim().toLowerCase();
   if (raw) {
     if (raw === "devicectl" || raw === "xctestrun") {
-      return { mode: raw, reason: `explicit (TEA_IOS_DEVICE_LAUNCH_MODE=${raw})` };
+      return raw;
     }
     throw DeviceError.failure(
       "invalid_argument",
       `Invalid TEA_IOS_DEVICE_LAUNCH_MODE=${JSON.stringify(env.TEA_IOS_DEVICE_LAUNCH_MODE)}. Expected "devicectl" or "xctestrun".`,
     );
   }
-  const osLabel = device.osVersion || String(device.osMajorVersion);
   if (device.osMajorVersion >= 27) {
-    return { mode: "xctestrun", reason: `auto (iOS ${osLabel} >= 27)` };
+    return "xctestrun";
   }
-  return { mode: "devicectl", reason: `auto (iOS ${osLabel} < 27)` };
+  return "devicectl";
 }
 
 export function buildDeviceXctestrunPlist(opts: {
@@ -165,15 +151,12 @@ export function buildDeviceXctestrunPlist(opts: {
   runnerBundleId: string;
   xctestBundleName?: string;
   devicePort: number;
-  token: string;
 }): string {
   const xctestName = opts.xctestBundleName ?? DEFAULT_XCTEST_BUNDLE_NAME;
   const testBundlePath = path.join(opts.signedAppPath, "PlugIns", xctestName);
   const envVars = {
     TEA_HELPER_PORT: String(opts.devicePort),
-    TEA_HELPER_TOKEN: opts.token,
     TEST_RUNNER_TEA_HELPER_PORT: String(opts.devicePort),
-    TEST_RUNNER_TEA_HELPER_TOKEN: opts.token,
   };
   return serializePlistXml({
     __xctestrun_metadata__: {
@@ -189,16 +172,17 @@ export function buildDeviceXctestrunPlist(opts: {
         IsEnabled: true,
         TestTargets: [
           {
-            BlueprintName: "TeaIosHelperUITests",
+            BlueprintName: "TeaHelperUITests",
             IsUITestBundle: true,
             IsXCTRunnerHostedTestBundle: true,
-            ProductModuleName: "TeaIosHelperUITests",
-            SystemAttachmentLifetime: "deleteOnSuccess",
+            ProductModuleName: "TeaHelperUITests",
+            SystemAttachmentLifetime: "keepNever",
+            UserAttachmentLifetime: "keepNever",
             TestTimeoutsEnabled: false,
             TestHostPath: opts.signedAppPath,
             TestHostBundleIdentifier: opts.runnerBundleId,
             TestBundlePath: testBundlePath,
-            OnlyTestIdentifiers: ["TeaIosHelperUITests/testRunner"],
+            OnlyTestIdentifiers: ["TeaHelperUITests/testRunner"],
             EnvironmentVariables: envVars,
             TestingEnvironmentVariables: {
               ...envVars,
@@ -521,7 +505,7 @@ export class IosDeviceProvider implements DeviceProvider {
     }
 
     // 3. Locate prebuilt unsigned .ipa (read-only; strictly zero compilation in preflight)
-    const { ipaPath, source: ipaSource } = await this.locateUnsignedIpa(env, homeDir, selected.udid);
+    const { ipaPath } = await this.locateUnsignedIpa(env, homeDir, selected.udid);
 
     // 4. Verify resigned Runner .app cache (read-only; never unpacks or codesigns in preflight)
     const resignCacheRoot = path.join(homeDir, ".TEA", "ios-helper", "device", "resigned");
@@ -573,13 +557,11 @@ export class IosDeviceProvider implements DeviceProvider {
         selected.udid,
       );
     }
-    const installStatus = "verified (already installed on device)";
 
     // 6. Launch Runner (deterministic by OS version or TEA_IOS_DEVICE_LAUNCH_MODE),
     //    open usbmuxd forwarder, and wait for /ping — with full rollback on failure.
-    const { mode: launchMode, reason: launchModeReason } = resolveLaunchMode(selected, env);
+    const launchMode = resolveLaunchMode(selected, env);
     const devicePort = this.deps.devicePort ?? DEFAULT_DEVICE_HELPER_PORT;
-    const token = randomUUID().replace(/-/g, "");
 
     let runnerPid: number | undefined;
     let runnerProcess: IosSpawnedProcess | undefined;
@@ -609,14 +591,24 @@ export class IosDeviceProvider implements DeviceProvider {
             activate: false,
             env: {
               TEA_HELPER_PORT: String(devicePort),
-              TEA_HELPER_TOKEN: token,
               TEST_RUNNER_TEA_HELPER_PORT: String(devicePort),
-              TEST_RUNNER_TEA_HELPER_TOKEN: token,
             },
           },
         );
         runnerPid = launched.pid;
       } else {
+        // Best-effort cleanup of any stale Runner process left on-device before launching via xctestrun
+        const runnerExecutableName =
+          path.basename(resigned.signedAppPath, ".app") || "TeaHelperUITests-Runner";
+        if (typeof this.deps.devicectl.terminateProcessesByName === "function") {
+          await this.deps.devicectl
+            .terminateProcessesByName(selected.identifier, runnerExecutableName)
+            .catch(() => {});
+        }
+        if (extSignal?.aborted) {
+          throw DeviceError.timeout("iOS Device preparation cancelled.");
+        }
+
         xctestrunTempDir = path.join(tempDir, `tea-ios-xctestrun-${randomUUID()}`);
         await fsp.mkdir(xctestrunTempDir, { recursive: true });
         const xctestBundleName = await detectXctestBundleName(resigned.signedAppPath);
@@ -626,7 +618,6 @@ export class IosDeviceProvider implements DeviceProvider {
           runnerBundleId: resigned.runnerBundleId,
           xctestBundleName,
           devicePort,
-          token,
         });
         await fsp.writeFile(xctestrunPath, plistXml, "utf8");
 
@@ -638,13 +629,12 @@ export class IosDeviceProvider implements DeviceProvider {
             xctestrunPath,
             "-destination",
             `platform=iOS,id=${selected.udid}`,
-            "-only-testing:TeaIosHelperUITests/TeaIosHelperUITests/testRunner",
+            "-only-testing:TeaHelperUITests/TeaHelperUITests/testRunner",
           ],
           {
             env: {
               ...env,
               TEST_RUNNER_TEA_HELPER_PORT: String(devicePort),
-              TEST_RUNNER_TEA_HELPER_TOKEN: token,
             },
             stdio: ["ignore", "pipe", "pipe"],
           },
@@ -657,7 +647,7 @@ export class IosDeviceProvider implements DeviceProvider {
 
       forwarderHandle = await this.deps.usbmux.start(selected.udid, devicePort);
 
-      const ping = await this.helperClient.waitForPing(forwarderHandle.localPort, token, {
+      const ping = await this.helperClient.waitForPing(forwarderHandle.localPort, {
         attempts: this.deps.pingAttempts,
         intervalMs: this.deps.pingIntervalMs,
         signal: extSignal,
@@ -676,7 +666,6 @@ export class IosDeviceProvider implements DeviceProvider {
         udid: selected.udid,
         coreDeviceId: selected.identifier,
         osMajorVersion: selected.osMajorVersion,
-        token,
         port: forwarderHandle.localPort,
         scale: ping.scale,
         widthPx: ping.widthPx,
@@ -693,30 +682,20 @@ export class IosDeviceProvider implements DeviceProvider {
         ...(xctestrunTempDir ? { xctestrunTempDir } : {}),
       };
 
-      const setupNotes = [
-        `ipa: ${ipaPath} (source=${ipaSource}, sha256=${resigned.ipaSha256.slice(0, 12)})`,
-        `profile: "${resigned.profile.name}" (uuid=${resigned.profile.uuid}, discovery=${resigned.discoverySource}, pattern=${resigned.profile.appIdPrefix}.${resigned.profile.bundlePattern}${formatSkipSummary(resigned.skippedProfiles)})`,
-        `signing: cert="${resigned.certName}" (sha1=${resigned.certSha1.slice(0, 12)}), bundle_id=${resigned.runnerBundleId}, app_id=${resigned.applicationIdentifier}, resign=${resigned.reusedCache ? "cache_hit" : "freshly_resigned"} (cache_key=${resigned.cacheKey})`,
-        `install: ${installStatus} (device=${selected.name}, os=iOS ${selected.osVersion || selected.osMajorVersion})`,
-        `launch: mode=${launchMode} (${launchModeReason}${runnerPid !== undefined ? `, pid=${runnerPid}` : ""})`,
-        `tunnel: usbmuxd USB 127.0.0.1:${forwarderHandle.localPort} -> device:${devicePort} (usbmux_device_id=${forwarderHandle.deviceId})`,
-      ];
-
       return {
         connection,
         warnings: [],
-        setupNotes,
       };
     } catch (err) {
       await runWithoutAbortSignal(async () => {
-        if (forwarderHandle) {
-          await forwarderHandle.close().catch(() => {});
-        }
         if (runnerProcess) {
-          terminateRunner(runnerProcess);
+          await terminateRunner(runnerProcess);
         }
         if (runnerPid !== undefined) {
           await this.deps.devicectl.terminateProcess(selected.identifier, runnerPid).catch(() => {});
+        }
+        if (forwarderHandle) {
+          await forwarderHandle.close().catch(() => {});
         }
         if (xctestrunTempDir) {
           await fsp.rm(xctestrunTempDir, { recursive: true, force: true }).catch(() => {});
@@ -757,7 +736,7 @@ export class IosDeviceProvider implements DeviceProvider {
       // 2. Terminate Runner process
       try {
         if (conn.runnerProcess) {
-          terminateRunner(conn.runnerProcess);
+          await terminateRunner(conn.runnerProcess);
         }
         if (
           typeof conn.runnerPid === "number" &&
@@ -802,8 +781,19 @@ export class IosDeviceProvider implements DeviceProvider {
     return this.helperClient.page(c);
   }
 
-  tree(c: Connection, system = false): Promise<string> {
-    return this.helperClient.tree(c, system);
+  isAccessibilityReady(
+    c: Connection,
+    targetAppId?: string | null,
+  ): Promise<AccessibilityReadinessResult> {
+    return this.helperClient.isAccessibilityReady(c, targetAppId);
+  }
+
+  tree(
+    c: Connection,
+    system = false,
+    targetAppId?: string | null,
+  ): Promise<TreeCaptureResult> {
+    return this.helperClient.tree(c, system, targetAppId);
   }
 
   shot(c: Connection): Promise<Frame> {
@@ -822,6 +812,9 @@ export class IosDeviceProvider implements DeviceProvider {
       if (
         appId === conn.runnerBundleId ||
         conn.helperBundleIds.has(appId) ||
+        appId === "dev.tea.helper" ||
+        appId.startsWith("dev.tea.helper.") ||
+        appId === "dev.tea.ioshelper" ||
         appId.startsWith("dev.tea.ioshelper.")
       ) {
         continue;

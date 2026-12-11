@@ -282,7 +282,6 @@ describe("Android adapter parsers and guards", () => {
   it("helper_codes_survive_translation_without_matching_english_messages", () => {
     for (const code of [
       "element_not_found",
-      "ambiguous_element",
       "element_index_out_of_range",
       "target_occluded",
       "no_focus",
@@ -528,7 +527,7 @@ describe("Android adapter parsers and guards", () => {
     );
 
     await expect(
-      provider.perform(conn33, "input_text", { text: "hi there", append: false }),
+      provider.perform(conn33, "type_text", { text: "hi there", append: false }),
     ).rejects.toMatchObject({
       code: "set_text_rejected",
     });
@@ -1481,6 +1480,14 @@ describe("Android adapter parsers and guards", () => {
     stdout.write("/dev/input/event0: EV_KEY KEY_POWER DOWN\n");
 
     const provider = new AndroidProvider("adb");
+    const adbCmdSpy = vi
+      .spyOn(
+        provider as unknown as {
+          adbCmdWithTimeout: (args: string[], seconds: number) => Promise<{ success: boolean; stdout: string; stderr: string }>;
+        },
+        "adbCmdWithTimeout",
+      )
+      .mockResolvedValue({ success: true, stdout: "", stderr: "" });
     const conn: AndroidConnection = { serial: "SER1", token: "TOK", inputMonitor: monitor };
     const drained = provider.drainBufferedEvents(conn, (hostMs) => hostMs + 5000);
     expect(drained).toEqual([
@@ -1512,15 +1519,18 @@ describe("Android adapter parsers and guards", () => {
     // Second drain is empty
     expect(provider.drainBufferedEvents(conn, (hostMs) => hostMs + 5000)).toEqual([]);
 
-    // Dispose terminates process idempotently and ignores subsequent chunks
+    // Dispose terminates process idempotently, removes adb forward once, and ignores subsequent chunks
     await provider.dispose(conn);
     expect(killFn).toHaveBeenCalledTimes(1);
     expect(killFn).toHaveBeenCalledWith("SIGTERM");
     expect(conn.inputMonitor).toBeUndefined();
+    expect(adbCmdSpy).toHaveBeenCalledTimes(1);
+    expect(adbCmdSpy).toHaveBeenCalledWith(["-s", "SER1", "forward", "--remove", "tcp:18888"], 5);
     stdout.write("/dev/input/event5: EV_KEY BTN_TOUCH DOWN\n");
     expect(monitor.drain()).toEqual([]);
     await provider.dispose(conn);
     expect(killFn).toHaveBeenCalledTimes(1);
+    expect(adbCmdSpy).toHaveBeenCalledTimes(1);
 
     // 4. Spawn failure & async "error" event degrade gracefully without calling kill on stop
     const degraded = new AndroidUserInputMonitor({
@@ -1603,5 +1613,26 @@ describe("Android adapter parsers and guards", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("dispose() removes adb forward best-effort (even when adb fails) and getText rejects tokenless connections", async () => {
+    const provider = new AndroidProvider("adb");
+    const spy = vi
+      .spyOn(
+        provider as unknown as {
+          adbCmdWithTimeout: (args: string[], seconds: number) => Promise<{ success: boolean; stdout: string; stderr: string }>;
+        },
+        "adbCmdWithTimeout",
+      )
+      .mockRejectedValue(new Error("device offline"));
+
+    const conn: AndroidConnection = { serial: "SER-OFFLINE", token: "TOK" };
+    await expect(provider.dispose(conn)).resolves.toBeUndefined();
+    expect(spy).toHaveBeenCalledWith(["-s", "SER-OFFLINE", "forward", "--remove", "tcp:18888"], 5);
+
+    await expect(provider.getText({ serial: "SER-NO-TOK" }, "/tree")).rejects.toMatchObject({
+      kind: "authentication",
+      code: "authentication_failed",
+    });
   });
 });

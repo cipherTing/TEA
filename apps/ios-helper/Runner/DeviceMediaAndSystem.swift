@@ -1,7 +1,7 @@
 import Foundation
+import ImageIO
 import TeaIosCore
 import UIKit
-import XCTest
 
 internal struct CapturedScreenshot: Sendable {
     let data: Data
@@ -9,45 +9,60 @@ internal struct CapturedScreenshot: Sendable {
     let heightPx: Int
 }
 
-/// Device-local media and system primitives: public-API JPEG screenshots, DSH pure-dispatch
-/// clipboard write, system URL opening, and idempotent application termination.
+/// Device-local media and system primitives backed by `TEAWDABridge` (`WebDriverAgentLib`):
+/// JPEG screenshots (`FBScreen` + `FBScreenshot` + `FBImageProcessor`), pure-dispatch
+/// clipboard write (`FBPasteboard`), system URL opening (`fb_openUrl`), and bounded
+/// application termination (`FBXCAXClientProxy.withApplicationStateTimeout`).
 @MainActor
 internal final class DeviceMediaAndSystem {
-    /// Captures a physical-pixel JPEG screenshot using public `XCUIScreen.main.screenshot()`
-    /// inside an `autoreleasepool` to prevent jetsam memory spikes on real devices.
+    private static let screenshotTimeoutSec: TimeInterval = 5.0
+    private static let terminateTimeoutSec: TimeInterval = 5.0
+
+    /// Captures an orientation-normalized native-resolution JPEG screenshot inside an
+    /// `autoreleasepool` to avoid jetsam memory spikes on real devices.
     func captureScreenshot(quality: Int) throws -> CapturedScreenshot {
         let clampedQuality = min(100, max(1, quality))
-        return try autoreleasepool {
-            let rawImage = XCUIScreen.main.screenshot().image
-            let normalizedImage: UIImage
-            if rawImage.imageOrientation == .up {
-                normalizedImage = rawImage
-            } else {
-                let format = UIGraphicsImageRendererFormat()
-                format.scale = rawImage.scale
-                format.opaque = true
-                let renderer = UIGraphicsImageRenderer(size: rawImage.size, format: format)
-                normalizedImage = renderer.image { _ in
-                    rawImage.draw(in: CGRect(origin: .zero, size: rawImage.size))
-                }
-            }
+        let compression = CGFloat(clampedQuality) / 100.0
 
-            let widthPx: Int
-            let heightPx: Int
-            if let cgImage = normalizedImage.cgImage {
-                widthPx = cgImage.width
-                heightPx = cgImage.height
-            } else {
-                // `normalizedImage` is already normalized to `.up` and `UIImage.size` is already oriented.
-                let rawW = max(0, Int((normalizedImage.size.width * normalizedImage.scale).rounded()))
-                let rawH = max(0, Int((normalizedImage.size.height * normalizedImage.scale).rounded()))
-                (widthPx, heightPx) = SnapshotPolicy.normalizeScreenshotPixelSize(
-                    width: rawW,
-                    height: rawH,
-                    isRotated90: false
+        return try autoreleasepool {
+            let jpegData: Data
+            do {
+                jpegData = try TEAWDABridge.captureJpegScreenshot(
+                    withQuality: compression,
+                    timeout: Self.screenshotTimeoutSec
+                )
+            } catch {
+                let nsErr = error as NSError
+                let descriptions = SnapshotPolicy.errorDescriptions(from: error)
+                let kind = SnapshotPolicy.classifySnapshotError(
+                    descriptions: descriptions,
+                    domain: nsErr.domain,
+                    code: nsErr.code
+                )
+                let shortName = SnapshotPolicy.extractShortErrorName(from: error)
+                let isTimeout = (kind == .timeout) || descriptions.contains {
+                    $0.range(of: "timeout", options: .caseInsensitive) != nil
+                }
+                if isTimeout {
+                    throw HelperCommandError(
+                        code: .timeout,
+                        message: "Timed out capturing screenshot within \(String(format: "%.1fs", Self.screenshotTimeoutSec)) (\(shortName))."
+                    )
+                }
+                throw HelperCommandError(
+                    code: .screenshotFailed,
+                    message: "Failed to capture screenshot (\(shortName))."
                 )
             }
 
+            guard SnapshotPolicy.isValidJpegData(jpegData) else {
+                throw HelperCommandError(
+                    code: .screenshotFailed,
+                    message: "Captured screenshot is not valid JPEG data."
+                )
+            }
+
+            let (widthPx, heightPx) = extractJpegPixelDimensions(from: jpegData)
             guard widthPx > 0, heightPx > 0 else {
                 throw HelperCommandError(
                     code: .screenshotFailed,
@@ -55,22 +70,12 @@ internal final class DeviceMediaAndSystem {
                 )
             }
 
-            let compression = CGFloat(clampedQuality) / 100.0
-            guard let jpegData = normalizedImage.jpegData(compressionQuality: compression),
-                  SnapshotPolicy.isValidJpegData(jpegData)
-            else {
-                throw HelperCommandError(
-                    code: .screenshotFailed,
-                    message: "Failed to encode screenshot to valid JPEG data."
-                )
-            }
-
             return CapturedScreenshot(data: jpegData, widthPx: widthPx, heightPx: heightPx)
         }
     }
 
-    /// Pure DSH clipboard dispatch: writes `text` to `UIPasteboard.general.string` with zero
-    /// foreground app switching and zero read-back verification.
+    /// Pure DSH clipboard dispatch via WDA's `FBPasteboard` (`UIPasteboard.generalPasteboard`),
+    /// with zero foreground app switching and zero read-back verification.
     func setClipboard(text: String) throws -> SimpleResponse {
         guard !text.isEmpty else {
             throw HelperCommandError(
@@ -78,11 +83,19 @@ internal final class DeviceMediaAndSystem {
                 message: "text must be a non-empty string."
             )
         }
-        UIPasteboard.general.string = text
+        do {
+            try TEAWDABridge.setClipboardText(text)
+        } catch {
+            let shortName = SnapshotPolicy.extractShortErrorName(from: error)
+            throw HelperCommandError(
+                code: .clipboardFailed,
+                message: "Failed to set clipboard (\(shortName))."
+            )
+        }
         return SimpleResponse(ok: true, detail: "clipboard dispatched (\(text.count) chars)")
     }
 
-    /// Validates and opens a URL via the public `XCUIDevice.shared.system.open(_:)` API.
+    /// Validates and opens a URL via WDA's `XCUIDevice.fb_openUrl:error:`.
     func openUrl(_ rawUrl: String) throws -> SimpleResponse {
         let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -103,11 +116,19 @@ internal final class DeviceMediaAndSystem {
             )
         }
 
-        XCUIDevice.shared.system.open(url)
+        do {
+            try TEAWDABridge.openUrl(trimmed)
+        } catch {
+            let shortName = SnapshotPolicy.extractShortErrorName(from: error)
+            throw HelperCommandError(
+                code: .internalError,
+                message: "Failed to open URL '\(trimmed)' (\(shortName))."
+            )
+        }
         return SimpleResponse(ok: true, detail: "opened \(trimmed)")
     }
 
-    /// Idempotently terminates the application identified by `bundleId`.
+    /// Terminates the application identified by `bundleId` inside a bounded timeout.
     func terminateApp(bundleId: String) throws -> SimpleResponse {
         let trimmed = bundleId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -116,7 +137,51 @@ internal final class DeviceMediaAndSystem {
                 message: "app_id must be a non-empty bundle identifier."
             )
         }
-        XCUIApplication(bundleIdentifier: trimmed).terminate()
+        do {
+            try TEAWDABridge.terminateApplication(withBundleId: trimmed, timeout: Self.terminateTimeoutSec)
+        } catch {
+            let nsErr = error as NSError
+            let descriptions = SnapshotPolicy.errorDescriptions(from: error)
+            let kind = SnapshotPolicy.classifySnapshotError(
+                descriptions: descriptions,
+                domain: nsErr.domain,
+                code: nsErr.code
+            )
+            let shortName = SnapshotPolicy.extractShortErrorName(from: error)
+            if kind == .timeout {
+                throw HelperCommandError(
+                    code: .timeout,
+                    message: "Timed out terminating '\(trimmed)' within \(String(format: "%.1fs", Self.terminateTimeoutSec)) (\(shortName))."
+                )
+            }
+            throw HelperCommandError(
+                code: .internalError,
+                message: "Failed to terminate '\(trimmed)' (\(shortName))."
+            )
+        }
         return SimpleResponse(ok: true, detail: "terminated \(trimmed)")
+    }
+
+    // MARK: - Private Helpers
+
+    /// Reads physical pixel dimensions strictly from JPEG header metadata via `ImageIO` without
+    /// decoding the full bitmap or falling back to `UIImage`.
+    private func extractJpegPixelDimensions(from data: Data) -> (Int, Int) {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let rawWidth = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
+              let rawHeight = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
+              rawWidth > 0, rawHeight > 0
+        else {
+            return (0, 0)
+        }
+        let orientation = (props[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
+        // EXIF orientations 5..8 swap width and height (90°/270° rotated).
+        let isRotated90 = (5...8).contains(orientation)
+        return SnapshotPolicy.normalizeScreenshotPixelSize(
+            width: rawWidth,
+            height: rawHeight,
+            isRotated90: isRotated90
+        )
     }
 }

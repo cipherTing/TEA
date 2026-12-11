@@ -16,6 +16,10 @@ final class TransientEventBufferTests: XCTestCase {
         buffer.recordObservations(activeBundleId: "com.example.app", keyboardVisible: true, banners: [], nowUptime: 102.0, nowEpochMs: 3000)
         XCTAssertTrue(buffer.drainUnseenEvents(nowUptime: 102.1).isEmpty)
 
+        // Unsampled lightweight /state (keyboardVisible: nil) preserves state without emitting transitions.
+        buffer.recordObservations(activeBundleId: "com.example.app", keyboardVisible: nil, banners: nil, nowUptime: 102.5, nowEpochMs: 3500)
+        XCTAssertTrue(buffer.drainUnseenEvents(nowUptime: 102.6).isEmpty)
+
         buffer.recordObservations(activeBundleId: "com.example.app", keyboardVisible: false, banners: [], nowUptime: 103.0, nowEpochMs: 4000)
         let second = buffer.drainUnseenEvents(nowUptime: 103.1)
         XCTAssertEqual(second.map(\.kind), ["keyboard_hidden"])

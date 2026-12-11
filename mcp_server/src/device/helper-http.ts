@@ -2,19 +2,23 @@ import { isAbortLikeError } from "../abort.js";
 import type { Frame } from "../observation.js";
 import { DeviceError, TransientWaitResult } from "./types.js";
 
-export function computePerformBudgetMs(body: Record<string, unknown>): number {
-  const wait = Math.min(
-    typeof body.timeout_ms === "number" ? body.timeout_ms : 1500,
-    30_000,
-  );
+export function computePerformBudgetMs(
+  body: Record<string, unknown>,
+  minBudgetMs = 6000,
+): number {
+  const rawWait =
+    typeof body.timeout_ms === "number" && Number.isFinite(body.timeout_ms)
+      ? Math.max(0, body.timeout_ms)
+      : 0;
+  const wait = Math.min(rawWait, 30_000);
   const rawDuration =
-    typeof body.duration_ms === "number"
-      ? body.duration_ms
-      : typeof body.duration === "number"
-        ? body.duration
+    typeof body.duration_ms === "number" && Number.isFinite(body.duration_ms)
+      ? Math.max(0, body.duration_ms)
+      : typeof body.duration === "number" && Number.isFinite(body.duration)
+        ? Math.max(0, body.duration)
         : 0;
   const duration = Math.min(rawDuration, 10_000);
-  return Math.max(wait + duration + 3000, 6000);
+  return Math.max(wait + duration + 3000, minBudgetMs);
 }
 
 export function parseScreenshotResponse(res: Response, bytes: Buffer): Frame {
@@ -87,6 +91,8 @@ export function responseError(status: number, text: string): DeviceError | null 
         return "Could not write text to the device clipboard.";
       case "device_locked":
         return "The device screen is locked; unlock it before continuing.";
+      case "app_not_ready":
+        return "The target application is still starting and its accessibility service is not ready yet.";
       case "no_focus":
         return "No editable field has input focus.";
       case "not_editable":

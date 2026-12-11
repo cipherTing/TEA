@@ -6,6 +6,7 @@ public struct MatchedNode: Equatable, Sendable {
     public let normalizedType: String
     public let semanticText: String?
     public let semanticLabel: String?
+    public let semanticValue: String?
     public let windowIndex: Int
     public let windowType: IosWindowType
     public let windowLayer: Int
@@ -17,6 +18,42 @@ public struct MatchedNode: Equatable, Sendable {
     public let clippedEdges: [String]
     public let offscreenDirection: String?
     public let path: [Int]
+
+    public init(
+        node: IosUiNode,
+        normalizedType: String,
+        semanticText: String?,
+        semanticLabel: String?,
+        semanticValue: String? = nil,
+        windowIndex: Int,
+        windowType: IosWindowType,
+        windowLayer: Int,
+        windowFocused: Bool,
+        appId: String?,
+        boundsPx: PixelBounds,
+        rawBoundsPx: PixelBounds,
+        clipped: Bool,
+        clippedEdges: [String],
+        offscreenDirection: String?,
+        path: [Int]
+    ) {
+        self.node = node
+        self.normalizedType = normalizedType
+        self.semanticText = semanticText
+        self.semanticLabel = semanticLabel
+        self.semanticValue = semanticValue
+        self.windowIndex = windowIndex
+        self.windowType = windowType
+        self.windowLayer = windowLayer
+        self.windowFocused = windowFocused
+        self.appId = appId
+        self.boundsPx = boundsPx
+        self.rawBoundsPx = rawBoundsPx
+        self.clipped = clipped
+        self.clippedEdges = clippedEdges
+        self.offscreenDirection = offscreenDirection
+        self.path = path
+    }
 
     /// Concise description matching TEA's ambiguity summary format.
     public var description: String {
@@ -52,11 +89,20 @@ public enum MatchOutcome: Equatable, Sendable {
         switch self {
         case .invalidSelector: return .invalidSelector
         case .matched: return nil
-        case .ambiguous: return .ambiguousElement
+        case .ambiguous: return nil
         case .indexOutOfRange: return .elementIndexOutOfRange
         case .notFound: return .elementNotFound
         }
     }
+}
+
+/// Action-level selection resolved from a `MatchOutcome`: defaults ambiguous multi-match
+/// selectors to `matchIndex=0` with a diagnostic warning instead of hard-failing.
+public enum ActionSelection: Equatable, Sendable {
+    case selected(match: MatchedNode, warning: String?)
+    case retryableNotFound(message: String)
+    case retryableIndexOutOfRange(message: String)
+    case invalidSelector(message: String)
 }
 
 /// Pure-Swift selector evaluator, anchor-container resolver, and fuzzy suggestion builder.
@@ -64,6 +110,7 @@ public enum SelectorMatcher {
     private static let maxClosestWalkNodes = 4000
     private static let maxClimbDepth = 6
     private static let ambiguityLimit = 8
+    public static let ambiguityWarningPreviewLimit = 4
 
     /// Evaluates `selector` across inspectable windows using physical pixel scaling.
     public static func match(
@@ -113,7 +160,7 @@ public enum SelectorMatcher {
             }
         }
 
-        let matched: [MatchedNode]
+        let rawMatched: [MatchedNode]
         let anchorCount: Int?
 
         if compiled.anchor != nil {
@@ -125,17 +172,19 @@ public enum SelectorMatcher {
             switch resolution {
             case .anchorNotFound:
                 anchorCount = 0
-                matched = []
+                rawMatched = []
             case .matched(let indices, let count):
                 anchorCount = count
-                matched = indices.map { flatNodes[$0].toMatchedNode() }
+                rawMatched = indices.map { flatNodes[$0].toMatchedNode() }
             }
         } else {
             anchorCount = nil
-            matched = flatNodes
+            rawMatched = flatNodes
                 .filter { $0.isVisible && $0.isTargetMatch }
                 .map { $0.toMatchedNode() }
         }
+
+        let matched = deduplicateMatches(rawMatched, visibleOnly: visibleOnly)
 
         if let index = selector.index {
             if index < matched.count {
@@ -181,6 +230,85 @@ public enum SelectorMatcher {
         return .notFound(anchorCount: anchorCount, closest: closestList, message: message)
     }
 
+    /// Resolves a `MatchOutcome` for selector-based actions (`click_element`, `long_press_element`):
+    /// selects `matches[0]` with an ambiguity warning when multiple distinct elements match without
+    /// an explicit `index`, while keeping `element_not_found`, `element_index_out_of_range`, and
+    /// `invalid_selector` intact.
+    public static func selectForAction(
+        outcome: MatchOutcome,
+        selector: ElementSelector
+    ) -> ActionSelection {
+        switch outcome {
+        case .invalidSelector(let message):
+            return .invalidSelector(message: message)
+        case .matched(let matched):
+            return .selected(match: matched, warning: nil)
+        case .ambiguous(let matches, _):
+            guard let first = matches.first else {
+                return .retryableNotFound(message: "No element matches \(describeSelector(selector)).")
+            }
+            let warning = buildAmbiguousWarning(selector: selector, matches: matches)
+            return .selected(match: first, warning: warning)
+        case .indexOutOfRange(_, _, _, let message):
+            return .retryableIndexOutOfRange(message: message)
+        case .notFound(_, _, let message):
+            return .retryableNotFound(message: message)
+        }
+    }
+
+    /// Formats the cross-platform ambiguity warning emitted when a multi-match selector action
+    /// defaults to `matchIndex=0`.
+    public static func buildAmbiguousWarning(
+        selector: ElementSelector,
+        matches: [MatchedNode],
+        previewLimit: Int = ambiguityWarningPreviewLimit
+    ) -> String {
+        let shown = matches.prefix(max(1, previewLimit))
+        let preview = shown.enumerated().map { idx, m in
+            "[\(idx)] \(m.description)"
+        }.joined(separator: "; ")
+        let remaining = max(0, matches.count - shown.count)
+        let more = remaining > 0 ? "; +\(remaining) more" : ""
+        let detailPart = preview.isEmpty ? "" : " (\(preview)\(more))"
+        return "ambiguous: matched \(matches.count) elements for \(describeSelector(selector))\(detailPart); " +
+            "acted on matchIndex=0 by default. Narrow selector or specify matchIndex if another target was intended."
+    }
+
+    /// Removes identical-bounds ghost duplicates in order while preserving distinct-position nodes
+    /// and cross-window / cross-type / semantically distinct nodes.
+    internal static func deduplicateMatches(
+        _ matches: [MatchedNode],
+        visibleOnly: Bool
+    ) -> [MatchedNode] {
+        guard matches.count > 1 else { return matches }
+        var seen: Set<GhostNodeKey> = []
+        seen.reserveCapacity(matches.count)
+        var kept: [MatchedNode] = []
+        kept.reserveCapacity(matches.count)
+        for match in matches {
+            let dedupBounds = visibleOnly
+                ? match.boundsPx
+                : (match.boundsPx.isEmpty ? match.rawBoundsPx : match.boundsPx)
+            let key = GhostNodeKey.make(
+                windowIndex: match.windowIndex,
+                normalizedType: match.normalizedType,
+                text: match.semanticText,
+                label: match.semanticLabel,
+                identifier: CompactTreeFormatter.nonBlank(match.node.identifier),
+                value: match.semanticValue,
+                bounds: dedupBounds
+            )
+            if let key {
+                if seen.insert(key).inserted {
+                    kept.append(match)
+                }
+            } else {
+                kept.append(match)
+            }
+        }
+        return kept
+    }
+
     // MARK: - Validation & Flattening
 
     private static func validate(_ selector: ElementSelector) -> String? {
@@ -220,6 +348,7 @@ public enum SelectorMatcher {
                 normalizedType: resolved.fields.normalizedType,
                 semanticText: resolved.fields.text,
                 semanticLabel: resolved.fields.label,
+                semanticValue: resolved.fields.value,
                 windowIndex: windowIndex,
                 windowType: windowType,
                 windowLayer: windowLayer,

@@ -4,8 +4,11 @@ import dev.tea.androidhelper.helper.protocol.ElementSelector
 import dev.tea.androidhelper.helper.protocol.ErrorCode
 import dev.tea.androidhelper.helper.protocol.HelperCommandException
 import dev.tea.androidhelper.helper.protocol.MatchMode
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -187,5 +190,356 @@ class AccessibilityActionsTest {
             AccessibilityActions.normalize("Action Item 1"),
         )
         assertTrue("Expected typo similarity >= 0.45, got $typo", typo >= 0.45)
+    }
+
+    private data class FakeMatch(
+        val tag: String,
+        val windowId: Int?,
+        val className: String?,
+        val text: String?,
+        val label: String?,
+        val resourceId: String?,
+        val bounds: BoundsBox,
+    ) {
+        fun key(): GhostNodeKey? = GhostNodeKey.from(
+            windowId = windowId,
+            className = className,
+            text = text,
+            label = label,
+            resourceId = resourceId,
+            left = bounds.left,
+            top = bounds.top,
+            right = bounds.right,
+            bottom = bounds.bottom,
+        )
+
+        fun describe(): String =
+            "class=${className ?: "android.view.View"} text=\"${text.orEmpty()}\" bounds=[${bounds.left},${bounds.top}][${bounds.right},${bounds.bottom}]"
+    }
+
+    @Test
+    fun `deduplicateByGhostKey collapses only identical-window identical-type identical-semantics exact-bounds ghosts`() {
+        val exact = BoundsBox(100, 500, 980, 620)
+        val otherPos = BoundsBox(100, 700, 980, 820)
+        val empty = BoundsBox(0, 0, 0, 0)
+
+        val primary = FakeMatch("primary", 1, "android.widget.TextView", "登录", "Login", "com.app:id/login", exact)
+        val ghostExact = FakeMatch("ghostExact", 1, "android.widget.TextView", " 登录 ", "Login", "com.app:id/login", exact)
+        val distinctBounds = FakeMatch("distinctBounds", 1, "android.widget.TextView", "登录", "Login", "com.app:id/login", otherPos)
+        val differentWindow = FakeMatch("differentWindow", 2, "android.widget.TextView", "登录", "Login", "com.app:id/login", exact)
+        val differentClass = FakeMatch("differentClass", 1, "android.widget.Button", "登录", "Login", "com.app:id/login", exact)
+        val differentText = FakeMatch("differentText", 1, "android.widget.TextView", "注册", "Login", "com.app:id/login", exact)
+        val differentLabel = FakeMatch("differentLabel", 1, "android.widget.TextView", "登录", "Sign in", "com.app:id/login", exact)
+        val differentId = FakeMatch("differentId", 1, "android.widget.TextView", "登录", "Login", "com.app:id/other", exact)
+        val offscreen1 = FakeMatch("offscreen1", 1, "android.widget.TextView", "登录", "Login", "com.app:id/login", empty)
+        val offscreen2 = FakeMatch("offscreen2", 1, "android.widget.TextView", "登录", "Login", "com.app:id/login", empty)
+
+        val disposed = mutableListOf<String>()
+        val deduped = deduplicateByGhostKey(
+            items = listOf(
+                primary,
+                ghostExact,
+                distinctBounds,
+                differentWindow,
+                differentClass,
+                differentText,
+                differentLabel,
+                differentId,
+                offscreen1,
+                offscreen2,
+            ),
+            keyOf = FakeMatch::key,
+            dispose = { disposed += it.tag },
+        )
+
+        assertEquals(
+            listOf(
+                "primary",
+                "distinctBounds",
+                "differentWindow",
+                "differentClass",
+                "differentText",
+                "differentLabel",
+                "differentId",
+                "offscreen1",
+                "offscreen2",
+            ),
+            deduped.map { it.tag },
+        )
+        assertEquals(listOf("ghostExact"), disposed)
+    }
+
+    @Test
+    fun `pickMatch defaults ambiguous matches to index 0 with warning while keeping explicit index clean`() {
+        val selector = ElementSelector(text = "进入")
+        val first = FakeMatch("m0", 1, "android.widget.Button", "进入", null, null, BoundsBox(800, 300, 1020, 420))
+        val second = FakeMatch("m1", 1, "android.widget.Button", "进入", null, null, BoundsBox(800, 620, 1020, 740))
+        val third = FakeMatch("m2", 1, "android.widget.Button", "进入", null, null, BoundsBox(800, 940, 1020, 1060))
+
+        // 1. After dedup reduces ghost duplicates to 1, no warning is emitted.
+        val ghost = first.copy(tag = "ghost")
+        val dedupedSingle = deduplicateByGhostKey(listOf(first, ghost), FakeMatch::key)
+        val singleRes = AccessibilityActions.pickMatch(dedupedSingle, selector, FakeMatch::describe)
+        assertTrue(singleRes is SelectorPickResult.Selected)
+        val singleSelected = singleRes as SelectorPickResult.Selected
+        assertEquals(first, singleSelected.match)
+        assertNull(singleSelected.warning)
+
+        // 2. Real multi-match without explicit index picks index 0, disposes rest, and emits single-line warning.
+        val disposedAmbiguous = mutableListOf<String>()
+        val ambiguousRes = AccessibilityActions.pickMatch(
+            matches = listOf(first, second, third),
+            selector = selector,
+            describeMatch = FakeMatch::describe,
+            dispose = { disposedAmbiguous += it.tag },
+        )
+        assertTrue(ambiguousRes is SelectorPickResult.Selected)
+        val ambiguousSelected = ambiguousRes as SelectorPickResult.Selected
+        assertEquals(first, ambiguousSelected.match)
+        assertEquals(listOf("m1", "m2"), disposedAmbiguous)
+        val warning = ambiguousSelected.warning
+        assertNotNull(warning)
+        assertFalse("Warning should remain single-line for timeline formatting", warning!!.contains("\n"))
+        assertTrue(warning.startsWith("ambiguous: matched 3 elements for text=\"进入\""))
+        assertTrue(warning.contains("[0] class=android.widget.Button text=\"进入\" bounds=[800,300][1020,420]"))
+        assertTrue(warning.contains("acted on matchIndex=0 by default"))
+        assertTrue(warning.contains("Narrow selector or specify matchIndex"))
+
+        // 3. Explicit index in range picks requested element with no warning and disposes others.
+        val disposedIndexed = mutableListOf<String>()
+        val indexedRes = AccessibilityActions.pickMatch(
+            matches = listOf(first, second, third),
+            selector = ElementSelector(text = "进入", index = 2),
+            describeMatch = FakeMatch::describe,
+            dispose = { disposedIndexed += it.tag },
+        )
+        assertTrue(indexedRes is SelectorPickResult.Selected)
+        val indexedSelected = indexedRes as SelectorPickResult.Selected
+        assertEquals(third, indexedSelected.match)
+        assertNull(indexedSelected.warning)
+        assertEquals(listOf("m0", "m1"), disposedIndexed)
+
+        // 4. Explicit index out of range disposes all matches and requests retry.
+        val disposedOutOfRange = mutableListOf<String>()
+        val outOfRangeRes = AccessibilityActions.pickMatch(
+            matches = listOf(first, second),
+            selector = ElementSelector(text = "进入", index = 3),
+            describeMatch = FakeMatch::describe,
+            dispose = { disposedOutOfRange += it.tag },
+        )
+        assertEquals(SelectorPickResult.Retryable(matchCount = 2), outOfRangeRes)
+        assertEquals(listOf("m0", "m1"), disposedOutOfRange)
+    }
+
+    @Test
+    fun `awaitSelected retries empty and out-of-range until timeout, and returns index 0 warning when ambiguous`() {
+        runBlocking {
+            val m0 = FakeMatch("m0", 1, "android.widget.Button", "进入", null, null, BoundsBox(800, 300, 1020, 420))
+            val m1 = FakeMatch("m1", 1, "android.widget.Button", "进入", null, null, BoundsBox(800, 620, 1020, 740))
+
+            // 1. Poll 1 empty -> poll 2 returns 2 distinct matches -> picks m0 with warning.
+            var clock1 = 0L
+            val polls = ArrayDeque<List<FakeMatch>>(listOf(emptyList(), listOf(m0, m1)))
+            val disposed1 = mutableListOf<String>()
+            val selected = AccessibilityActions.awaitSelected(
+                selector = ElementSelector(text = "进入"),
+                timeoutMs = 500L,
+                pollIntervalMs = 100L,
+                nowMs = { clock1 },
+                sleepMs = { clock1 += it },
+                find = { (polls.removeFirstOrNull() ?: emptyList()) to null },
+                describeMatch = FakeMatch::describe,
+                dispose = { disposed1 += it.tag },
+                buildNotFound = { _, _ -> "not found" },
+            )
+            assertEquals(m0, selected.match)
+            assertNotNull(selected.warning)
+            assertTrue(selected.warning!!.contains("matched 2 elements"))
+            assertEquals(listOf("m1"), disposed1)
+            assertEquals(100L, clock1)
+
+            // 2. Zero matches until timeout -> ELEMENT_NOT_FOUND.
+            var clock2 = 0L
+            try {
+                AccessibilityActions.awaitSelected<FakeMatch>(
+                    selector = ElementSelector(text = "不存在"),
+                    timeoutMs = 200L,
+                    pollIntervalMs = 100L,
+                    nowMs = { clock2 },
+                    sleepMs = { clock2 += it },
+                    find = { emptyList<FakeMatch>() to null },
+                    describeMatch = FakeMatch::describe,
+                    buildNotFound = { timeout, _ -> "No element matches text=\"不存在\" within ${timeout}ms." },
+                )
+                fail("Expected ELEMENT_NOT_FOUND")
+            } catch (ex: HelperCommandException) {
+                assertEquals(ErrorCode.ELEMENT_NOT_FOUND, ex.code)
+                assertEquals("No element matches text=\"不存在\" within 200ms.", ex.message)
+            }
+
+            // 3. Explicit index out of bounds until timeout -> ELEMENT_INDEX_OUT_OF_RANGE.
+            var clock3 = 0L
+            try {
+                AccessibilityActions.awaitSelected(
+                    selector = ElementSelector(text = "进入", index = 5),
+                    timeoutMs = 200L,
+                    pollIntervalMs = 100L,
+                    nowMs = { clock3 },
+                    sleepMs = { clock3 += it },
+                    find = { listOf(m0, m1) to null },
+                    describeMatch = FakeMatch::describe,
+                    buildNotFound = { _, _ -> "unreachable" },
+                )
+                fail("Expected ELEMENT_INDEX_OUT_OF_RANGE")
+            } catch (ex: HelperCommandException) {
+                assertEquals(ErrorCode.ELEMENT_INDEX_OUT_OF_RANGE, ex.code)
+                assertTrue(ex.message.orEmpty().contains("index 5 is not available: 2 element(s) match"))
+            }
+        }
+    }
+
+    @Test
+    fun `awaitSelected defaults to 0ms with zero retries and clamps explicit timeouts to 500ms`() {
+        runBlocking {
+            val m0 = FakeMatch("m0", 1, "android.widget.Button", "进入", null, null, BoundsBox(800, 300, 1020, 420))
+
+            // 1. Default timeoutMs (0ms) on missing element: single probe, zero sleeps.
+            var findCalls1 = 0
+            var sleepCalls1 = 0
+            var seenTimeout1: Long? = null
+            try {
+                AccessibilityActions.awaitSelected<FakeMatch>(
+                    selector = ElementSelector(text = "不存在"),
+                    pollIntervalMs = 100L,
+                    nowMs = { 1000L },
+                    sleepMs = { sleepCalls1 += 1 },
+                    find = {
+                        findCalls1 += 1
+                        emptyList<FakeMatch>() to null
+                    },
+                    describeMatch = FakeMatch::describe,
+                    buildNotFound = { timeout, _ ->
+                        seenTimeout1 = timeout
+                        "No element matches text=\"不存在\"."
+                    },
+                )
+                fail("Expected ELEMENT_NOT_FOUND")
+            } catch (ex: HelperCommandException) {
+                assertEquals(ErrorCode.ELEMENT_NOT_FOUND, ex.code)
+                assertEquals(0L, seenTimeout1)
+                assertEquals(1, findCalls1)
+                assertEquals(0, sleepCalls1)
+            }
+
+            // 2. Default timeoutMs (0ms) on index out of range: single probe, zero sleeps, no "after 0ms".
+            var findCalls2 = 0
+            var sleepCalls2 = 0
+            try {
+                AccessibilityActions.awaitSelected(
+                    selector = ElementSelector(text = "进入", index = 3),
+                    pollIntervalMs = 100L,
+                    nowMs = { 1000L },
+                    sleepMs = { sleepCalls2 += 1 },
+                    find = {
+                        findCalls2 += 1
+                        listOf(m0) to null
+                    },
+                    describeMatch = FakeMatch::describe,
+                    buildNotFound = { _, _ -> "unreachable" },
+                )
+                fail("Expected ELEMENT_INDEX_OUT_OF_RANGE")
+            } catch (ex: HelperCommandException) {
+                assertEquals(ErrorCode.ELEMENT_INDEX_OUT_OF_RANGE, ex.code)
+                assertEquals(1, findCalls2)
+                assertEquals(0, sleepCalls2)
+                assertFalse(ex.message.orEmpty().contains("after 0ms"))
+                assertTrue(ex.message.orEmpty().contains("index 3 is not available: 1 element(s) match"))
+            }
+
+            // 3. Explicit timeout above 500ms is clamped to 500ms.
+            var clock3 = 0L
+            var findCalls3 = 0
+            var seenTimeout3: Long? = null
+            try {
+                AccessibilityActions.awaitSelected<FakeMatch>(
+                    selector = ElementSelector(text = "慢元素"),
+                    timeoutMs = 3000L,
+                    pollIntervalMs = 100L,
+                    nowMs = { clock3 },
+                    sleepMs = { clock3 += it },
+                    find = {
+                        findCalls3 += 1
+                        emptyList<FakeMatch>() to null
+                    },
+                    describeMatch = FakeMatch::describe,
+                    buildNotFound = { timeout, _ ->
+                        seenTimeout3 = timeout
+                        "not found within ${timeout}ms"
+                    },
+                )
+                fail("Expected ELEMENT_NOT_FOUND")
+            } catch (ex: HelperCommandException) {
+                assertEquals(ErrorCode.ELEMENT_NOT_FOUND, ex.code)
+                assertEquals(500L, seenTimeout3)
+                assertEquals(500L, clock3)
+                assertEquals(6, findCalls3)
+            }
+        }
+    }
+
+    @Test
+    fun `isRelevantUpperWindowCandidate enforces target window layer even for IME windows`() {
+        // IME at layer 30 above app target at layer 10 -> relevant candidate.
+        assertTrue(
+            AccessibilityActions.isRelevantUpperWindowCandidate(
+                targetWindowId = 1,
+                targetWindowLayer = 10,
+                windowId = 2,
+                windowLayer = 30,
+                isAccessibilityOverlay = false,
+                isSystemWindow = false,
+                isFocusedOrActive = false,
+                intersectsTarget = true,
+            ),
+        )
+        // IME at layer 30 BELOW dialog/system overlay at layer 40 -> NOT a relevant candidate.
+        assertFalse(
+            AccessibilityActions.isRelevantUpperWindowCandidate(
+                targetWindowId = 3,
+                targetWindowLayer = 40,
+                windowId = 2,
+                windowLayer = 30,
+                isAccessibilityOverlay = false,
+                isSystemWindow = false,
+                isFocusedOrActive = false,
+                intersectsTarget = true,
+            ),
+        )
+        // Unknown target window layer -> NOT a relevant candidate.
+        assertFalse(
+            AccessibilityActions.isRelevantUpperWindowCandidate(
+                targetWindowId = 3,
+                targetWindowLayer = null,
+                windowId = 2,
+                windowLayer = 30,
+                isAccessibilityOverlay = false,
+                isSystemWindow = false,
+                isFocusedOrActive = false,
+                intersectsTarget = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `buildAmbiguousWarning caps preview items at 4 and appends remaining count`() {
+        val warning = AccessibilityActions.buildAmbiguousWarning(
+            selector = ElementSelector(text = "Item"),
+            totalMatches = 6,
+            sampleDescriptions = (0 until 6).map { "class=TextView text=\"Item\" bounds=[0,${it * 100}][200,${it * 100 + 80}]" },
+        )
+        assertTrue(warning.contains("matched 6 elements for text=\"Item\""))
+        assertTrue(warning.contains("[3]"))
+        assertFalse(warning.contains("[4]"))
+        assertTrue(warning.contains("; +2 more)"))
     }
 }

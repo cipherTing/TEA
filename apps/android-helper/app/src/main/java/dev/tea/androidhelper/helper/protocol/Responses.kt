@@ -7,9 +7,13 @@ import kotlinx.serialization.Serializable
 /** What executing a [HelperCommand] produced. */
 sealed interface CommandResult
 
-/** Generic success body: `{"ok":true,"detail":"..."}`. */
+/** Generic success body: `{"ok":true,"detail":"..."}` (with optional `"warning"`). */
 @Serializable
-data class SimpleResponse(val ok: Boolean = true, val detail: String) : CommandResult
+data class SimpleResponse(
+    val ok: Boolean = true,
+    val detail: String,
+    val warning: String? = null,
+) : CommandResult
 
 /** Plain-text payload (accessibility tree dump). */
 data class TreeText(val text: String) : CommandResult

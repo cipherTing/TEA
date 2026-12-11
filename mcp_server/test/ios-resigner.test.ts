@@ -147,20 +147,20 @@ describe("deriveConcreteBundleIdAndEntitlements", () => {
     const profile = parseProvisioningProfilePlist(xml, "/tmp/wild.mobileprovision");
     const derived = deriveConcreteBundleIdAndEntitlements(
       profile,
-      "dev.tea.ioshelper.uitests.xctrunner",
+      "dev.tea.helper.uitests.xctrunner",
     );
 
-    expect(derived.bundleId).toBe("dev.tea.ioshelper.uitests.xctrunner");
-    expect(derived.applicationIdentifier).toBe("TEAM123456.dev.tea.ioshelper.uitests.xctrunner");
+    expect(derived.bundleId).toBe("dev.tea.helper.uitests.xctrunner");
+    expect(derived.applicationIdentifier).toBe("TEAM123456.dev.tea.helper.uitests.xctrunner");
     expect(derived.applicationIdentifier).not.toContain("*");
     expect(derived.entitlementsXml).not.toContain("TEAM123456.*");
 
     const parsedEnt = parsePlistXml(derived.entitlementsXml) as Record<string, unknown>;
-    expect(parsedEnt["application-identifier"]).toBe("TEAM123456.dev.tea.ioshelper.uitests.xctrunner");
+    expect(parsedEnt["application-identifier"]).toBe("TEAM123456.dev.tea.helper.uitests.xctrunner");
     expect(parsedEnt["com.apple.developer.team-identifier"]).toBe("TEAM123456");
     expect(parsedEnt["get-task-allow"]).toBe(true);
     expect(parsedEnt["keychain-access-groups"]).toEqual([
-      "TEAM123456.dev.tea.ioshelper.uitests.xctrunner",
+      "TEAM123456.dev.tea.helper.uitests.xctrunner",
     ]);
   });
 
@@ -176,11 +176,11 @@ describe("deriveConcreteBundleIdAndEntitlements", () => {
     const profile = parseProvisioningProfilePlist(xml, "/tmp/prefix.mobileprovision");
     const derived = deriveConcreteBundleIdAndEntitlements(
       profile,
-      "dev.tea.ioshelper.uitests.xctrunner",
+      "dev.tea.helper.uitests.xctrunner",
     );
 
-    expect(derived.bundleId).toBe("com.acme.tea-ios-helper.xctrunner");
-    expect(derived.applicationIdentifier).toBe("TEAM123456.com.acme.tea-ios-helper.xctrunner");
+    expect(derived.bundleId).toBe("com.acme.tea-helper.xctrunner");
+    expect(derived.applicationIdentifier).toBe("TEAM123456.com.acme.tea-helper.xctrunner");
     expect(derived.applicationIdentifier).not.toContain("*");
     expect(derived.entitlementsXml).not.toContain("*");
   });
@@ -197,7 +197,7 @@ describe("deriveConcreteBundleIdAndEntitlements", () => {
     const profile = parseProvisioningProfilePlist(xml, "/tmp/exact.mobileprovision");
     const derived = deriveConcreteBundleIdAndEntitlements(
       profile,
-      "dev.tea.ioshelper.uitests.xctrunner",
+      "dev.tea.helper.uitests.xctrunner",
     );
 
     expect(derived.bundleId).toBe("org.example.customrunner");
@@ -228,11 +228,11 @@ describe("deriveConcreteBundleIdAndEntitlements", () => {
     const profile = parseProvisioningProfilePlist(xml, "/tmp/kc.mobileprovision");
     const derived = deriveConcreteBundleIdAndEntitlements(
       profile,
-      "dev.tea.ioshelper.uitests.xctrunner",
+      "dev.tea.helper.uitests.xctrunner",
     );
     const parsedEnt = parsePlistXml(derived.entitlementsXml) as Record<string, unknown>;
     expect(parsedEnt["keychain-access-groups"]).toEqual([
-      "TEAM123456.com.acme.tea-ios-helper.xctrunner",
+      "TEAM123456.com.acme.tea-helper.xctrunner",
       "TEAM123456.com.other.*",
       "TEAM123456.com.shared.vault",
     ]);
@@ -417,7 +417,7 @@ describe("resolveProvisioningProfileAndIdentity", () => {
 describe("ensureResignedDeviceRunner", () => {
   it("signs strictly inside-out with concrete entitlements and reuses cache on repeat invocation", async () => {
     const tmp = makeTempDir("tea-resign-e2e-");
-    const ipaPath = path.join(tmp, "TeaIosHelper-unsigned-arm64.ipa");
+    const ipaPath = path.join(tmp, "TeaHelper-unsigned-arm64.ipa");
     const profilePath = path.join(tmp, "dev.mobileprovision");
     const cacheRootDir = path.join(tmp, "resign-cache");
     await fsp.writeFile(ipaPath, "FAKE-UNSIGNED-IPA-BYTES-v1");
@@ -452,25 +452,25 @@ describe("ensureResignedDeviceRunner", () => {
       }
       if (file === "unzip") {
         const destDir = args[args.indexOf("-d") + 1]!;
-        const appDir = path.join(destDir, "Payload", "TeaIosHelperUITests-Runner.app");
+        const appDir = path.join(destDir, "Payload", "TeaHelperUITests-Runner.app");
         await fsp.mkdir(path.join(appDir, "Frameworks", "TeaIosCore.framework"), {
           recursive: true,
         });
-        await fsp.mkdir(path.join(appDir, "PlugIns", "TeaIosHelperUITests.xctest"), {
+        await fsp.mkdir(path.join(appDir, "PlugIns", "TeaHelperUITests.xctest"), {
           recursive: true,
         });
         await fsp.writeFile(
           path.join(appDir, "Info.plist"),
           serializePlistXml({
-            CFBundleIdentifier: "dev.tea.ioshelper.uitests.xctrunner",
-            CFBundleExecutable: "TeaIosHelperUITests-Runner",
+            CFBundleIdentifier: "dev.tea.helper.uitests.xctrunner",
+            CFBundleExecutable: "TeaHelperUITests-Runner",
           }),
         );
         await fsp.writeFile(
-          path.join(appDir, "PlugIns", "TeaIosHelperUITests.xctest", "Info.plist"),
+          path.join(appDir, "PlugIns", "TeaHelperUITests.xctest", "Info.plist"),
           serializePlistXml({
-            CFBundleIdentifier: "dev.tea.ioshelper.uitests",
-            NSPrincipalClass: "TeaIosHelperUITests",
+            CFBundleIdentifier: "dev.tea.helper.uitests",
+            NSPrincipalClass: "TeaHelperUITests",
           }),
         );
         return { success: true, stdout: "", stderr: "" };
@@ -501,8 +501,16 @@ describe("ensureResignedDeviceRunner", () => {
     });
 
     expect(first.reusedCache).toBe(false);
-    expect(first.runnerBundleId).toBe("dev.tea.ioshelper.uitests.xctrunner");
-    expect(first.applicationIdentifier).toBe("TEAM123456.dev.tea.ioshelper.uitests.xctrunner");
+    expect(first.runnerBundleId).toBe("dev.tea.helper.uitests.xctrunner");
+    expect(first.applicationIdentifier).toBe("TEAM123456.dev.tea.helper.uitests.xctrunner");
+    expect(first.helperBundleIds).toEqual(
+      expect.arrayContaining([
+        "dev.tea.helper.uitests",
+        "dev.tea.helper.uitests.xctrunner",
+        "dev.tea.helper.host",
+        "dev.tea.ioshelper.uitests",
+      ]),
+    );
     expect(first.discoverySource).toBe("explicit");
     expect(fs.existsSync(first.signedAppPath)).toBe(true);
     expect(
@@ -515,7 +523,7 @@ describe("ensureResignedDeviceRunner", () => {
       "-replace",
       "CFBundleIdentifier",
       "-string",
-      "dev.tea.ioshelper.uitests.xctrunner",
+      "dev.tea.helper.uitests.xctrunner",
       expect.stringContaining("Info.plist"),
     ]);
 
@@ -532,14 +540,14 @@ describe("ensureResignedDeviceRunner", () => {
     expect(codesignCalls[1]!.args).toContain("--force");
     expect(codesignCalls[1]!.args).toContain("--timestamp=none");
     expect(codesignCalls[1]!.args).not.toContain("--entitlements");
-    expect(codesignCalls[1]!.args.at(-1)).toMatch(/PlugIns\/TeaIosHelperUITests\.xctest$/);
+    expect(codesignCalls[1]!.args.at(-1)).toMatch(/PlugIns\/TeaHelperUITests\.xctest$/);
 
     // 3. Outer *-Runner.app (WITH concrete entitlements + DER + timestamp=none)
     expect(codesignCalls[2]!.args).toContain("--force");
     expect(codesignCalls[2]!.args).toContain("--entitlements");
     expect(codesignCalls[2]!.args).toContain("--generate-entitlement-der");
     expect(codesignCalls[2]!.args).toContain("--timestamp=none");
-    expect(codesignCalls[2]!.args.at(-1)).toMatch(/TeaIosHelperUITests-Runner\.app$/);
+    expect(codesignCalls[2]!.args.at(-1)).toMatch(/TeaHelperUITests-Runner\.app$/);
     expect(codesignCalls[2]!.entitlementsContent).toBeDefined();
     expect(codesignCalls[2]!.entitlementsContent).not.toContain("TEAM123456.*");
     const parsedEnt = parsePlistXml(codesignCalls[2]!.entitlementsContent!) as Record<
@@ -547,7 +555,7 @@ describe("ensureResignedDeviceRunner", () => {
       unknown
     >;
     expect(parsedEnt["application-identifier"]).toBe(
-      "TEAM123456.dev.tea.ioshelper.uitests.xctrunner",
+      "TEAM123456.dev.tea.helper.uitests.xctrunner",
     );
 
     // Second run with identical inputs must hit cache without re-running codesign
@@ -602,7 +610,7 @@ describe("ensureResignedDeviceRunner", () => {
           }
           if (file === "unzip") {
             const destDir = args[args.indexOf("-d") + 1]!;
-            const appDir = path.join(destDir, "Payload", "TeaIosHelperUITests-Runner.app");
+            const appDir = path.join(destDir, "Payload", "TeaHelperUITests-Runner.app");
             await fsp.mkdir(path.join(appDir, "Frameworks", "XCTest.framework"), {
               recursive: true,
             });
@@ -647,8 +655,8 @@ describe("ensureResignedDeviceRunner", () => {
       }
       if (file === "unzip") {
         const destDir = args[args.indexOf("-d") + 1]!;
-        const appDir = path.join(destDir, "Payload", "TeaIosHelperUITests-Runner.app");
-        await fsp.mkdir(path.join(appDir, "PlugIns", "TeaIosHelperUITests.xctest"), {
+        const appDir = path.join(destDir, "Payload", "TeaHelperUITests-Runner.app");
+        await fsp.mkdir(path.join(appDir, "PlugIns", "TeaHelperUITests.xctest"), {
           recursive: true,
         });
         await fsp.writeFile(path.join(appDir, "Info.plist"), serializePlistXml({}));
@@ -701,5 +709,141 @@ describe("ensureResignedDeviceRunner", () => {
     });
     expect(v2.reusedCache).toBe(false);
     expect(v2.cacheKey).not.toBe(v1.cacheKey);
+  });
+
+  it("preserves embedded WebDriverAgentLib.framework in xctest and app Frameworks and signs bottom-up before .xctest and .app", async () => {
+    const tmp = makeTempDir("tea-resign-wda-");
+    const ipaPath = path.join(tmp, "TeaHelper-unsigned-arm64.ipa");
+    const profilePath = path.join(tmp, "dev.mobileprovision");
+    const cacheRootDir = path.join(tmp, "resign-cache");
+    await fsp.writeFile(ipaPath, "FAKE-UNSIGNED-WDA-IPA-BYTES");
+    await fsp.writeFile(profilePath, "RAW-MOBILEPROVISION-BYTES");
+
+    const validCert = makeFakeCert("wda-dev");
+    const profileXml = buildProfileXml({
+      uuid: "88888888-7777-6666-5555-444444444444",
+      name: "WDA Wildcard Dev",
+      applicationIdentifier: "TEAM123456.*",
+      certs: [validCert.der],
+      provisionedDevices: [SYNTHETIC_UDID_1],
+    });
+
+    const codesignCalls: Array<{
+      args: string[];
+      target: string;
+      hadStaleSignatureAtSignTime: boolean;
+    }> = [];
+
+    const mockExec = async (file: string, args: readonly string[]) => {
+      if (file === "security" && args[0] === "find-identity") {
+        return {
+          success: true,
+          stdout: `  1) ${validCert.sha1} "Apple Development: WDA User (TEAM123456)"\n`,
+          stderr: "",
+        };
+      }
+      if (file === "security" && args[0] === "cms") {
+        return { success: true, stdout: profileXml, stderr: "" };
+      }
+      if (file === "unzip") {
+        const destDir = args[args.indexOf("-d") + 1]!;
+        const appDir = path.join(destDir, "Payload", "TeaHelperUITests-Runner.app");
+        const appWdaDir = path.join(appDir, "Frameworks", "WebDriverAgentLib.framework");
+        const xctestWdaDir = path.join(
+          appDir,
+          "PlugIns",
+          "TeaHelperUITests.xctest",
+          "Frameworks",
+          "WebDriverAgentLib.framework",
+        );
+        await fsp.mkdir(path.join(appWdaDir, "_CodeSignature"), { recursive: true });
+        await fsp.writeFile(path.join(appWdaDir, "_CodeSignature", "CodeResources"), "stale");
+        await fsp.writeFile(path.join(appWdaDir, "WebDriverAgentLib"), "binary");
+        await fsp.mkdir(path.join(xctestWdaDir, "_CodeSignature"), { recursive: true });
+        await fsp.writeFile(path.join(xctestWdaDir, "_CodeSignature", "CodeResources"), "stale");
+        await fsp.writeFile(path.join(xctestWdaDir, "WebDriverAgentLib"), "binary");
+        await fsp.writeFile(
+          path.join(appDir, "Info.plist"),
+          serializePlistXml({
+            CFBundleIdentifier: "dev.tea.helper.uitests.xctrunner",
+            CFBundleExecutable: "TeaHelperUITests-Runner",
+          }),
+        );
+        await fsp.writeFile(
+          path.join(appDir, "PlugIns", "TeaHelperUITests.xctest", "Info.plist"),
+          serializePlistXml({
+            CFBundleIdentifier: "dev.tea.helper.uitests",
+          }),
+        );
+        return { success: true, stdout: "", stderr: "" };
+      }
+      if (file === "plutil") {
+        return { success: true, stdout: "", stderr: "" };
+      }
+      if (file === "codesign") {
+        const target = args.at(-1)!;
+        const hadStaleSignatureAtSignTime = fs.existsSync(path.join(target, "_CodeSignature"));
+        codesignCalls.push({ args: [...args], target, hadStaleSignatureAtSignTime });
+        return { success: true, stdout: "", stderr: "" };
+      }
+      throw new Error(`Unexpected execFile: ${file} ${args.join(" ")}`);
+    };
+
+    const resigned = await ensureResignedDeviceRunner({
+      udid: SYNTHETIC_UDID_1,
+      ipaPath,
+      cacheRootDir,
+      explicitProfilePath: profilePath,
+      nowMs: Date.parse("2026-12-10T10:00:00Z"),
+      execFile: mockExec,
+    });
+
+    // Both embedded WebDriverAgentLib.framework copies remain intact in final signed .app
+    expect(
+      fs.existsSync(
+        path.join(
+          resigned.signedAppPath,
+          "PlugIns",
+          "TeaHelperUITests.xctest",
+          "Frameworks",
+          "WebDriverAgentLib.framework",
+          "WebDriverAgentLib",
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      fs.existsSync(
+        path.join(
+          resigned.signedAppPath,
+          "Frameworks",
+          "WebDriverAgentLib.framework",
+          "WebDriverAgentLib",
+        ),
+      ),
+    ).toBe(true);
+
+    // Strict inside-out signing order:
+    // 1. PlugIns/*.xctest/Frameworks/WebDriverAgentLib.framework
+    // 2. Frameworks/WebDriverAgentLib.framework
+    // 3. PlugIns/TeaHelperUITests.xctest
+    // 4. TeaHelperUITests-Runner.app (with entitlements)
+    expect(codesignCalls).toHaveLength(4);
+    expect(codesignCalls[0]!.target).toMatch(
+      /PlugIns\/TeaHelperUITests\.xctest\/Frameworks\/WebDriverAgentLib\.framework$/,
+    );
+    expect(codesignCalls[0]!.args).not.toContain("--entitlements");
+    expect(codesignCalls[0]!.hadStaleSignatureAtSignTime).toBe(false);
+
+    expect(codesignCalls[1]!.target).toMatch(/\/Frameworks\/WebDriverAgentLib\.framework$/);
+    expect(codesignCalls[1]!.target).not.toContain("PlugIns");
+    expect(codesignCalls[1]!.args).not.toContain("--entitlements");
+    expect(codesignCalls[1]!.hadStaleSignatureAtSignTime).toBe(false);
+
+    expect(codesignCalls[2]!.target).toMatch(/PlugIns\/TeaHelperUITests\.xctest$/);
+    expect(codesignCalls[2]!.args).not.toContain("--entitlements");
+
+    expect(codesignCalls[3]!.target).toMatch(/TeaHelperUITests-Runner\.app$/);
+    expect(codesignCalls[3]!.args).toContain("--entitlements");
+    expect(codesignCalls[3]!.args).toContain("--generate-entitlement-der");
   });
 });

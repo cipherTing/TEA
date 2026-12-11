@@ -9,8 +9,8 @@ import {
   asTextOutput,
 } from "./process.js";
 
-export const SIMULATOR_HOST_BUNDLE_ID = "dev.tea.ioshelper.host";
-export const SIMULATOR_RUNNER_BUNDLE_ID = "dev.tea.ioshelper.uitests.xctrunner";
+export const SIMULATOR_HOST_BUNDLE_ID = "dev.tea.helper.host";
+export const SIMULATOR_RUNNER_BUNDLE_ID = "dev.tea.helper.uitests.xctrunner";
 
 export interface SimulatorBuildDeps {
   execFile: (
@@ -26,6 +26,7 @@ export interface SimulatorBuildDeps {
     mtimeMs: number;
   }>;
   homeDir?: () => string;
+  cwd?: () => string;
   arch?: () => string;
   env?: () => NodeJS.ProcessEnv;
   helperRootDir?: () => string;
@@ -70,7 +71,7 @@ export async function resolveHelperRootDir(deps: SimulatorBuildDeps): Promise<st
   }
   const here = path.dirname(fileURLToPath(import.meta.url));
   const candidates = [
-    path.join(process.cwd(), "apps", "ios-helper"),
+    path.join(deps.cwd?.() ?? process.cwd(), "apps", "ios-helper"),
     path.resolve(here, "..", "..", "..", "..", "apps", "ios-helper"),
   ];
   for (const candidate of candidates) {
@@ -90,7 +91,7 @@ async function collectTrackedHelperSourceFiles(
   deps: SimulatorBuildDeps,
   helperRoot: string,
 ): Promise<string[]> {
-  const trackedExts = [".swift", ".plist", ".pbxproj"];
+  const trackedExts = [".swift", ".h", ".m", ".plist", ".pbxproj"];
   const relSet = new Set<string>();
 
   const walkDir = async (dirPath: string): Promise<void> => {
@@ -123,7 +124,15 @@ async function collectTrackedHelperSourceFiles(
 
   const fixedFiles = [
     path.join(helperRoot, "Packages", "TeaIosCore", "Package.swift"),
-    path.join(helperRoot, "TeaIosHelper.xcodeproj", "project.pbxproj"),
+    path.join(helperRoot, "TeaHelper.xcodeproj", "project.pbxproj"),
+    path.join(
+      helperRoot,
+      "TeaHelper.xcodeproj",
+      "xcshareddata",
+      "xcschemes",
+      "TeaHelperUITests.xcscheme",
+    ),
+    path.join(helperRoot, "scripts", "ensure-wda.sh"),
   ];
   for (const full of fixedFiles) {
     try {

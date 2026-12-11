@@ -171,16 +171,16 @@ describe("DevicectlClient", () => {
 
     const launched = await client.launchProcess(
       SYNTHETIC_CORE_ID,
-      "dev.tea.ioshelper.uitests.xctrunner",
+      "dev.tea.helper.uitests.xctrunner",
       {
         terminateExisting: true,
         activate: false,
-        env: { TEA_HELPER_PORT: "18889", TEA_HELPER_TOKEN: "tok-123" },
+        env: { TEA_HELPER_PORT: "18889", TEST_RUNNER_TEA_HELPER_PORT: "18889" },
       },
     );
 
     expect(launched).toEqual({ pid: 4321 });
-    const bundleIdx = capturedArgs.indexOf("dev.tea.ioshelper.uitests.xctrunner");
+    const bundleIdx = capturedArgs.indexOf("dev.tea.helper.uitests.xctrunner");
     expect(bundleIdx).toBe(capturedArgs.length - 1);
     expect(capturedArgs.indexOf("--device")).toBeLessThan(bundleIdx);
     expect(capturedArgs.indexOf("--terminate-existing")).toBeLessThan(bundleIdx);
@@ -191,7 +191,7 @@ describe("DevicectlClient", () => {
     expect(envFlagIdx).toBeLessThan(bundleIdx);
     expect(JSON.parse(capturedArgs[envFlagIdx + 1]!)).toEqual({
       TEA_HELPER_PORT: "18889",
-      TEA_HELPER_TOKEN: "tok-123",
+      TEST_RUNNER_TEA_HELPER_PORT: "18889",
     });
   });
 
@@ -370,5 +370,65 @@ describe("DevicectlClient", () => {
     await client.installApp(SYNTHETIC_CORE_ID, "/tmp/Runner.app");
     expect(calls[4]!.at(-1)).toBe("/tmp/Runner.app");
     expect(calls[4]!.indexOf("--json-output")).toBeLessThan(calls[4]!.indexOf("/tmp/Runner.app"));
+  });
+
+  it("listProcesses and terminateProcessesByName clean up stale runners best-effort", async () => {
+    const tempDir = makeTempDir("tea-devicectl-procs-");
+    const terminatedPids: string[] = [];
+
+    const client = new DevicectlClient({
+      tempDir: () => tempDir,
+      execFile: async (_file, args) => {
+        const jsonPath = args[args.indexOf("--json-output") + 1]!;
+        if (args[2] === "info" && args[3] === "processes") {
+          await fsp.writeFile(
+            jsonPath,
+            JSON.stringify({
+              info: { outcome: "success" },
+              result: {
+                runningProcesses: [
+                  {
+                    processIdentifier: 101,
+                    executable:
+                      "file:///private/var/containers/Bundle/Application/UUID/TeaHelperUITests-Runner.app/TeaHelperUITests-Runner",
+                  },
+                  {
+                    processIdentifier: 202,
+                    executable: {
+                      path: "/private/var/containers/Bundle/Application/UUID/TeaHelperUITests-Runner.app/TeaHelperUITests-Runner",
+                    },
+                  },
+                  {
+                    processIdentifier: 303,
+                    executable: "/private/var/containers/Bundle/Application/APP/ShopApp.app/ShopApp",
+                  },
+                ],
+              },
+            }),
+          );
+          return { success: true, stdout: "", stderr: "" };
+        }
+        if (args[2] === "process" && args[3] === "terminate") {
+          const pidIdx = args.indexOf("--pid");
+          terminatedPids.push(args[pidIdx + 1]!);
+          await fsp.writeFile(jsonPath, JSON.stringify({ info: { outcome: "success" }, result: {} }));
+          return { success: true, stdout: "", stderr: "" };
+        }
+        return { success: false, stdout: "", stderr: "unexpected" };
+      },
+    });
+
+    const count = await client.terminateProcessesByName(SYNTHETIC_CORE_ID, "TeaHelperUITests-Runner");
+    expect(count).toBe(2);
+    expect(terminatedPids).toEqual(["101", "202"]);
+
+    // Best-effort tolerance when devicectl info processes fails
+    const failingClient = new DevicectlClient({
+      tempDir: () => tempDir,
+      execFile: async () => ({ success: false, stdout: "", stderr: "tunnel error" }),
+    });
+    expect(
+      await failingClient.terminateProcessesByName(SYNTHETIC_CORE_ID, "TeaHelperUITests-Runner"),
+    ).toBe(0);
   });
 });

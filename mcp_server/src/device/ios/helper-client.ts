@@ -14,11 +14,13 @@ import {
   responseError,
 } from "../helper-http.js";
 import {
+  AccessibilityReadinessResult,
   Connection,
   DeviceError,
   DeviceOp,
   PlatformCapabilities,
   TransientWaitResult,
+  TreeCaptureResult,
   UiSignals,
 } from "../types.js";
 import { parseJpegDimensions } from "./jpeg.js";
@@ -28,6 +30,14 @@ const MAX_BUFFERED_SIGNALS = 500;
 const PING_POLL_ATTEMPTS = 120;
 const PING_POLL_INTERVAL_MS = 500;
 const STATE_REQUEST_TIMEOUT_MS = 8_000;
+const READINESS_REQUEST_TIMEOUT_MS = 3_000;
+const IOS_SELECTOR_MIN_BUDGET_MS = 10_000;
+const IOS_SELECTOR_OR_GESTURE_OPS = new Set<DeviceOp>([
+  "find_elements",
+  "click_element",
+  "long_press",
+  "swipe",
+]);
 const IOS_SUPPORTED_KEYS = new Set<PressKey>(["home", "enter", "backspace"]);
 
 export type IosTargetPlatform = "ios-simulator" | "ios-device";
@@ -89,7 +99,7 @@ function opPath(op: DeviceOp): string {
       return "/click_screen";
     case "long_press":
       return "/long_press_element";
-    case "input_text":
+    case "type_text":
       return "/text";
     case "swipe":
       return "/swipe";
@@ -104,10 +114,10 @@ function opPath(op: DeviceOp): string {
 
 export function parsePingPayload(raw: string): PingInfo | null {
   const parsed = parseJsonObject(raw);
-  if (!parsed || parsed.ok !== true || parsed.tokenSet !== true) {
+  if (!parsed || parsed.ok !== true) {
     return null;
   }
-  if (typeof parsed.service === "string" && parsed.service !== "tea-ios-helper") {
+  if (parsed.service !== undefined && parsed.service !== "tea-helper") {
     return null;
   }
 
@@ -349,10 +359,7 @@ export class IosHelperClient {
     try {
       return await this.fetchImpl(`http://127.0.0.1:${conn.port}${endpointPath}`, {
         method: body !== null ? "POST" : "GET",
-        headers: {
-          "X-Tea-Token": conn.token,
-          ...(body !== null ? { "Content-Type": "application/json" } : {}),
-        },
+        ...(body !== null ? { headers: { "Content-Type": "application/json" } } : {}),
         body: body !== null ? JSON.stringify(body) : undefined,
         signal: combineAbortSignals(AbortSignal.timeout(budgetMs), extSignal),
       });
@@ -361,30 +368,39 @@ export class IosHelperClient {
     }
   }
 
+  private async requestTextWithResponse(
+    c: Connection,
+    endpointPath: string,
+    body: unknown | null,
+    budgetMs: number,
+  ): Promise<{ text: string; response: Response }> {
+    const extSignal = currentAbortSignal();
+    const response = await this.requestResponse(c, endpointPath, body, budgetMs);
+
+    let text: string;
+    try {
+      text = await response.text();
+    } catch (err) {
+      throw requestError(err, endpointPath, budgetMs, extSignal);
+    }
+
+    const err = responseError(response.status, text);
+    if (err) throw err;
+    return { text, response };
+  }
+
   private async requestText(
     c: Connection,
     endpointPath: string,
     body: unknown | null,
     budgetMs: number,
   ): Promise<string> {
-    const extSignal = currentAbortSignal();
-    const res = await this.requestResponse(c, endpointPath, body, budgetMs);
-
-    let text: string;
-    try {
-      text = await res.text();
-    } catch (err) {
-      throw requestError(err, endpointPath, budgetMs, extSignal);
-    }
-
-    const err = responseError(res.status, text);
-    if (err) throw err;
+    const { text } = await this.requestTextWithResponse(c, endpointPath, body, budgetMs);
     return text;
   }
 
   async waitForPing(
     port: number,
-    _token: string,
     opts?: WaitForPingOptions,
   ): Promise<PingInfo> {
     const attempts = opts?.attempts ?? PING_POLL_ATTEMPTS;
@@ -446,8 +462,57 @@ export class IosHelperClient {
     return nonEmptyString(parsed.active_app);
   }
 
-  async tree(c: Connection, system = false): Promise<string> {
-    return this.requestText(c, system ? "/tree?system=1" : "/tree", null, 10_000);
+  async isAccessibilityReady(
+    c: Connection,
+    targetAppId?: string | null,
+  ): Promise<AccessibilityReadinessResult> {
+    const trimmed = targetAppId?.trim();
+    const endpoint = trimmed
+      ? `/accessibility_ready?app_id=${encodeURIComponent(trimmed)}`
+      : "/accessibility_ready";
+    const raw = await this.requestText(c, endpoint, null, READINESS_REQUEST_TIMEOUT_MS);
+    const parsed = parseJsonObject(raw);
+    if (
+      !parsed ||
+      parsed.ok !== true ||
+      typeof parsed.ready !== "boolean" ||
+      (parsed.app !== undefined && parsed.app !== null && typeof parsed.app !== "string") ||
+      (parsed.detail !== undefined && parsed.detail !== null && typeof parsed.detail !== "string")
+    ) {
+      throw DeviceError.command("iOS helper returned an invalid /accessibility_ready response.");
+    }
+    const app = nonEmptyString(parsed.app);
+    const detail = nonEmptyString(parsed.detail);
+    return {
+      ready: parsed.ready,
+      app,
+      ...(detail !== null ? { detail } : {}),
+    };
+  }
+
+  async tree(
+    c: Connection,
+    system = false,
+    targetAppId?: string | null,
+  ): Promise<TreeCaptureResult> {
+    const params = new URLSearchParams();
+    if (system) params.set("system", "1");
+    const trimmedTarget = targetAppId?.trim();
+    if (trimmedTarget) params.set("target_app", trimmedTarget);
+    const query = params.toString();
+    const endpoint = query ? `/tree?${query}` : "/tree";
+    const { text, response } = await this.requestTextWithResponse(
+      c,
+      endpoint,
+      null,
+      10_000,
+    );
+    const rawActiveApp = response.headers.get("X-Tea-Active-App");
+    if (rawActiveApp !== null) {
+      const trimmed = rawActiveApp.trim();
+      return { tree: text, page: trimmed.length > 0 ? trimmed : null };
+    }
+    return { tree: text };
   }
 
   async shot(c: Connection, opts?: { quality?: number }): Promise<Frame> {
@@ -553,14 +618,24 @@ export class IosHelperClient {
     platform: IosTargetPlatform = "ios-simulator",
   ): Promise<string> {
     const endpoint = opPath(op);
-    if (op === "input_text" && body.append !== undefined) {
-      throw DeviceError.failure(
-        "invalid_argument",
-        `inputText \`append\` is not supported on ${platform}; ${platform} inputText performs single-step append typing without an \`append\` option.`,
-      );
+    if (op === "type_text") {
+      if (body.append !== undefined) {
+        throw DeviceError.failure(
+          "invalid_argument",
+          `typeText \`append\` is not supported on ${platform}; ${platform} typeText dispatches keyboard input to the focused field without an \`append\` option.`,
+        );
+      }
+      if (typeof body.text === "string" && body.text.length === 0) {
+        throw DeviceError.failure(
+          "invalid_argument",
+          `typeText requires a non-empty \`text\` string on ${platform}; an empty string does not clear existing text on iOS. Tap a clear button or call \`tea.pressKey("backspace", { count })\` instead.`,
+        );
+      }
     }
 
-    const budgetMs = computePerformBudgetMs(body);
+    const budgetMs = IOS_SELECTOR_OR_GESTURE_OPS.has(op)
+      ? computePerformBudgetMs(body, IOS_SELECTOR_MIN_BUDGET_MS)
+      : computePerformBudgetMs(body);
     const raw = await this.requestText(c, endpoint, body, budgetMs);
     if (op === "landing") {
       this.landedConnections.add(c);
@@ -637,14 +712,13 @@ export class IosHelperClient {
     }
     this.landedConnections.add(c);
     const conn = c as Partial<IosHelperConnection>;
-    if (typeof conn.port !== "number" || conn.port <= 0 || typeof conn.token !== "string") {
+    if (typeof conn.port !== "number" || conn.port <= 0) {
       return;
     }
     try {
       await this.fetchImpl(`http://127.0.0.1:${conn.port}/landing`, {
         method: "POST",
         headers: {
-          "X-Tea-Token": conn.token,
           "Content-Type": "application/json",
         },
         body: JSON.stringify({ reason: "disposed", note: "Session disposed" }),

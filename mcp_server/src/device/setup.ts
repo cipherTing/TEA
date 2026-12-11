@@ -322,8 +322,14 @@ export async function setupAndroidHelper(
     }
   }
 
+  const explicitApk = Boolean(opts.apkPath?.trim());
+  const versionsComparable =
+    installedVer !== null &&
+    localVer !== null &&
+    ((installedVer.versionCode !== null && localVer.versionCode !== null) ||
+      (installedVer.versionName !== null && localVer.versionName !== null));
   const mismatch = isAndroidApkVersionMismatch(installedVer, localVer);
-  if (installed && !mismatch && !opts.force) {
+  if (installed && !explicitApk && versionsComparable && !mismatch && !opts.force) {
     log(
       `[4/4] Helper ${HELPER_PKG} is already installed and up to date on ${serial}. Pass --force to reinstall.`,
     );
@@ -405,9 +411,9 @@ async function findSimulatorAppBundles(
     } catch {
       continue;
     }
-    const runnerName = subEntries.find((n) => n === "TeaIosHelperUITests-Runner.app");
+    const runnerName = subEntries.find((n) => n === "TeaHelperUITests-Runner.app");
     if (!runnerName) continue;
-    const hostName = subEntries.find((n) => n === "TeaIosHelperHost.app") ?? null;
+    const hostName = subEntries.find((n) => n === "TeaHelperHost.app") ?? null;
     return {
       hostAppPath: hostName ? path.join(subPath, hostName) : null,
       runnerAppPath: path.join(subPath, runnerName),
@@ -445,6 +451,7 @@ export async function setupIosSimulatorHelper(
     readFile: deps.readFile,
     stat: deps.stat,
     homeDir: deps.homeDir,
+    cwd: deps.cwd,
     arch: deps.arch,
     env: () => env,
     ...(opts.helperDir?.trim()
@@ -466,7 +473,7 @@ export async function setupIosSimulatorHelper(
       throw DeviceError.command(`Missing iOS Simulator helper build script at ${buildScript}.`);
     }
 
-    log(`      Building TeaIosHelperUITests -> ${cacheDir} (streaming xcodebuild output)...`);
+    log(`      Building TeaHelperUITests -> ${cacheDir} (streaming xcodebuild output)...`);
     const scriptArgs = opts.force ? [buildScript, "--force"] : [buildScript];
     const buildRes = await deps.runStreaming("bash", scriptArgs, {
       cwd: helperRoot,
@@ -492,7 +499,7 @@ export async function setupIosSimulatorHelper(
   const { hostAppPath, runnerAppPath } = await findSimulatorAppBundles(deps, ready.productsDir);
   if (!runnerAppPath) {
     throw DeviceError.command(
-      `Built simulator products under ${ready.productsDir} are missing TeaIosHelperUITests-Runner.app. Re-run with --force.`,
+      `Built simulator products under ${ready.productsDir} are missing TeaHelperUITests-Runner.app. Re-run with --force.`,
     );
   }
   if (hostAppPath) {
@@ -594,6 +601,46 @@ export async function setupIosDeviceHelper(
     ? path.resolve(opts.helperDir.trim())
     : undefined;
 
+  const hasExplicitIpa = Boolean(opts.ipaPath?.trim() || env.TEA_IOS_HELPER_IPA?.trim());
+  const findLocalBuildScript = async (): Promise<string | null> => {
+    try {
+      const helperRoot = await resolveHelperRootDir({
+        execFile: deps.execFile,
+        readDir: deps.readDir,
+        readFile: deps.readFile,
+        stat: deps.stat,
+        cwd: deps.cwd,
+        env: () => env,
+        ...(explicitHelperRoot ? { helperRootDir: () => explicitHelperRoot } : {}),
+      });
+      const candidate = path.join(helperRoot, "scripts", "build-device-unsigned.sh");
+      const st = await deps.stat(candidate);
+      return st.isFile() ? candidate : null;
+    } catch {
+      return null;
+    }
+  };
+
+  let rebuiltFromSource = false;
+  if (opts.force && !hasExplicitIpa) {
+    const buildScript = await findLocalBuildScript();
+    if (buildScript) {
+      log(
+        `      Rebuilding unsigned .ipa from source via ${buildScript} --force (streaming xcodebuild output)...`,
+      );
+      const buildRes = await deps.runStreaming("bash", [buildScript, "--force"], {
+        cwd: path.dirname(path.dirname(buildScript)),
+        env,
+      });
+      if (!buildRes.success) {
+        throw DeviceError.command(
+          `Failed to build unsigned arm64 device helper .ipa (exit=${String(buildRes.code)}). Inspect the xcodebuild output above.`,
+        );
+      }
+      rebuiltFromSource = true;
+    }
+  }
+
   let found = await locateUnsignedDeviceIpa({
     env: effectiveEnv,
     homeDir,
@@ -603,26 +650,8 @@ export async function setupIosDeviceHelper(
     stat: deps.stat,
   });
 
-  if (found.ipaPath === null && !found.explicitMissing) {
-    let buildScript: string | null = null;
-    try {
-      const helperRoot = await resolveHelperRootDir({
-        execFile: deps.execFile,
-        readDir: deps.readDir,
-        readFile: deps.readFile,
-        stat: deps.stat,
-        env: () => env,
-        ...(explicitHelperRoot ? { helperRootDir: () => explicitHelperRoot } : {}),
-      });
-      const candidate = path.join(helperRoot, "scripts", "build-device-unsigned.sh");
-      const st = await deps.stat(candidate);
-      if (st.isFile()) {
-        buildScript = candidate;
-      }
-    } catch {
-      buildScript = null;
-    }
-
+  if (found.ipaPath === null && !found.explicitMissing && !rebuiltFromSource) {
+    const buildScript = await findLocalBuildScript();
     if (buildScript) {
       log(
         `      Unsigned .ipa not found locally; building from source via ${buildScript} (streaming xcodebuild output)...`,

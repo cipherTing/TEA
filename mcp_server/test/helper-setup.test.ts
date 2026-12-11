@@ -126,6 +126,45 @@ describe("Unified 3-platform helper setup engine (Scheme A)", () => {
       { cmd: "adb", args: ["-s", "SER1", "uninstall", "dev.tea.androidhelper"] },
       { cmd: "adb", args: ["-s", "SER1", "install", "-t", "-g", apkPath] },
     ]);
+
+    // 5. Explicit --apk NEVER skips install even when installed version matches localVer
+    const explicitApk = makeAndroidDeps({ installed: true, installedCode: 100, installedName: "0.1.0" });
+    await setupAndroidHelper({ device: "SER1", apkPath, log: () => {} }, explicitApk.deps);
+    expect(explicitApk.streamingCalls).toEqual([
+      { cmd: "adb", args: ["-s", "SER1", "install", "-r", "-t", "-g", apkPath] },
+    ]);
+
+    // 6. Missing output-metadata.json (localVer === null) NEVER skips install
+    const noMetaDir = makeTempDir("tea-setup-android-nometa-");
+    const noMetaApk = path.join(noMetaDir, "standalone.apk");
+    fs.writeFileSync(noMetaApk, "apk-bytes");
+    const noMeta = makeAndroidDeps({ installed: true, installedCode: 100, installedName: "0.1.0" });
+    await setupAndroidHelper(
+      { device: "SER1", log: () => {} },
+      { ...noMeta.deps, resolveApk: () => noMetaApk },
+    );
+    expect(noMeta.streamingCalls).toEqual([
+      { cmd: "adb", args: ["-s", "SER1", "install", "-r", "-t", "-g", noMetaApk] },
+    ]);
+
+    // 7. Unknown installedVer (dumpsys returns empty) NEVER skips install
+    const unknownInstalled = makeAndroidDeps({ installed: true });
+    const baseExec = unknownInstalled.deps.execFile!;
+    await setupAndroidHelper(
+      { device: "SER1", log: () => {} },
+      {
+        ...unknownInstalled.deps,
+        execFile: async (file, args, opts) => {
+          if (args.includes("dumpsys")) {
+            return { success: true, stdout: "", stderr: "" };
+          }
+          return baseExec(file, args, opts);
+        },
+      },
+    );
+    expect(unknownInstalled.streamingCalls).toEqual([
+      { cmd: "adb", args: ["-s", "SER1", "install", "-r", "-t", "-g", apkPath] },
+    ]);
   });
 
   it("setupIosSimulatorHelper builds when uncached, pre-installs Host and Runner apps, and verifies container", async () => {
@@ -173,9 +212,9 @@ describe("Unified 3-platform helper setup engine (Scheme A)", () => {
         if (cmd === "bash" && args[0]?.endsWith("build-simulator.sh")) {
           const cacheDir = opts?.env?.TEA_IOS_HELPER_CACHE_DIR!;
           const simProd = path.join(cacheDir, "Build", "Products", "Debug-iphonesimulator");
-          fs.mkdirSync(path.join(simProd, "TeaIosHelperHost.app"), { recursive: true });
-          fs.mkdirSync(path.join(simProd, "TeaIosHelperUITests-Runner.app"), { recursive: true });
-          fs.writeFileSync(path.join(cacheDir, "Build", "Products", "TeaIosHelper.xctestrun"), "plist");
+          fs.mkdirSync(path.join(simProd, "TeaHelperHost.app"), { recursive: true });
+          fs.mkdirSync(path.join(simProd, "TeaHelperUITests-Runner.app"), { recursive: true });
+          fs.writeFileSync(path.join(cacheDir, "Build", "Products", "TeaHelper.xctestrun"), "plist");
         }
         return { success: true, code: 0, output: "ok\n" };
       },
@@ -186,9 +225,9 @@ describe("Unified 3-platform helper setup engine (Scheme A)", () => {
     expect(streamingCalls.map((c) => c.cmd)).toEqual(["bash", "xcrun", "xcrun"]);
     expect(streamingCalls[0]!.args[0]).toMatch(/build-simulator\.sh$/);
     expect(streamingCalls[1]!.args.slice(0, 3)).toEqual(["simctl", "install", "SIM-1"]);
-    expect(streamingCalls[1]!.args[3]).toMatch(/TeaIosHelperHost\.app$/);
+    expect(streamingCalls[1]!.args[3]).toMatch(/TeaHelperHost\.app$/);
     expect(streamingCalls[2]!.args.slice(0, 3)).toEqual(["simctl", "install", "SIM-1"]);
-    expect(streamingCalls[2]!.args[3]).toMatch(/TeaIosHelperUITests-Runner\.app$/);
+    expect(streamingCalls[2]!.args[3]).toMatch(/TeaHelperUITests-Runner\.app$/);
 
     // Cache hit without --force skips build-simulator.sh and still installs onto simulator
     streamingCalls.length = 0;
@@ -208,13 +247,20 @@ describe("Unified 3-platform helper setup engine (Scheme A)", () => {
     expect(streamingCalls[0]!.args).toContain("--force");
   });
 
-  it("setupIosDeviceHelper resigns and installs helper via devicectl, skipping install on cached hit when already installed", async () => {
+  it("setupIosDeviceHelper resigns, installs, and rebuilds via build-device-unsigned.sh --force when --force is passed without explicit --ipa", async () => {
     const tmp = makeTempDir("tea-setup-dev-");
-    const ipaPath = path.join(tmp, "apps", "ios-helper", "build", "device", "TeaIosHelper-unsigned-arm64.ipa");
-    const signedAppPath = path.join(tmp, "resigned", "TeaIosHelperUITests-Runner.app");
+    const helperRoot = path.join(tmp, "apps", "ios-helper");
+    const ipaPath = path.join(helperRoot, "build", "device", "TeaHelper-unsigned-arm64.ipa");
+    const signedAppPath = path.join(tmp, "resigned", "TeaHelperUITests-Runner.app");
     fs.mkdirSync(path.dirname(ipaPath), { recursive: true });
+    fs.mkdirSync(path.join(helperRoot, "scripts"), { recursive: true });
     fs.mkdirSync(signedAppPath, { recursive: true });
     fs.writeFileSync(ipaPath, "IPA");
+    fs.writeFileSync(path.join(helperRoot, "scripts", "build-simulator.sh"), "#!/usr/bin/env bash\n");
+    fs.writeFileSync(
+      path.join(helperRoot, "scripts", "build-device-unsigned.sh"),
+      "#!/usr/bin/env bash\n",
+    );
 
     const device: PhysicalIosDevice = {
       identifier: "CORE-1",
@@ -231,8 +277,8 @@ describe("Unified 3-platform helper setup engine (Scheme A)", () => {
 
     const makeResigned = (reusedCache: boolean): ResignedRunnerResult => ({
       signedAppPath,
-      runnerBundleId: "com.acme.tea-ios-helper.xctrunner",
-      helperBundleIds: ["com.acme.tea-ios-helper.xctrunner"],
+      runnerBundleId: "com.acme.tea-helper.xctrunner",
+      helperBundleIds: ["com.acme.tea-helper.xctrunner"],
       cacheKey: "abc123",
       reusedCache,
       ipaSha256: "deadbeef",
@@ -263,11 +309,16 @@ describe("Unified 3-platform helper setup engine (Scheme A)", () => {
         parseFailed: 0,
         duplicateUuid: 0,
       },
-      applicationIdentifier: "TEAM1.com.acme.tea-ios-helper.xctrunner",
+      applicationIdentifier: "TEAM1.com.acme.tea-helper.xctrunner",
     });
 
     const installApp = vi.fn(async () => {});
     const hasInstalledApp = vi.fn(async () => false);
+    const streamingCalls: Array<{ cmd: string; args: string[] }> = [];
+    const runStreaming = vi.fn(async (cmd: string, args: readonly string[]) => {
+      streamingCalls.push({ cmd, args: [...args] });
+      return { success: true, code: 0, output: "ok\n" };
+    });
     const devicectl = {
       listDevices: vi.fn(async () => [device]),
       getLockState: vi.fn(async () => ({ passcodeRequired: false, unlockedSinceBoot: true })),
@@ -275,7 +326,7 @@ describe("Unified 3-platform helper setup engine (Scheme A)", () => {
       installApp,
     } as unknown as DevicectlClient;
 
-    // 1. Fresh resign -> installs via devicectl
+    // 1. Fresh resign -> installs via devicectl (does not rebuild existing .ipa without --force)
     const res1 = await runHelperSetup(
       { platform: "ios-device", log: () => {} },
       {
@@ -283,10 +334,12 @@ describe("Unified 3-platform helper setup engine (Scheme A)", () => {
         homeDir: () => path.join(tmp, "home"),
         env: () => ({}),
         devicectl,
+        runStreaming,
         resignRunner: vi.fn(async () => makeResigned(false)),
       },
     );
     expect(res1.device).toBe(device.udid);
+    expect(streamingCalls).toHaveLength(0);
     expect(installApp).toHaveBeenCalledTimes(1);
     expect(installApp).toHaveBeenCalledWith("CORE-1", signedAppPath);
 
@@ -300,10 +353,52 @@ describe("Unified 3-platform helper setup engine (Scheme A)", () => {
         homeDir: () => path.join(tmp, "home"),
         env: () => ({}),
         devicectl,
+        runStreaming,
         resignRunner: vi.fn(async () => makeResigned(true)),
       },
     );
     expect(installApp).not.toHaveBeenCalled();
+
+    // 3. --force without explicit --ipa / TEA_IOS_HELPER_IPA rebuilds via build-device-unsigned.sh --force even when .ipa already exists
+    streamingCalls.length = 0;
+    installApp.mockClear();
+    await setupIosDeviceHelper(
+      { force: true, log: () => {} },
+      {
+        cwd: () => tmp,
+        homeDir: () => path.join(tmp, "home"),
+        env: () => ({}),
+        devicectl,
+        runStreaming,
+        resignRunner: vi.fn(async () => makeResigned(false)),
+      },
+    );
+    expect(streamingCalls).toEqual([
+      {
+        cmd: "bash",
+        args: [path.join(helperRoot, "scripts", "build-device-unsigned.sh"), "--force"],
+      },
+    ]);
+    expect(installApp).toHaveBeenCalledTimes(1);
+
+    // 4. --force WITH explicit --ipa skips build-device-unsigned.sh and still forces resign + install
+    streamingCalls.length = 0;
+    installApp.mockClear();
+    const explicitIpa = path.join(tmp, "custom.ipa");
+    fs.writeFileSync(explicitIpa, "CUSTOM-IPA");
+    await setupIosDeviceHelper(
+      { force: true, ipaPath: explicitIpa, log: () => {} },
+      {
+        cwd: () => tmp,
+        homeDir: () => path.join(tmp, "home"),
+        env: () => ({}),
+        devicectl,
+        runStreaming,
+        resignRunner: vi.fn(async () => makeResigned(false)),
+      },
+    );
+    expect(streamingCalls).toHaveLength(0);
+    expect(installApp).toHaveBeenCalledTimes(1);
   });
 
   it("skills/tea/scripts/setup-helper.mjs supports --help, --flag=value, strict --mcp-dist, and rejects invalid --platform", () => {

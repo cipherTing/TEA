@@ -4,11 +4,13 @@ import { currentAbortSignal, isAbortLikeError } from "../../abort.js";
 import { DeviceError } from "../types.js";
 
 const RUNNER_SIGKILL_GRACE_MS = 2000;
+const RUNNER_SIGKILL_FALLBACK_MS = 1000;
 
 export interface IosSpawnedProcess {
   pid?: number;
   killed?: boolean;
   exitCode?: number | null;
+  signalCode?: NodeJS.Signals | null;
   kill(signal?: NodeJS.Signals | number): boolean;
   on?(event: "exit" | "error", listener: (...args: unknown[]) => void): this;
   once?(event: "exit" | "error", listener: (...args: unknown[]) => void): this;
@@ -139,28 +141,71 @@ export async function defaultAllocatePort(): Promise<number> {
   });
 }
 
-export function terminateRunner(proc: IosSpawnedProcess | undefined): void {
-  if (!proc) return;
-  if (proc.exitCode !== null && proc.exitCode !== undefined) return;
-  try {
-    proc.kill("SIGTERM");
-  } catch {
-    // Best-effort cleanup
-  }
-  if (proc.exitCode !== null && proc.exitCode !== undefined) return;
-  const timer = setTimeout(() => {
-    if (proc.exitCode == null) {
-      try {
-        proc.kill("SIGKILL");
-      } catch {
-        // Best-effort forced cleanup
-      }
+function hasProcessExited(proc: IosSpawnedProcess): boolean {
+  return (
+    (proc.exitCode !== null && proc.exitCode !== undefined) ||
+    (proc.signalCode !== null && proc.signalCode !== undefined)
+  );
+}
+
+export async function terminateRunner(proc: IosSpawnedProcess | undefined): Promise<void> {
+  if (!proc || hasProcessExited(proc)) return;
+
+  let exited = false;
+  let notifyExit: (() => void) | null = null;
+  const onExit = () => {
+    exited = true;
+    notifyExit?.();
+  };
+  proc.once?.("exit", onExit);
+
+  const waitForExit = (timeoutMs: number): Promise<boolean> => {
+    if (exited || hasProcessExited(proc)) {
+      return Promise.resolve(true);
     }
-  }, RUNNER_SIGKILL_GRACE_MS);
-  timer.unref?.();
-  proc.once?.("exit", () => {
-    clearTimeout(timer);
-  });
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const finish = (didExit: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (notifyExit === wake) {
+          notifyExit = null;
+        }
+        resolve(didExit);
+      };
+      const wake = () => finish(true);
+      notifyExit = wake;
+      const timer = setTimeout(() => finish(exited || hasProcessExited(proc)), timeoutMs);
+      timer.unref?.();
+    });
+  };
+
+  try {
+    try {
+      proc.kill("SIGTERM");
+    } catch {
+      // Best-effort cleanup
+    }
+
+    if (exited || hasProcessExited(proc)) return;
+
+    const exitedGracefully = await waitForExit(RUNNER_SIGKILL_GRACE_MS);
+    if (exitedGracefully || exited || hasProcessExited(proc)) return;
+
+    try {
+      proc.kill("SIGKILL");
+    } catch {
+      // Best-effort forced cleanup
+    }
+
+    if (exited || hasProcessExited(proc)) return;
+
+    await waitForExit(RUNNER_SIGKILL_FALLBACK_MS);
+  } finally {
+    notifyExit = null;
+    proc.removeListener?.("exit", onExit);
+  }
 }
 
 export function asTextOutput(val: string | Buffer): string {

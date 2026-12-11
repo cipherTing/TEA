@@ -154,7 +154,7 @@ class CommandServer(
  *
  *   GET  /ping                     -> health (no auth)
  *   GET  /tree[?system=1]          -> compact accessibility hierarchy text
- *   GET  /screenshot[?window=0|1][&quality=] -> original-size JPEG (full display by default)
+ *   GET  /screenshot[?quality=]    -> original-size JPEG (full display)
  *   GET  /apps -> all visible installed applications with labels, without filtering or truncation
  *   GET  /state -> helper clock, keyboard visibility, and drained transient events
  *   POST /landing                  -> session-end cleanup
@@ -163,7 +163,7 @@ class CommandServer(
  *   POST /long_press_element      -> fresh selector lookup + long-press
  *   POST /find_elements           -> compact tree snippets for selector matches
  *   POST /swipe  {x1,y1,x2,y2,duration?} -> two-point swipe in pixels
- *   POST /text   {text,append?,target?} -> optionally resolve/focus a target, then set text via accessibility
+ *   POST /text   {text,append?}    -> set or append text on the currently focused editable field via accessibility
  *   POST /clipboard {text}         -> stage plain text onto the device clipboard
  *   POST /wait_transient {text,match_mode?,timeout_ms?} -> event-driven wait for toast/notification
  *   POST /key    {key}             -> home|back|recents|notifications
@@ -176,6 +176,7 @@ fun Application.helperApi(executor: CommandExecutor) {
     install(StatusPages) {
         exception<HelperCommandException> { call, cause ->
             val status = when (cause.code) {
+                ErrorCode.BAD_REQUEST -> HttpStatusCode.BadRequest
                 ErrorCode.SCREENSHOT_FAILED -> HttpStatusCode.InternalServerError
                 ErrorCode.SCREENSHOT_UNSUPPORTED -> HttpStatusCode.NotImplemented
                 ErrorCode.NO_TOKEN_SET, ErrorCode.UNAUTHORIZED -> HttpStatusCode.Unauthorized
@@ -214,12 +215,10 @@ fun Application.helperApi(executor: CommandExecutor) {
         get("/screenshot") {
             call.authed {
                 val q = call.request.queryParameters
-                val windowOnly = q["window"]?.let { it == "1" || it.equals("true", true) } ?: false
                 val quality = (q["quality"]?.toIntOrNull() ?: 82).coerceIn(1, 100)
                 call.respondResult(
                     executor.execute(
                         HelperCommand.Screenshot(
-                            windowOnly = windowOnly,
                             quality = quality,
                         ),
                     ),
