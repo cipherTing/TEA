@@ -55,7 +55,7 @@ TEA/
 │  ├─ TeaHelper.xcodeproj/     # Xcode 工程配置（单 Target TeaHelperUITests，无独立宿主 App，Scheme TeaHelperUITests.xcscheme 设双重 keepNever，通过 gitignored 符号链接 build/WebDriverAgent 链接并内嵌 WebDriverAgentLib.framework）
 │  └─ scripts/                 # ensure-wda.sh（固定版本 WDA 拉取缓存）、localize-runner.sh（向 XCTRunner 外壳注入双语 InfoPlist.strings、显示名键，并调用 `xcrun actool` 编译 `AppIcon` 生成 `Assets.car` 及 `CFBundleIcons`/`CFBundleIcons~ipad`）、build-simulator.sh（默认 Release 构建 + `--package <out-dir> [--version <ver>]` 通用双架构 zip/.sha256 打包）、build-device-unsigned.sh（内部 WIP 未签名 arm64 .ipa 打包）与 smoke-simulator.mjs（零业务依赖真 testmanagerd XPC 冒烟脚本）
 ├─ scripts/                    # 发版工具脚本（release-utils.mjs/.d.mts、stage-release.mjs：APK/iOS Simulator zip/Skills zip 打包、SHA256SUMS.txt 生成与 npm README 链接改写）
-├─ .github/workflows/          # CI（ci.yml：verify + android-helper + macos-26 ios-helper 真模拟器冒烟）与 Release（release.yml：3-job 并行 build-android + build-ios -> publish）
+├─ .github/workflows/          # CI（ci.yml：verify + android-helper）与 Release（release.yml：3-job 并行 build-android + build-ios -> publish）
 ├─ docs/assets/                # README 中英文 Banner、统一黑陶茶盏 LOGO 与深/浅配图 SVG
 ├─ docs/development/
 ├─ docs/research/

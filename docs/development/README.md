@@ -28,8 +28,8 @@ TEA（Test Engineer Anything）：面向 App 的自动化测试与操作框架�
 - helper 协议：Android 为 HTTP over `adb forward`（16 条路由，含 `POST /action_boundary`），iOS 模拟器（及内部 WIP 真机）共享 HTTP 协议（19 条路由，含 `POST /action_boundary`），见 `helper-protocol.md`
 - 预编译分发与 CI / Release 流水线：
   - **零源码终端体验**：`tea-mcp` 内置签名 Android Helper APK；iOS Simulator 预编译包 `tea-ios-helper-simulator-v<ver>.zip` 随 GitHub Release 分发并附带统一 `SHA256SUMS.txt`（绝不打包进 npm `tea-mcp`），由 `mcp_server/src/device/ios/release-assets.ts` 按 `TEA_RELEASE_BASE_URL`（默认 `https://github.com/cipherTing/TEA/releases/download/v<ver>`）下载、强制校验 SHA-256 并原子解压至 `~/.TEA/ios-helper/releases/v<ver>/simulator/`。
-  - **CI（`.github/workflows/ci.yml`）**：覆盖 `main` 与 `dev/**`，并行运行 `verify`（`ubuntu-latest`）、`android-helper`（`ubuntu-latest`）与 `ios-helper`（`macos-26`：`swift test`、`build-simulator.sh --package`、`.sha256` 校验、解包至仓库外并安装至实时启动的 iPhone 模拟器运行 `smoke-simulator.mjs`）。
-  - **Release（`.github/workflows/release.yml`）**：3-job 流水线——并行 `build-android`（`ubuntu-latest`，签发非 Debug APK）与 `build-ios`（`macos-26`，打包 `tea-ios-helper-simulator-v<ver>.zip` 并跑真模拟器冒烟门禁），汇聚至 `publish`（`ubuntu-latest`，调用 `scripts/stage-release.mjs --ios-simulator-zip`、校验 npm tarball 禁止夹带 `.zip`/`.ipa`/密钥、校验 `SHA256SUMS.txt` 完整覆盖 APK / iOS Simulator zip / Skills zip、OIDC 发布 `tea-mcp` 并创建 GitHub Release）。
+  - **CI（`.github/workflows/ci.yml`）**：覆盖 `main` 与 `dev/**`，并行运行 `verify`（`ubuntu-latest`）与 `android-helper`（`ubuntu-latest`）；iOS Simulator 打包与单测交由发版流水线或本地 macOS 执行。
+  - **Release（`.github/workflows/release.yml`）**：3-job 流水线——并行 `build-android`（`ubuntu-latest`，签发非 Debug APK）与 `build-ios`（`macos-26`，跑 `swift test`、打包通用双架构 `tea-ios-helper-simulator-v<ver>.zip` 并做解包结构/图标/版本静态校验），汇聚至 `publish`（`ubuntu-latest`，调用 `scripts/stage-release.mjs --ios-simulator-zip`、校验 npm tarball 禁止夹带 `.zip`/`.ipa`/密钥、校验 `SHA256SUMS.txt` 完整覆盖 APK / iOS Simulator zip / Skills zip、OIDC 发布 `tea-mcp` 并创建 GitHub Release）。
 - 工作目录与运行配置，见 `storage.md`
 - 调用者文档：`skills/tea/` 负责测试执行、探索与结果交付，`skills/tea-archive/` 独立负责 App 档案建档、维护与整理。地图与探索方法平台中立，执行端的已支持范围仍见 MCP 工具说明。
 - 未实现：`app_state`（`openUrl` 已实现；退后台/切回通过 JS `pressKey("home") + setTimeout + openApp` 组合实现）
