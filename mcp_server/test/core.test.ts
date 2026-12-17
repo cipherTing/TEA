@@ -138,8 +138,10 @@ describe("core stateless utilities", () => {
     expect(notFound).toContain("[element_not_found]");
     expect(notFound).toContain("target=text=Submit");
     expect(notFound).toContain("next:");
+    expect(notFound).toContain("includeInvisible: true");
     expect(notFound).toContain("unfocused system bars");
     expect(notFound).not.toContain("partial overlay");
+    expect(notFound).not.toContain("... off-screen");
 
     const occluded = errorDetail({ code: "target_occluded", message: "blocked" }, "click");
     expect(occluded).toContain("tea.uiTree()");
@@ -607,6 +609,60 @@ describe("core stateless utilities", () => {
     expect(renderedPolls).toContain("+8.0s  isAccessibilityReady  error timeout 3.0s\n");
     expect(renderedPolls).toContain("+11.1s  isAccessibilityReady x2 ready=false (0.6s)\n");
     expect(renderedPolls).toContain("+12.1s  isAccessibilityReady  ready=true (com.demo.App)  0.0s");
+
+    // Collapsing consecutive ready=false polls carrying readinessTiming surfaces final elapsed & remaining budget
+    const timedPolls: RunTimelineEntry[] = [
+      {
+        kind: "call",
+        epochMs: pollAnchor + 100,
+        orderSeq: 1,
+        op: "isAccessibilityReady",
+        detail: "ready=false (Target app 'com.demo.App' is still not ready (elapsed 0.5s since launch, 59.5s remaining before run timeout).)",
+        durationMs: 10,
+        readinessTiming: { elapsedMs: 500, remainingMs: 59_500 },
+      },
+      {
+        kind: "call",
+        epochMs: pollAnchor + 600,
+        orderSeq: 2,
+        op: "isAccessibilityReady",
+        detail: "ready=false (Target app 'com.demo.App' is still not ready (elapsed 12.4s since launch, 42.6s remaining before run timeout).)",
+        durationMs: 10,
+        readinessTiming: { elapsedMs: 12_400, remainingMs: 42_600 },
+      },
+    ];
+    const timedCollapsed = collapseRunTimelineEntries(timedPolls);
+    expect(timedCollapsed).toHaveLength(1);
+    expect(
+      formatRunTimelineEntry(formatTimelineDelta(pollAnchor, timedCollapsed[0]!.epochMs), timedCollapsed[0]!),
+    ).toBe("   +0.1s  isAccessibilityReady x2 ready=false (0.5s) [elapsed 12.4s, 42.6s remaining]");
+
+    const elapsedOnlyCollapsed = collapseRunTimelineEntries([
+      {
+        kind: "call",
+        epochMs: pollAnchor + 100,
+        orderSeq: 1,
+        op: "isAccessibilityReady",
+        detail: "ready=false (elapsed 1.0s)",
+        durationMs: 10,
+        readinessTiming: { elapsedMs: 1_000 },
+      },
+      {
+        kind: "call",
+        epochMs: pollAnchor + 700,
+        orderSeq: 2,
+        op: "isAccessibilityReady",
+        detail: "ready=false (elapsed 5.0s)",
+        durationMs: 10,
+        readinessTiming: { elapsedMs: 5_000 },
+      },
+    ]);
+    expect(
+      formatRunTimelineEntry(
+        formatTimelineDelta(pollAnchor, elapsedOnlyCollapsed[0]!.epochMs),
+        elapsedOnlyCollapsed[0]!,
+      ),
+    ).toBe("   +0.1s  isAccessibilityReady x2 ready=false (0.6s) [elapsed 5.0s]");
 
     const watchdogLine = formatRunTimelineEntry("+0.2s", {
       kind: "device",

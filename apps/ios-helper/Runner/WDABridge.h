@@ -183,10 +183,11 @@ typedef TEAWDAHttpResponse * _Nonnull (^TEAWDAHttpRouteHandler)(TEAWDAHttpReques
                                          outBundleId:(NSString * _Nullable * _Nullable)outBundleId
                                            outDetail:(NSString * _Nullable * _Nullable)outDetail;
 
-+ (BOOL)checkResponsiveForPid:(pid_t)pid
-                     bundleId:(NSString *)bundleId
-                      timeout:(NSTimeInterval)timeout
-                       detail:(NSString * _Nullable * _Nullable)outDetail;
++ (BOOL)checkResponsiveForAxElement:(nullable id)axElement
+                                pid:(pid_t)pid
+                           bundleId:(NSString *)bundleId
+                             detail:(NSString * _Nullable * _Nullable)outDetail
+    NS_SWIFT_NAME(checkResponsive(forAxElement:pid:bundleId:detail:));
 
 + (void)recordForegroundBundleId:(NSString *)bundleId
                              pid:(pid_t)pid
@@ -203,6 +204,17 @@ typedef TEAWDAHttpResponse * _Nonnull (^TEAWDAHttpRouteHandler)(TEAWDAHttpReques
                                                        bundleId:(NSString *)bundleId
                                                           error:(NSError * _Nullable * _Nullable)error
     NS_SWIFT_NAME(captureSnapshot(forAxElement:bundleId:));
+
++ (nullable id<XCUIElementSnapshot>)captureShallowSnapshotForAxElement:(id)axElement
+                                                              bundleId:(NSString *)bundleId
+                                                              maxDepth:(NSInteger)maxDepth
+                                                                 error:(NSError * _Nullable * _Nullable)error
+    NS_SWIFT_NAME(captureShallowSnapshot(forAxElement:bundleId:maxDepth:));
+
++ (nullable id<XCUIElementSnapshot>)captureWindowSnapshotForAxElement:(id)windowAxElement
+                                                             bundleId:(NSString *)bundleId
+                                                                error:(NSError * _Nullable * _Nullable)error
+    NS_SWIFT_NAME(captureWindowSnapshot(forAxElement:bundleId:));
 
 + (nullable id<XCUIElementSnapshot>)captureSpringBoardSnapshotWithError:(NSError * _Nullable * _Nullable)error;
 

@@ -337,7 +337,3 @@ export const ListAppsOptionsSchema = z.object({
   includeSystemApps: z.boolean().optional(),
   query: z.string().optional(),
 }).strict();
-
-export const UiTreeOptionsSchema = z.object({
-  includeSystemUi: z.boolean().optional(),
-}).strict();

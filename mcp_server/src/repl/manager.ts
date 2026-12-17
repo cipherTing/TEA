@@ -479,7 +479,7 @@ export class ReplManager {
     }
 
     const myGen = this.resetGeneration;
-    const scope = this.kernel.beginRun(traceRunCodeId, signal);
+    const scope = this.kernel.beginRun(traceRunCodeId, signal, Date.now() + timeoutMs);
     const streamedOutputs: StreamedOutputRecord[] = [];
     let replState: "preserved" | "cleared" = "preserved";
     let cancelled = false;
@@ -561,6 +561,7 @@ export class ReplManager {
             true,
           );
         };
+        scope.runDeadlineHostMs = Date.now() + timeoutMs;
         const timer = setTimeout(() => {
           timedOut = true;
           abortActiveWorker(
@@ -717,6 +718,7 @@ export class ReplManager {
           op: call.op,
           detail: call.detail,
           ...(call.durationMs !== undefined ? { durationMs: call.durationMs } : {}),
+          ...(call.readinessTiming !== undefined ? { readinessTiming: call.readinessTiming } : {}),
         });
       }
     }

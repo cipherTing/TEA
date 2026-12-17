@@ -37,6 +37,7 @@ import {
   PrepareResult,
   ProviderRuntimeInfo,
   TransientWaitResult,
+  TreeCaptureOptions,
   TreeCaptureResult,
   UiSignals,
 } from "../types.js";
@@ -435,10 +436,34 @@ export class IosProvider<TConn extends IosHostConnection = IosHostConnection>
     }
   }
 
-  async tree(c: Connection, system = false): Promise<TreeCaptureResult> {
+  async tree(
+    c: Connection,
+    system = false,
+    opts?: TreeCaptureOptions,
+  ): Promise<TreeCaptureResult> {
+    const queryParts: string[] = [];
+    if (system) {
+      queryParts.push("system=1");
+    }
+    if (opts?.includeInvisible) {
+      queryParts.push("invisible=1");
+    }
+    const windows = opts?.windows
+      ? [
+          ...new Set(
+            opts.windows
+              .map((w) => w.trim())
+              .filter((w) => w.length > 0),
+          ),
+        ]
+      : undefined;
+    if (windows && windows.length > 0) {
+      queryParts.push(`windows=${windows.map((id) => encodeURIComponent(id)).join(",")}`);
+    }
+    const endpoint = queryParts.length > 0 ? `/tree?${queryParts.join("&")}` : "/tree";
     const { text, response } = await this.requestTextWithResponse(
       c,
-      system ? "/tree?system=1" : "/tree",
+      endpoint,
       null,
       IOS_TREE_REQUEST_TIMEOUT_MS,
     );

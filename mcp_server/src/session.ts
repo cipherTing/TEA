@@ -39,6 +39,11 @@ export interface IssuedShotMeta {
   format: string;
 }
 
+export interface ReadinessWaitTracker {
+  startedAtMs: number;
+  source: "launch" | "probe";
+}
+
 export class Session {
   readonly id: string;
   readonly platform: TargetPlatform;
@@ -66,6 +71,7 @@ export class Session {
 
   private readonly closeController = new AbortController();
   private readonly issuedShots = new Map<string, IssuedShotMeta>();
+  private readonly readinessWaitStartedAt = new Map<string, ReadinessWaitTracker>();
   private chain: Promise<unknown> = Promise.resolve();
   private disposePromise: Promise<void> | null = null;
 
@@ -159,10 +165,46 @@ export class Session {
     return this.issuedShots.get(imageId);
   }
 
+  private readinessKey(appId: string | null | undefined): string {
+    const trimmed = appId?.trim();
+    return trimmed && trimmed.length > 0 ? trimmed : "__foreground__";
+  }
+
+  recordAppLaunch(appId: string, startedAtMs = Date.now()): void {
+    if (this.closed) return;
+    const trimmed = appId.trim();
+    if (!trimmed) return;
+    this.readinessWaitStartedAt.set(trimmed, { startedAtMs, source: "launch" });
+    this.readinessWaitStartedAt.delete("__foreground__");
+  }
+
+  resolveReadinessWaitStart(
+    appId: string | null | undefined,
+    nowMs = Date.now(),
+  ): ReadinessWaitTracker {
+    const key = this.readinessKey(appId);
+    const existing = this.readinessWaitStartedAt.get(key);
+    if (existing) return existing;
+    const created: ReadinessWaitTracker = { startedAtMs: nowMs, source: "probe" };
+    if (!this.closed) {
+      this.readinessWaitStartedAt.set(key, created);
+    }
+    return created;
+  }
+
+  clearReadinessWait(appId?: string | null): void {
+    const trimmed = appId?.trim();
+    if (trimmed) {
+      this.readinessWaitStartedAt.delete(trimmed);
+    }
+    this.readinessWaitStartedAt.delete("__foreground__");
+  }
+
   close(): Promise<void> {
     if (this.closed) return this.disposePromise ?? Promise.resolve();
     this.closed = true;
     this.issuedShots.clear();
+    this.readinessWaitStartedAt.clear();
     this.closeController.abort(new Error("Session closed"));
     try {
       const p = runWithoutAbortSignal(() =>

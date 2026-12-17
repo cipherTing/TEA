@@ -8,7 +8,7 @@ final class CompactTreeFormatterTests: XCTestCase {
         screenHeightPt: Double,
         scale: Double,
         rotation: Int?,
-        collapseOffscreen: Bool = true,
+        includeInvisible: Bool = false,
         truncation: TreeTruncationInfo? = nil
     ) -> String {
         CompactTreeFormatter.formatWithRefs(
@@ -17,7 +17,7 @@ final class CompactTreeFormatterTests: XCTestCase {
             screenHeightPt: screenHeightPt,
             scale: scale,
             rotation: rotation,
-            collapseOffscreen: collapseOffscreen,
+            includeInvisible: includeInvisible,
             truncation: truncation
         ).tree
     }
@@ -50,14 +50,15 @@ final class CompactTreeFormatterTests: XCTestCase {
             screenHeightPt: 852,
             scale: 3,
             rotation: 0,
-            collapseOffscreen: true
+            includeInvisible: false
         )
 
         let lines = tree.split(separator: "\n").map(String.init)
         XCTAssertEqual(lines[0], "[1179x2556 rotation=0]")
-        XCTAssertEqual(lines[1], "- Application app-id=\"com.demo.app\" [0,0][1179,2556]")
+        XCTAssertEqual(lines[1], "[window id=w0_app_1 type=app layer=1 bounds=[0,0][1179,2556] focused]")
+        XCTAssertEqual(lines[2], "- Application app-id=\"com.demo.app\" [0,0][1179,2556]")
         XCTAssertEqual(
-            lines[2],
+            lines[3],
             "  - Button text=\"Continue\" id=\"btn_continue\" [60,2100][1119,2250]"
         )
     }
@@ -107,22 +108,22 @@ final class CompactTreeFormatterTests: XCTestCase {
             screenHeightPt: 852,
             scale: 2,
             rotation: 0,
-            collapseOffscreen: true
+            includeInvisible: false
         )
         let lines = tree.split(separator: "\n").map(String.init)
 
-        XCTAssertTrue(lines[2].contains("hint=\"Search\""))
-        XCTAssertFalse(lines[2].contains("text=\"Search\""))
-        XCTAssertFalse(lines[2].contains("value=\"Search\""))
-
-        XCTAssertTrue(lines[3].contains("text=\"hello\""))
         XCTAssertTrue(lines[3].contains("hint=\"Search\""))
-        XCTAssertTrue(lines[3].contains("focused"))
+        XCTAssertFalse(lines[3].contains("text=\"Search\""))
+        XCTAssertFalse(lines[3].contains("value=\"Search\""))
 
-        XCTAssertTrue(lines[4].contains("text=\"secret\""))
-        XCTAssertTrue(lines[4].contains("label=\"Password\""))
-        XCTAssertTrue(lines[4].contains("hint=\"Enter password\""))
-        XCTAssertTrue(lines[4].contains("password"))
+        XCTAssertTrue(lines[4].contains("text=\"hello\""))
+        XCTAssertTrue(lines[4].contains("hint=\"Search\""))
+        XCTAssertTrue(lines[4].contains("focused"))
+
+        XCTAssertTrue(lines[5].contains("text=\"secret\""))
+        XCTAssertTrue(lines[5].contains("label=\"Password\""))
+        XCTAssertTrue(lines[5].contains("hint=\"Enter password\""))
+        XCTAssertTrue(lines[5].contains("password"))
     }
 
     func testSwitchAndNonInputControlsPreserveValueAndCheckedAndLabel() {
@@ -172,16 +173,16 @@ final class CompactTreeFormatterTests: XCTestCase {
             screenHeightPt: 852,
             scale: 2,
             rotation: 0,
-            collapseOffscreen: true
+            includeInvisible: false
         )
         let lines = tree.split(separator: "\n").map(String.init)
 
-        XCTAssertTrue(lines[2].contains("- Switch text=\"Wi-Fi\" value=\"1\" checked"))
-        XCTAssertFalse(lines[2].contains("hittable"))
-        XCTAssertTrue(lines[3].contains("- Switch text=\"Bluetooth\" value=\"0\""))
-        XCTAssertFalse(lines[3].contains("checked"))
-        XCTAssertTrue(lines[4].contains("- Slider text=\"Brightness\" value=\"50%\""))
-        XCTAssertTrue(lines[5].contains("- Button text=\"X\" label=\"Close dialog\""))
+        XCTAssertTrue(lines[3].contains("- Switch text=\"Wi-Fi\" value=\"1\" checked"))
+        XCTAssertFalse(lines[3].contains("hittable"))
+        XCTAssertTrue(lines[4].contains("- Switch text=\"Bluetooth\" value=\"0\""))
+        XCTAssertFalse(lines[4].contains("checked"))
+        XCTAssertTrue(lines[5].contains("- Slider text=\"Brightness\" value=\"50%\""))
+        XCTAssertTrue(lines[6].contains("- Button text=\"X\" label=\"Close dialog\""))
     }
 
     func testMultiWindowDescendingZOrderAndCrossProcessOffset() {
@@ -230,15 +231,15 @@ final class CompactTreeFormatterTests: XCTestCase {
             screenHeightPt: 852,
             scale: 3,
             rotation: 0,
-            collapseOffscreen: true
+            includeInvisible: false
         )
         let lines = tree.split(separator: "\n").map(String.init)
 
         XCTAssertEqual(lines[0], "[1179x2556 rotation=0]")
-        XCTAssertEqual(lines[1], "[window type=system layer=100 bounds=[120,900][1059,1500] focused]")
+        XCTAssertEqual(lines[1], "[window id=w0_system_100 type=system layer=100 bounds=[120,900][1059,1500] focused]")
         XCTAssertEqual(lines[2], "- Alert app-id=\"com.apple.springboard\" text=\"Allow Notifications\" [120,900][1059,1500]")
         XCTAssertEqual(lines[3], "  - Button text=\"Allow\" [600,1320][1020,1452]")
-        XCTAssertEqual(lines[4], "[window type=app layer=1 bounds=[0,0][1179,2556]]")
+        XCTAssertEqual(lines[4], "[window id=w0_app_1 type=app layer=1 bounds=[0,0][1179,2556]]")
         XCTAssertEqual(lines[5], "- Application app-id=\"com.example.app\" [0,0][1179,2556]")
     }
 
@@ -312,24 +313,26 @@ final class CompactTreeFormatterTests: XCTestCase {
             screenHeightPt: 852,
             scale: 2,
             rotation: 0,
-            collapseOffscreen: true
+            includeInvisible: false
         )
 
         XCTAssertTrue(tree.contains("clipped=bottom [0,940][786,1000]"))
-        XCTAssertTrue(tree.contains("... off-screen below (4): \"Offscreen A\", \"Offscreen B\""))
+        XCTAssertFalse(tree.contains("... off-screen"))
+        XCTAssertFalse(tree.contains("Offscreen A"))
+        XCTAssertFalse(tree.contains("Offscreen B"))
 
-        // When collapseOffscreen is false (used by /find_elements), off-screen nodes stay explicit.
-        let uncollapsed = formatTree(
+        // When includeInvisible is true, off-screen nodes stay explicit with directional offscreen flags.
+        let expanded = formatTree(
             windows: [window],
             screenWidthPt: 393,
             screenHeightPt: 852,
             scale: 2,
             rotation: 0,
-            collapseOffscreen: false
+            includeInvisible: true
         )
-        XCTAssertFalse(uncollapsed.contains("... off-screen"))
-        XCTAssertTrue(uncollapsed.contains("text=\"Offscreen A\""))
-        XCTAssertTrue(uncollapsed.contains("text=\"Offscreen B\""))
+        XCTAssertFalse(expanded.contains("... off-screen"))
+        XCTAssertTrue(expanded.contains("text=\"Offscreen A\" offscreen=below [0,0][0,0]"), expanded)
+        XCTAssertTrue(expanded.contains("text=\"Offscreen B\" offscreen=below [0,0][0,0]"), expanded)
     }
 
     func testEscapingSpecialCharactersAndFormatMatches() {
@@ -359,7 +362,7 @@ final class CompactTreeFormatterTests: XCTestCase {
             screenHeightPt: 852,
             scale: 2,
             rotation: 0,
-            collapseOffscreen: true
+            includeInvisible: false
         )
         XCTAssertTrue(tree.contains("- Button text=\"Line1\\nLine2 \\\"Quote\\\"\\\\Slash\\tEnd\" id=\"btn_esc\" disabled selected [20,40][220,120]"))
 
@@ -430,21 +433,36 @@ final class CompactTreeFormatterTests: XCTestCase {
             )
         )
 
-        let tree = formatTree(
+        let defaultTree = formatTree(
             windows: [win],
             screenWidthPt: 393,
             screenHeightPt: 852,
             scale: 3,
             rotation: 0,
-            collapseOffscreen: false
+            includeInvisible: false
         )
 
-        XCTAssertTrue(tree.contains("text=\"Visible Button\""))
-        XCTAssertFalse(tree.contains("Hidden Button"))
-        XCTAssertFalse(tree.contains("Hidden Child"))
-        XCTAssertTrue(tree.contains("text=\"NaN Frame\" [0,0][0,0]"))
-        XCTAssertTrue(tree.contains("text=\"Infinite Frame\" [0,0][0,0]"))
-        XCTAssertTrue(tree.contains("text=\"Overflow Frame\" [0,0][0,0]"))
+        XCTAssertTrue(defaultTree.contains("text=\"Visible Button\""))
+        XCTAssertFalse(defaultTree.contains("Hidden Button"))
+        XCTAssertFalse(defaultTree.contains("Hidden Child"))
+        XCTAssertFalse(defaultTree.contains("NaN Frame"))
+        XCTAssertFalse(defaultTree.contains("Infinite Frame"))
+        XCTAssertFalse(defaultTree.contains("Overflow Frame"))
+
+        let withInvisible = formatTree(
+            windows: [win],
+            screenWidthPt: 393,
+            screenHeightPt: 852,
+            scale: 3,
+            rotation: 0,
+            includeInvisible: true
+        )
+        XCTAssertTrue(withInvisible.contains("text=\"Visible Button\""))
+        XCTAssertTrue(withInvisible.contains("Button text=\"Hidden Button\" invisible [60,300][420,420]"), withInvisible)
+        XCTAssertTrue(withInvisible.contains("StaticText text=\"Hidden Child\" invisible [60,300][420,420]"), withInvisible)
+        XCTAssertTrue(withInvisible.contains("text=\"NaN Frame\" [0,0][0,0]"))
+        XCTAssertTrue(withInvisible.contains("text=\"Infinite Frame\" [0,0][0,0]"))
+        XCTAssertTrue(withInvisible.contains("text=\"Overflow Frame\" [0,0][0,0]"))
 
         // Non-finite screen dimensions must not trap
         let degenerateTree = formatTree(
@@ -453,7 +471,7 @@ final class CompactTreeFormatterTests: XCTestCase {
             screenHeightPt: .infinity,
             scale: .infinity,
             rotation: 0,
-            collapseOffscreen: true
+            includeInvisible: false
         )
         XCTAssertEqual(degenerateTree, "[0x0 rotation=0]")
     }
@@ -501,12 +519,13 @@ final class CompactTreeFormatterTests: XCTestCase {
             screenHeightPt: 852,
             scale: 2,
             rotation: 0,
-            collapseOffscreen: true
+            includeInvisible: false
         )
         let lines = tree.split(separator: "\n").map(String.init)
-        XCTAssertEqual(lines.count, 3, "Expected Application + hoisted Button only, got:\n\(tree)")
-        XCTAssertEqual(lines[1], "- Application app-id=\"com.demo.shop\" [0,0][786,1704]")
-        XCTAssertEqual(lines[2], "  - Button text=\"Pay Now\" [40,800][746,896]")
+        XCTAssertEqual(lines.count, 4, "Expected screen header + window header + Application + hoisted Button only, got:\n\(tree)")
+        XCTAssertEqual(lines[1], "[window id=w0_app_1 type=app layer=1 bounds=[0,0][786,1704] focused]")
+        XCTAssertEqual(lines[2], "- Application app-id=\"com.demo.shop\" [0,0][786,1704]")
+        XCTAssertEqual(lines[3], "  - Button text=\"Pay Now\" [40,800][746,896]")
     }
 
     func testHoistSemanticEmptyPreservesOtherWithIdentifier() {
@@ -541,12 +560,12 @@ final class CompactTreeFormatterTests: XCTestCase {
             screenHeightPt: 852,
             scale: 2,
             rotation: 0,
-            collapseOffscreen: true
+            includeInvisible: false
         )
         let lines = tree.split(separator: "\n").map(String.init)
-        XCTAssertEqual(lines.count, 4, "Other with non-empty id must be preserved:\n\(tree)")
-        XCTAssertEqual(lines[2], "  - Other id=\"rn_pay_btn\" [40,800][746,896]")
-        XCTAssertEqual(lines[3], "    - StaticText text=\"Pay $9.99\" [80,820][480,876]")
+        XCTAssertEqual(lines.count, 5, "Other with non-empty id must be preserved:\n\(tree)")
+        XCTAssertEqual(lines[3], "  - Other id=\"rn_pay_btn\" [40,800][746,896]")
+        XCTAssertEqual(lines[4], "    - StaticText text=\"Pay $9.99\" [80,820][480,876]")
     }
 
     func testFormatOmitsHittableFlagAndEmitsTruncationFooter() {
@@ -575,7 +594,7 @@ final class CompactTreeFormatterTests: XCTestCase {
             screenHeightPt: 852,
             scale: 2,
             rotation: 0,
-            collapseOffscreen: true,
+            includeInvisible: false,
             truncation: TreeTruncationInfo(reason: "nodes", nodeCount: 4000)
         )
         let lines = tree.split(separator: "\n").map(String.init)
@@ -603,7 +622,7 @@ final class CompactTreeFormatterTests: XCTestCase {
             screenHeightPt: 852,
             scale: 3,
             rotation: nil,
-            collapseOffscreen: true
+            includeInvisible: false
         )
         let lines = tree.split(separator: "\n").map(String.init)
         XCTAssertEqual(lines.first, "[1179x2556]")
@@ -668,7 +687,7 @@ final class CompactTreeFormatterTests: XCTestCase {
             screenHeightPt: 852,
             scale: 2,
             rotation: 0,
-            collapseOffscreen: true
+            includeInvisible: false
         )
         let submitAtSameRectCount = tree
             .split(separator: "\n")
@@ -777,7 +796,7 @@ final class CompactTreeFormatterTests: XCTestCase {
             screenHeightPt: 852,
             scale: 3,
             rotation: 0,
-            collapseOffscreen: true
+            includeInvisible: false
         )
         XCTAssertFalse(tree.contains("/Users/alice"), "Host-local path prefix must be stripped:\n\(tree)")
         let iconLines = tree.split(separator: "\n").filter { $0.contains("id=\"shop_bag_icon@3x.png\"") }
@@ -826,7 +845,7 @@ final class CompactTreeFormatterTests: XCTestCase {
             screenHeightPt: 852,
             scale: 3,
             rotation: 0,
-            collapseOffscreen: true
+            includeInvisible: false
         )
         let lines = tree.split(separator: "\n").map(String.init)
         let windowLines = lines.filter { $0.contains(" Window [0,0][1179,2556]") }
@@ -888,7 +907,7 @@ final class CompactTreeFormatterTests: XCTestCase {
             screenHeightPt: 852,
             scale: 3,
             rotation: 0,
-            collapseOffscreen: true
+            includeInvisible: false
         )
         XCTAssertTrue(tree.contains("StaticText text=\"VIP Upgrade Rewards\" ["), "Duplicate value must be omitted:\n\(tree)")
         XCTAssertFalse(tree.contains("value=\"VIP Upgrade Rewards\""), "Redundant value must not be emitted:\n\(tree)")
@@ -941,16 +960,154 @@ final class CompactTreeFormatterTests: XCTestCase {
             )
         )
 
-        let tree = formatTree(
+        let defaultTree = formatTree(
             windows: [window],
             screenWidthPt: 393,
             screenHeightPt: 852,
             scale: 2,
             rotation: 0,
-            collapseOffscreen: true
+            includeInvisible: false
         )
-        XCTAssertTrue(tree.contains("... off-screen below (2): \"\(longCaption)\""), "Off-screen sample caption must not be truncated:\n\(tree)")
-        XCTAssertFalse(tree.contains("…"), "Off-screen sample caption must not contain truncation ellipsis:\n\(tree)")
+        XCTAssertFalse(defaultTree.contains("... off-screen"), "Summary lines must never be emitted:\n\(defaultTree)")
+        XCTAssertFalse(defaultTree.contains(longCaption), "Off-screen Cell must be pruned by default:\n\(defaultTree)")
+
+        let invisibleTree = formatTree(
+            windows: [window],
+            screenWidthPt: 393,
+            screenHeightPt: 852,
+            scale: 2,
+            rotation: 0,
+            includeInvisible: true
+        )
+        XCTAssertTrue(invisibleTree.contains("text=\"\(longCaption)\" offscreen=below [0,0][0,0]"), "Off-screen caption must be preserved verbatim under includeInvisible:\n\(invisibleTree)")
+        XCTAssertFalse(invisibleTree.contains("…"), "Off-screen caption must not contain truncation ellipsis:\n\(invisibleTree)")
+    }
+
+    func testSchemeBPlusPrunesOffscreenCellAndTableLeaksWhilePreservingWebViewOtherAndZeroRectWrappers() {
+        // 1. UIKit off-screen Cell whose child has a bogus (0, Table.top) on-screen frame!
+        let offscreenCellWithBogusChild = IosUiNode(
+            elementType: "Cell",
+            frame: IosRectPt(x: 0, y: 920, width: 393, height: 60),
+            uid: "uid-offscreen-cell",
+            children: [
+                IosUiNode(
+                    elementType: "StaticText",
+                    label: "Birthday Reminder Friends",
+                    frame: IosRectPt(x: 0, y: 100, width: 393, height: 54), // UIKit bogus (0, Table.top)!
+                    uid: "uid-bogus-child"
+                ),
+            ]
+        )
+        let onScreenCell = IosUiNode(
+            elementType: "Cell",
+            frame: IosRectPt(x: 0, y: 100, width: 393, height: 60),
+            uid: "uid-visible-cell",
+            children: [
+                IosUiNode(
+                    elementType: "StaticText",
+                    label: "Who Can Comment",
+                    frame: IosRectPt(x: 16, y: 112, width: 220, height: 32),
+                    uid: "uid-visible-child"
+                ),
+            ]
+        )
+        let activeTable = IosUiNode(
+            elementType: "Table",
+            frame: IosRectPt(x: 0, y: 100, width: 393, height: 700),
+            children: [onScreenCell, offscreenCellWithBogusChild]
+        )
+
+        // 2. Off-screen horizontal-tab Table whose child leaks an on-screen frame.
+        let offscreenHorizontalTabTable = IosUiNode(
+            elementType: "Table",
+            frame: IosRectPt(x: -393, y: 100, width: 393, height: 700),
+            children: [
+                IosUiNode(
+                    elementType: "StaticText",
+                    label: "Adjacent Tab Leak",
+                    frame: IosRectPt(x: 20, y: 200, width: 200, height: 40),
+                    uid: "uid-tab-leak"
+                ),
+            ]
+        )
+
+        // 3. Scrolled WKWebView root Other wrapper above y=0 hosting visible DOM children (MUST NOT be pruned!).
+        let scrolledWebOther = IosUiNode(
+            elementType: "Other",
+            identifier: "webview_doc",
+            frame: IosRectPt(x: 0, y: -1200, width: 393, height: 900),
+            children: [
+                IosUiNode(
+                    elementType: "Link",
+                    label: "Hacker News Story",
+                    frame: IosRectPt(x: 20, y: 260, width: 300, height: 36),
+                    uid: "uid-hn-link"
+                ),
+            ]
+        )
+
+        // 4. 0x0 unclipped container wrapper hosting a visible child (MUST NOT be pruned!).
+        let zeroRectWrapper = IosUiNode(
+            elementType: "Icon",
+            frame: .zero,
+            children: [
+                IosUiNode(
+                    elementType: "Button",
+                    label: "Floating Utility",
+                    frame: IosRectPt(x: 320, y: 400, width: 50, height: 50),
+                    uid: "uid-zero-child"
+                ),
+            ]
+        )
+
+        let win = IosWindowSnapshot(
+            appId: "com.demo.scheme_b_plus",
+            type: .app,
+            layer: 1,
+            boundsPt: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+            focused: true,
+            root: IosUiNode(
+                elementType: "Window",
+                frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+                children: [activeTable, offscreenHorizontalTabTable, scrolledWebOther, zeroRectWrapper]
+            )
+        )
+
+        // Default mode (includeInvisible: false)
+        let defaultResult = CompactTreeFormatter.formatWithRefs(
+            windows: [win],
+            screenWidthPt: 393,
+            screenHeightPt: 852,
+            scale: 3,
+            rotation: 0,
+            includeInvisible: false
+        )
+        XCTAssertTrue(defaultResult.tree.contains("text=\"Who Can Comment\""))
+        XCTAssertTrue(defaultResult.tree.contains("text=\"Hacker News Story\""), "Scrolled WebView Other children must survive:\n\(defaultResult.tree)")
+        XCTAssertTrue(defaultResult.tree.contains("text=\"Floating Utility\""), "0x0 wrapper children must survive:\n\(defaultResult.tree)")
+        XCTAssertFalse(defaultResult.tree.contains("Birthday Reminder Friends"), "Off-screen Cell bogus child must be pruned:\n\(defaultResult.tree)")
+        XCTAssertFalse(defaultResult.tree.contains("Adjacent Tab Leak"), "Off-screen Table child must be pruned:\n\(defaultResult.tree)")
+        XCTAssertFalse(defaultResult.tree.contains("... off-screen"))
+        XCTAssertFalse(defaultResult.refs.values.contains(where: { $0.uid == "uid-bogus-child" || $0.uid == "uid-tab-leak" }))
+        XCTAssertTrue(defaultResult.refs.values.contains(where: { $0.uid == "uid-hn-link" }))
+        XCTAssertTrue(defaultResult.refs.values.contains(where: { $0.uid == "uid-zero-child" }))
+
+        // includeInvisible: true mode: retains off-screen subtrees with neutralized [0,0][0,0] bounds, offscreen=<dir>, and ZERO @eN refs!
+        let invisibleResult = CompactTreeFormatter.formatWithRefs(
+            windows: [win],
+            screenWidthPt: 393,
+            screenHeightPt: 852,
+            scale: 3,
+            rotation: 0,
+            includeInvisible: true
+        )
+        XCTAssertTrue(invisibleResult.tree.contains("- Cell offscreen=below [0,0][0,0]"), invisibleResult.tree)
+        XCTAssertTrue(invisibleResult.tree.contains("- StaticText text=\"Birthday Reminder Friends\" offscreen=below [0,0][0,0]"), invisibleResult.tree)
+        XCTAssertTrue(invisibleResult.tree.contains("- Table offscreen=left [0,0][0,0]"), invisibleResult.tree)
+        XCTAssertTrue(invisibleResult.tree.contains("- StaticText text=\"Adjacent Tab Leak\" offscreen=left [0,0][0,0]"), invisibleResult.tree)
+        XCTAssertFalse(invisibleResult.refs.values.contains(where: { $0.uid == "uid-offscreen-cell" || $0.uid == "uid-bogus-child" || $0.uid == "uid-tab-leak" }))
+        // Visible refs must remain identical in count to default mode.
+        XCTAssertEqual(invisibleResult.refs.count, defaultResult.refs.count)
     }
 
     func testHoistSemanticEmptyPreservesOtherWithInteractiveTraits() {
@@ -998,10 +1155,196 @@ final class CompactTreeFormatterTests: XCTestCase {
             screenHeightPt: 852,
             scale: 2,
             rotation: 0,
-            collapseOffscreen: true
+            includeInvisible: false
         )
         XCTAssertTrue(tree.contains("  - @e1 Other [40,600][280,696]"), "Interactive Other with Button trait must NOT be hoisted:\n\(tree)")
         XCTAssertTrue(tree.contains("    - StaticText text=\"Gift\""), "Child of interactive Other must stay nested:\n\(tree)")
         XCTAssertTrue(tree.contains("  - StaticText text=\"Plain\""), "Plain Other with traits=0 must still be hoisted:\n\(tree)")
+    }
+
+    func testAlwaysEmitsWindowHeaderWithStableIdAndFilteredPlaceholdersAllocateZeroRefs() {
+        let screenRect = IosRectPt(x: 0, y: 0, width: 402, height: 874)
+        let expandedWindow = IosWindowSnapshot(
+            id: "w37384442",
+            appId: "com.example.demo",
+            type: .app,
+            layer: 3,
+            boundsPt: screenRect,
+            focused: true,
+            isFiltered: false,
+            ownerPid: 900,
+            windowContextID: 37_384_442,
+            root: IosUiNode(
+                elementType: "Window",
+                frame: screenRect,
+                uid: "uid-voice-win",
+                ownerPid: 900,
+                windowContextID: 37_384_442,
+                isMainWindow: true,
+                children: [
+                    IosUiNode(
+                        elementType: "Button",
+                        label: "Send Gift",
+                        frame: IosRectPt(x: 300, y: 780, width: 80, height: 44),
+                        uid: "uid-send-gift",
+                        ownerPid: 900,
+                        windowContextID: 37_384_442
+                    ),
+                ]
+            )
+        )
+        let filteredWindow = IosWindowSnapshot(
+            id: "w3534077207",
+            appId: "com.example.demo",
+            type: .app,
+            layer: 1,
+            boundsPt: screenRect,
+            focused: false,
+            isFiltered: true,
+            ownerPid: 900,
+            windowContextID: 3_534_077_207,
+            root: IosUiNode(
+                elementType: "Window",
+                frame: screenRect,
+                uid: "uid-home-win",
+                ownerPid: 900,
+                windowContextID: 3_534_077_207,
+                children: [
+                    IosUiNode(
+                        elementType: "Button",
+                        label: "Should Not Appear",
+                        frame: IosRectPt(x: 20, y: 780, width: 80, height: 44),
+                        uid: "uid-hidden-btn",
+                        ownerPid: 900,
+                        windowContextID: 3_534_077_207
+                    ),
+                ]
+            )
+        )
+
+        let formatted = CompactTreeFormatter.formatWithRefs(
+            windows: [filteredWindow, expandedWindow],
+            screenWidthPt: 402,
+            screenHeightPt: 874,
+            scale: 3,
+            rotation: 0,
+            includeInvisible: false
+        )
+        let lines = formatted.tree.split(separator: "\n").map(String.init)
+        XCTAssertEqual(lines, [
+            "[1206x2622 rotation=0]",
+            "[window id=w37384442 type=app layer=3 bounds=[0,0][1206,2622] focused]",
+            "- @e1 Window app-id=\"com.example.demo\" [0,0][1206,2622]",
+            "  - @e2 Button text=\"Send Gift\" [900,2340][1140,2472]",
+            "[window id=w3534077207 type=app layer=1 bounds=[0,0][1206,2622] filtered]",
+        ])
+        XCTAssertEqual(formatted.refs.count, 2)
+        XCTAssertEqual(formatted.refs["@e1"]?.uid, "uid-voice-win")
+        XCTAssertEqual(formatted.refs["@e2"]?.uid, "uid-send-gift")
+        XCTAssertFalse(formatted.tree.contains("Should Not Appear"))
+
+        // Filtered window above an expanded window must NOT consume @e1 before the expanded window.
+        var filteredTop = expandedWindow
+        filteredTop.isFiltered = true
+        var expandedBottom = filteredWindow
+        expandedBottom.isFiltered = false
+        let flipped = CompactTreeFormatter.formatWithRefs(
+            windows: [filteredTop, expandedBottom],
+            screenWidthPt: 402,
+            screenHeightPt: 874,
+            scale: 3,
+            rotation: 0,
+            includeInvisible: false
+        )
+        XCTAssertTrue(flipped.tree.contains("[window id=w37384442 type=app layer=3 bounds=[0,0][1206,2622] focused filtered]"))
+        XCTAssertTrue(flipped.tree.contains("- @e1 Window app-id=\"com.example.demo\" [0,0][1206,2622]"))
+        XCTAssertTrue(flipped.tree.contains("  - @e2 Button text=\"Should Not Appear\""))
+        XCTAssertEqual(flipped.refs.count, 2)
+        XCTAssertEqual(flipped.refs["@e1"]?.uid, "uid-home-win")
+    }
+
+    func testWindowIdZeroAndDuplicateCollisionsGetDeterministicUniqueFallbackIds() {
+        let rect = IosRectPt(x: 0, y: 0, width: 393, height: 852)
+        let dupLow = IosWindowSnapshot(
+            appId: "com.demo.app",
+            type: .app,
+            layer: 1,
+            boundsPt: rect,
+            windowContextID: 555,
+            root: IosUiNode(elementType: "Window", frame: rect)
+        )
+        let dupHigh = IosWindowSnapshot(
+            appId: "com.demo.app",
+            type: .app,
+            layer: 3,
+            boundsPt: rect,
+            windowContextID: 555,
+            root: IosUiNode(elementType: "Window", frame: rect)
+        )
+        let zeroAlertA = IosWindowSnapshot(
+            appId: "com.apple.springboard",
+            type: .system,
+            layer: 100,
+            boundsPt: rect,
+            focused: true,
+            windowContextID: 0,
+            root: IosUiNode(elementType: "Alert", label: "First", frame: rect)
+        )
+        let zeroAlertB = IosWindowSnapshot(
+            appId: "com.apple.springboard",
+            type: .system,
+            layer: 100,
+            boundsPt: rect,
+            focused: true,
+            windowContextID: nil,
+            root: IosUiNode(elementType: "Alert", label: "Second", frame: rect)
+        )
+
+        let tree = formatTree(
+            windows: [dupHigh, zeroAlertA, dupLow, zeroAlertB],
+            screenWidthPt: 393,
+            screenHeightPt: 852,
+            scale: 2,
+            rotation: 0,
+            includeInvisible: false
+        )
+        XCTAssertTrue(tree.contains("[window id=w0_system_100 type=system layer=100"), tree)
+        XCTAssertTrue(tree.contains("[window id=w0_system_100_2 type=system layer=100"), tree)
+        XCTAssertTrue(tree.contains("[window id=w555_2 type=app layer=3"), tree)
+        XCTAssertTrue(tree.contains("[window id=w555 type=app layer=1"), tree)
+    }
+
+    func testZeroAreaPrunableContainerIsExemptAndPreservesVisibleChild() {
+        let screenRect = IosRectPt(x: 0, y: 0, width: 393, height: 852)
+        let zeroCell = IosUiNode(
+            elementType: "Cell",
+            frame: .zero,
+            isVisible: true,
+            children: [
+                IosUiNode(
+                    elementType: "StaticText",
+                    label: "Inside Zero Cell",
+                    frame: IosRectPt(x: 20, y: 200, width: 160, height: 30),
+                    uid: "uid-zero-cell-child"
+                ),
+            ]
+        )
+        let win = IosWindowSnapshot(
+            appId: "com.example.demo",
+            type: .app,
+            layer: 1,
+            boundsPt: screenRect,
+            focused: true,
+            root: IosUiNode(elementType: "Window", frame: screenRect, children: [zeroCell])
+        )
+        let formatted = CompactTreeFormatter.formatWithRefs(
+            windows: [win],
+            screenWidthPt: 393,
+            screenHeightPt: 852,
+            scale: 2,
+            rotation: 0,
+            includeInvisible: false
+        )
+        XCTAssertTrue(formatted.tree.contains("@e1 StaticText text=\"Inside Zero Cell\" [40,400][360,460]"), formatted.tree)
     }
 }

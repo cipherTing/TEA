@@ -35,7 +35,9 @@ class TreeAndTransientTest {
         selected: Boolean = false,
         clipped: Boolean = false,
         clippedEdges: List<String> = emptyList(),
+        offscreen: Boolean = false,
         offscreenDirection: String? = null,
+        visibleToUser: Boolean = true,
         windowMeta: WindowMeta? = null,
         bounds: BoundsBox = BoundsBox(0, 0, 100, 50),
         children: List<UiNode> = emptyList(),
@@ -59,12 +61,14 @@ class TreeAndTransientTest {
         bounds = bounds,
         clipped = clipped,
         clippedEdges = clippedEdges,
+        offscreen = offscreen,
         offscreenDirection = offscreenDirection,
+        visibleToUser = visibleToUser,
         windowMeta = windowMeta,
     ).also { it.children.addAll(children) }
 
     @Test
-    fun `compact tree formats visible hierarchy, escapes quotes and folds offscreen subtrees`() {
+    fun `compact tree formats visible hierarchy, escapes quotes and drops offscreen subtrees by default`() {
         val list = node(
             fullClass = "androidx.recyclerview.widget.RecyclerView",
             id = "com.example.app:id/list",
@@ -79,11 +83,15 @@ class TreeAndTransientTest {
                     text = "账号安全",
                     clickable = true,
                     bounds = BoundsBox.EMPTY,
+                    offscreen = true,
+                    offscreenDirection = "below",
                 ),
                 node(
                     desc = "退出登录",
                     clickable = true,
                     bounds = BoundsBox.EMPTY,
+                    offscreen = true,
+                    offscreenDirection = "below",
                 ),
             ),
         )
@@ -106,7 +114,7 @@ class TreeAndTransientTest {
             height = 2400,
             rotation = 0,
             roots = mutableListOf(save, moreOptions, list),
-            collapseOffscreen = true,
+            includeInvisible = false,
         )
         assertTrue(rendered.startsWith("[1080x2400 rotation=0]\n- Button "))
         assertFalse(rendered.contains("[transient:"))
@@ -115,26 +123,63 @@ class TreeAndTransientTest {
         assertTrue(rendered.contains("""- Button app-id="com.example.app" text="保存" id="com.example.app:id/btn_save" clickable disabled [900,80][1040,160]"""))
         assertTrue(rendered.contains("""- ImageButton app-id="com.example.app" label="More options" clickable [980,180][1060,260]"""))
         assertTrue(rendered.contains("""  - TextView text="Line 1\n\"Quoted\"" clickable [0,220][1080,360]"""))
-        assertTrue(rendered.contains("""  ... off-screen (2): "账号安全", "退出登录""""))
+        assertFalse(rendered.contains("... off-screen"))
+        assertFalse(rendered.contains("账号安全"))
+        assertFalse(rendered.contains("退出登录"))
         assertFalse(rendered.contains("<hierarchy"))
     }
 
     @Test
-    fun `match dump keeps offscreen nodes explicit for find_elements`() {
-        val offscreen = node(text = "退出登录", clickable = true, bounds = BoundsBox.EMPTY)
-        val tags = TreeDumper.computeTags(listOf(offscreen))
-        val rendered = TreeDumper.formatCompactTree(
+    fun `includeInvisible retains offscreen and non-visible nodes with explicit flags`() {
+        val offscreen = node(
+            text = "退出登录",
+            clickable = true,
+            bounds = BoundsBox.EMPTY,
+            offscreen = true,
+            offscreenDirection = "below",
+        )
+        val invisibleInBounds = node(
+            text = "隐藏Tab",
+            clickable = true,
+            bounds = BoundsBox(0, 200, 500, 320),
+            visibleToUser = false,
+        )
+        val bothInvisibleAndOffscreen = node(
+            text = "隐藏屏外项",
+            bounds = BoundsBox.EMPTY,
+            offscreen = true,
+            offscreenDirection = "right",
+            visibleToUser = false,
+        )
+        val root = node(
+            fullClass = "android.widget.FrameLayout",
+            clickable = true,
+            bounds = BoundsBox(0, 0, 1080, 2400),
+            children = listOf(offscreen, invisibleInBounds, bothInvisibleAndOffscreen),
+        )
+        val defaultTree = TreeDumper.renderPreparedTree(
             width = 1080,
             height = 2400,
             rotation = 0,
-            roots = listOf(offscreen),
-            tags = tags,
-            collapseOffscreen = false,
+            roots = mutableListOf(root),
+            includeInvisible = false,
         )
-        assertTrue(rendered.contains("""- TextView app-id="com.example.app" text="退出登录" clickable [0,0][0,0]"""))
-        assertFalse(rendered.contains("package="))
-        assertFalse(rendered.contains("content-desc="))
-        assertFalse(rendered.contains("off-screen"))
+        assertFalse(defaultTree.contains("退出登录"))
+        assertFalse(defaultTree.contains("隐藏Tab"))
+        assertFalse(defaultTree.contains("隐藏屏外项"))
+        assertFalse(defaultTree.contains("... off-screen"))
+
+        val expanded = TreeDumper.renderPreparedTree(
+            width = 1080,
+            height = 2400,
+            rotation = 0,
+            roots = mutableListOf(root),
+            includeInvisible = true,
+        )
+        assertTrue(expanded, expanded.contains("""  - TextView text="退出登录" clickable offscreen=below [0,0][0,0]"""))
+        assertTrue(expanded, expanded.contains("""  - TextView text="隐藏Tab" clickable invisible [0,200][500,320]"""))
+        assertTrue(expanded, expanded.contains("""  - TextView text="隐藏屏外项" invisible offscreen=right [0,0][0,0]"""))
+        assertFalse(expanded.contains("... off-screen"))
     }
 
     @Test
@@ -286,7 +331,7 @@ class TreeAndTransientTest {
     @Test
     fun `window label formatter filters system chrome and layout noise while keeping dialogs`() {
         assertNull(TransientBuffer.formatWindowChangeLabel("com.android.systemui", "com.android.systemui.statusbar.phone.PhoneStatusBarView", null))
-        assertNull(TransientBuffer.formatWindowChangeLabel("com.bytedance.android.doubaoime", "android.inputmethodservice.SoftInputWindow", null))
+        assertNull(TransientBuffer.formatWindowChangeLabel("com.example.ime", "android.inputmethodservice.SoftInputWindow", null))
         assertNull(TransientBuffer.formatWindowChangeLabel("com.demo", "android.widget.FrameLayout", null))
         assertEquals(
             "com.android.permissioncontroller.GrantPermissionsActivity (\"允许录音？\")",
@@ -343,16 +388,27 @@ class TreeAndTransientTest {
             height = 2400,
             rotation = 0,
             roots = mutableListOf(wrapper),
-            collapseOffscreen = true,
+            includeInvisible = false,
         )
         assertFalse(rendered.contains("scroll="))
         assertFalse(rendered.contains("scrollable"))
         assertFalse(rendered.contains("RecyclerView"))
         assertTrue(rendered.contains("ImageView clickable clipped=right [980,810][1080,890]"))
         assertTrue(rendered.contains("""TextView text="半露出项" clipped=bottom [20,2140][600,2200]"""))
-        assertTrue(rendered.contains("""  ... off-screen below (1): "屏下评论""""))
-        assertTrue(rendered.contains("""  ... off-screen right (1): "右侧入口""""))
+        assertFalse(rendered.contains("... off-screen"))
+        assertFalse(rendered.contains("屏下评论"))
+        assertFalse(rendered.contains("右侧入口"))
         assertFalse(rendered.contains("occluded-by="))
+
+        val expanded = TreeDumper.renderPreparedTree(
+            width = 1080,
+            height = 2400,
+            rotation = 0,
+            roots = mutableListOf(wrapper),
+            includeInvisible = true,
+        )
+        assertTrue(expanded, expanded.contains("""TextView text="屏下评论" offscreen=below [0,0][0,0]"""))
+        assertTrue(expanded, expanded.contains("""TextView text="右侧入口" offscreen=right [0,0][0,0]"""))
     }
 
     @Test
@@ -370,7 +426,7 @@ class TreeAndTransientTest {
             height = 2756,
             rotation = 0,
             roots = mutableListOf(normalRoot),
-            collapseOffscreen = true,
+            includeInvisible = false,
         )
         assertFalse(normalRendered.contains("[window "))
 
@@ -388,7 +444,7 @@ class TreeAndTransientTest {
             height = 2756,
             rotation = 0,
             roots = mutableListOf(dialogRoot),
-            collapseOffscreen = true,
+            includeInvisible = false,
         )
         assertFalse(singleDialogRendered.contains("[window "))
         assertFalse(singleDialogRendered.contains("overlay"))
@@ -406,7 +462,7 @@ class TreeAndTransientTest {
             height = 2756,
             rotation = 0,
             roots = mutableListOf(statusBarRoot, dialogRoot, normalRoot),
-            collapseOffscreen = true,
+            includeInvisible = false,
         )
         val statusIdx = multiRendered.indexOf("[window type=system layer=30 bounds=[0,0][1268,156]]\n")
         val dialogIdx = multiRendered.indexOf("[window type=app layer=22 bounds=[611,279][1113,416] focused]\n")
@@ -548,7 +604,7 @@ class TreeAndTransientTest {
             height = 2756,
             rotation = 0,
             roots = mutableListOf(root),
-            collapseOffscreen = false,
+            includeInvisible = true,
         )
         assertTrue(rendered.contains("- ViewGroup"))
         assertFalse(rendered.contains("FrameLayout"))
@@ -682,7 +738,7 @@ class TreeAndTransientTest {
             height = 2400,
             rotation = 0,
             roots = mutableListOf(win2, win1),
-            collapseOffscreen = true,
+            includeInvisible = true,
         )
 
         // TextView text="登录" at [100,500][980,620] appears ONCE in win2 and ONCE in win1 (ghost dropped -> total 2).
@@ -694,8 +750,9 @@ class TreeAndTransientTest {
         assertTrue(rendered.contains("""- TextView text="登录" id="com.example.app:id/login" clickable [100,700][980,820]"""))
         // Different widget class at identical bounds survives.
         assertTrue(rendered.contains("""- Button text="登录" id="com.example.app:id/login" clickable [100,500][980,620]"""))
-        // Off-screen empty-bounds nodes keep full count of 2.
-        assertTrue(rendered.contains("""... off-screen below (2): "更多""""))
+        // Off-screen empty-bounds nodes are not collapsed into each other under includeInvisible=true.
+        val offscreenLine = """- TextView text="更多" offscreen=below [0,0][0,0]"""
+        assertEquals(2, rendered.lines().count { it.trim() == offscreenLine })
     }
 
     @Test
@@ -723,18 +780,28 @@ class TreeAndTransientTest {
             bounds = BoundsBox(0, 100, 1080, 2200),
             children = listOf(
                 node(text = "Visible", bounds = BoundsBox(0, 120, 1080, 240)),
-                node(text = longCaption, bounds = BoundsBox.EMPTY, offscreenDirection = "below"),
+                node(text = longCaption, bounds = BoundsBox.EMPTY, offscreen = true, offscreenDirection = "below"),
             ),
         )
-        val rendered = TreeDumper.renderPreparedTree(
+        val defaultRendered = TreeDumper.renderPreparedTree(
             width = 1080,
             height = 2400,
             rotation = 0,
             roots = mutableListOf(list),
-            collapseOffscreen = true,
+            includeInvisible = false,
         )
-        assertTrue(rendered.contains("""... off-screen below (1): "$longCaption""""))
-        assertFalse(rendered.contains("…"))
+        assertFalse(defaultRendered.contains("... off-screen"))
+        assertFalse(defaultRendered.contains(longCaption))
+
+        val expandedRendered = TreeDumper.renderPreparedTree(
+            width = 1080,
+            height = 2400,
+            rotation = 0,
+            roots = mutableListOf(list),
+            includeInvisible = true,
+        )
+        assertTrue(expandedRendered.contains("""TextView text="$longCaption" offscreen=below [0,0][0,0]"""))
+        assertFalse(expandedRendered.contains("…"))
     }
 
     @Test
@@ -760,7 +827,7 @@ class TreeAndTransientTest {
             height = 2400,
             rotation = 0,
             roots = mutableListOf(buttonContainer),
-            collapseOffscreen = true,
+            includeInvisible = false,
         )
         assertFalse(rendered.contains("[Icon]"))
         assertTrue(rendered.contains("- ImageView [60,220][120,280]"))
@@ -819,7 +886,7 @@ class TreeAndTransientTest {
             height = 2400,
             rotation = 0,
             roots = mutableListOf(root),
-            collapseOffscreen = true,
+            includeInvisible = false,
         )
         assertFalse(rendered.contains("LinearLayout"))
         assertTrue(rendered.contains("""  - RecyclerView id="com.example.app:id/feed" [0,100][1080,2200]"""))
@@ -860,7 +927,7 @@ class TreeAndTransientTest {
             listOf(
                 "[1080x2400 rotation=90]",
                 """- LinearLayout app-id="com.example.app" id="com.example.app:id/card" clickable [20,200][1060,420]""",
-                """- TextView app-id="com.example.app" text="退出登录" clickable [0,0][0,0]""",
+                """- TextView app-id="com.example.app" text="退出登录" clickable offscreen=below [0,0][0,0]""",
             ).joinToString("\n"),
             rendered,
         )
@@ -883,8 +950,58 @@ class TreeAndTransientTest {
             height = 2400,
             rotation = 0,
             roots = mutableListOf(root),
-            collapseOffscreen = true,
+            includeInvisible = false,
         )
         assertEquals(2, rendered.lines().count { it.trim() == "- ImageView [40,40][120,120]" })
+    }
+
+    @Test
+    fun `includeInvisible formats bare offscreen when direction is null and omits unmeasured 0x0 nodes in default mode`() {
+        val empty = BoundsBox(0, 0, 0, 0)
+        val root = node(
+            fullClass = "android.widget.FrameLayout",
+            bounds = BoundsBox(0, 0, 1080, 2400),
+            children = listOf(
+                node(
+                    fullClass = "android.widget.TextView",
+                    text = "Bare Offscreen",
+                    bounds = empty,
+                    offscreen = true,
+                    offscreenDirection = null,
+                ),
+                node(
+                    fullClass = "android.widget.TextView",
+                    text = "Unmeasured",
+                    bounds = empty,
+                    offscreen = false,
+                    clipped = false,
+                ),
+                node(
+                    fullClass = "android.widget.TextView",
+                    text = "Visible",
+                    bounds = BoundsBox(20, 100, 200, 160),
+                ),
+            ),
+        )
+        val defaultTree = TreeDumper.renderPreparedTree(
+            width = 1080,
+            height = 2400,
+            rotation = 0,
+            roots = mutableListOf(root),
+            includeInvisible = false,
+        )
+        assertTrue(defaultTree.contains("""text="Visible""""))
+        assertFalse(defaultTree.contains("Bare Offscreen"))
+        assertFalse(defaultTree.contains("Unmeasured"))
+
+        val withInv = TreeDumper.renderPreparedTree(
+            width = 1080,
+            height = 2400,
+            rotation = 0,
+            roots = mutableListOf(root),
+            includeInvisible = true,
+        )
+        assertTrue("Expected bare offscreen token when direction is null:\n$withInv", withInv.contains("""- TextView text="Bare Offscreen" offscreen [0,0][0,0]"""))
+        assertTrue("Expected unmeasured 0x0 node emitted under includeInvisible=true:\n$withInv", withInv.contains("""- TextView text="Unmeasured" [0,0][0,0]"""))
     }
 }

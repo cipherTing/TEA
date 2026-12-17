@@ -492,7 +492,7 @@ class HelperApiTest {
     }
 
     @Test
-    fun `tree is passed through as plain text and forwards system query flag`() = testApplication {
+    fun `tree is passed through as plain text and forwards system and invisible query flags`() = testApplication {
         TokenStore.set("t0")
         application { helperApi(okExecutor) }
 
@@ -508,11 +508,27 @@ class HelperApiTest {
         val trueRes = client.get("/tree?system=true") { header("X-Tea-Token", "t0") }
         assertEquals(HttpStatusCode.OK, trueRes.status)
 
+        val invRes = client.get("/tree?invisible=1") { header("X-Tea-Token", "t0") }
+        assertEquals(HttpStatusCode.OK, invRes.status)
+
+        val invFalseRes = client.get("/tree?invisible=0") { header("X-Tea-Token", "t0") }
+        assertEquals(HttpStatusCode.OK, invFalseRes.status)
+
+        val invFalseWordRes = client.get("/tree?invisible=false") { header("X-Tea-Token", "t0") }
+        assertEquals(HttpStatusCode.OK, invFalseWordRes.status)
+
+        val bothRes = client.get("/tree?system=1&invisible=true") { header("X-Tea-Token", "t0") }
+        assertEquals(HttpStatusCode.OK, bothRes.status)
+
         assertEquals(
             listOf(
-                HelperCommand.DumpTree(includeSystem = false),
-                HelperCommand.DumpTree(includeSystem = true),
-                HelperCommand.DumpTree(includeSystem = true),
+                HelperCommand.DumpTree(includeSystem = false, includeInvisible = false),
+                HelperCommand.DumpTree(includeSystem = true, includeInvisible = false),
+                HelperCommand.DumpTree(includeSystem = true, includeInvisible = false),
+                HelperCommand.DumpTree(includeSystem = false, includeInvisible = true),
+                HelperCommand.DumpTree(includeSystem = false, includeInvisible = false),
+                HelperCommand.DumpTree(includeSystem = false, includeInvisible = false),
+                HelperCommand.DumpTree(includeSystem = true, includeInvisible = true),
             ),
             okExecutor.seen,
         )

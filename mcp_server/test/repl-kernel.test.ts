@@ -42,6 +42,7 @@ interface MockDeviceHarness {
   pollSystemCalls: Array<{ baselinePage: string | null }>;
   pageCalls: number;
   treeCalls: number;
+  treeArgs: Array<{ system: boolean; opts?: { includeInvisible?: boolean; windows?: string[] } }>;
   displayMetricsCalls: number;
   displayMetrics: { width: number; height: number } | null;
   readOrder: Array<"page" | "tree">;
@@ -84,6 +85,7 @@ function createMockHarness(): MockDeviceHarness {
     pollSystemCalls: [],
     pageCalls: 0,
     treeCalls: 0,
+    treeArgs: [],
     displayMetricsCalls: 0,
     displayMetrics: { width: 1080, height: 2400 },
     readOrder: [],
@@ -146,8 +148,9 @@ function createMockHarness(): MockDeviceHarness {
       }
       return state.currentPage;
     },
-    async tree(): Promise<{ tree: string }> {
+    async tree(_c, system, opts): Promise<{ tree: string }> {
       state.treeCalls += 1;
+      state.treeArgs.push({ system, opts });
       state.readOrder.push("tree");
       if (state.treeDelayMs > 0) {
         await new Promise((r) => setTimeout(r, state.treeDelayMs));
@@ -3979,7 +3982,8 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       const out1 = textOf(run1);
 
       // timeline: must render full isAccessibilityReady detail & full fallback action labels (never truncated!)
-      expect(out1).toContain(`ready=false (${longReadyDetail})`);
+      expect(out1).toContain(longReadyDetail);
+      expect(out1).toMatch(/ready=false \(Target app 'com\.example\.heavyapp' is still not ready \(elapsed \d+\.\ds since first check, \d+\.\ds remaining before run timeout; /);
       expect(out1).toContain(`click(ref=${JSON.stringify(longInvalidRef)})`);
       expect(out1).toContain(`click(text=${JSON.stringify(longSelectorText)})`);
       expect(out1).not.toContain("...(truncated, total");
@@ -4030,9 +4034,18 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
         longInspectLineD,
       ]);
 
-      // isAccessibilityReady trace result verbatim
+      // isAccessibilityReady trace result preserves underlying detail verbatim alongside elapsedMs & remainingMs
       const readyRow = rows.find((r) => r.op === "isAccessibilityReady")!;
-      expect((readyRow.result as { detail?: string }).detail).toBe(longReadyDetail);
+      const readyResult = readyRow.result as {
+        ready?: boolean;
+        elapsedMs?: number;
+        remainingMs?: number;
+        detail?: string;
+      };
+      expect(readyResult.ready).toBe(false);
+      expect(typeof readyResult.elapsedMs).toBe("number");
+      expect(typeof readyResult.remainingMs).toBe("number");
+      expect(readyResult.detail).toContain(longReadyDetail);
 
       // Long args + warning + result.detail + result.warning verbatim
       const listRow = rows.find((r) => r.op === "listApps")!;
@@ -4623,6 +4636,392 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(uiSignalsCalls).toBe(0);
       expect(textOf(scriptTimeoutRes)).toContain("SIGABRT after script timeout");
       expect(textOf(scriptTimeoutRes)).toContain("Watchdog scene-update hang");
+    } finally {
+      await server.dispose();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it("supports iOS-only uiTree({ windows }) forwarding/validation, rejects windows on Android, and logs windows in trace and timeline", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-uitree-windows-"));
+    const androidHarness = createMockHarness();
+    const iosTreeCalls: Array<{ system?: boolean; opts?: { windows?: readonly string[] } }> = [];
+    const iosBase = createMockHarness();
+    const iosProvider: DeviceProvider = {
+      ...iosBase.provider,
+      platform: "ios-simulator",
+      capabilities: () => ({
+        platform: "ios-simulator",
+        supportedKeys: ["home", "enter", "backspace"],
+        supportsAppEntry: false,
+        supportsInputAppend: false,
+        supportsElementRef: true,
+      }),
+      tree: async (_c, system, opts) => {
+        iosTreeCalls.push({ system, opts });
+        if (opts?.windows) {
+          return {
+            tree: [
+              "[1206x2622 rotation=0]",
+              "[window id=w37384442 type=app layer=3 bounds=[0,0][1206,2622] focused]",
+              '- @e1 Window app-id="com.example.demo" [0,0][1206,2622]',
+              '  - @e2 Button text="Gift" [900,2300][1050,2450]',
+              "[window id=w3534077207 type=app layer=1 bounds=[0,0][1206,2622] filtered]",
+            ].join("\n"),
+            page: "com.example.demo",
+          };
+        }
+        return {
+          tree: [
+            "[1206x2622 rotation=0]",
+            "[window id=w37384442 type=app layer=3 bounds=[0,0][1206,2622] focused]",
+            '- @e1 Window app-id="com.example.demo" [0,0][1206,2622]',
+            '  - @e2 Button text="Gift" [900,2300][1050,2450]',
+            "[window id=w3534077207 type=app layer=1 bounds=[0,0][1206,2622]]",
+            '- @e3 Window app-id="com.example.demo" [0,0][1206,2622]',
+            '  - @e4 StaticText text="Background Feed" [40,200][400,260]',
+          ].join("\n"),
+          page: "com.example.demo",
+        };
+      },
+    };
+
+    const server = new TeaServer({
+      sessions: new SessionManager((platform) =>
+        platform === "android" ? androidHarness.provider : iosProvider,
+      ),
+    });
+    const tools = createDirectToolHandlers(server);
+
+    try {
+      // 1. Android rejects `windows` with invalid_argument and never leaks `windows` in Allowed keys
+      await tools.get("preflight")!({
+        platform: "android",
+        goal: "Verify Android rejects uiTree windows filter",
+        workspace_root: tmp,
+      });
+      const androidRes = await tools.get("tea_run_code")!({
+        description: "Verify Android rejects uiTree windows and preserves Allowed keys",
+        code: `
+          const cap = async (fn: () => Promise<unknown>) => {
+            try { await fn(); return { code: "NO_ERR", msg: "" }; }
+            catch (e) { const err = e as Error & { code?: string }; return { code: err.code ?? "", msg: err.message }; }
+          };
+          inspect(JSON.stringify({
+            withIds: await cap(() => (tea.uiTree as any)({ windows: ["w1"] })),
+            withEmpty: await cap(() => (tea.uiTree as any)({ windows: [] })),
+            withNull: await cap(() => (tea.uiTree as any)({ windows: null })),
+            unknownKey: await cap(() => (tea.uiTree as any)({ bogus: true })),
+          }));
+        `,
+      });
+      expect(androidRes.isError, textOf(androidRes)).toBe(false);
+      const androidOut = textOf(androidRes);
+      const androidJson = JSON.parse(/inspect\s+(\{.*\})/.exec(androidOut)![1]!) as Record<
+        string,
+        { code: string; msg: string }
+      >;
+      expect(androidJson.withIds!.code).toBe("invalid_argument");
+      expect(androidJson.withIds!.msg).toContain("only supported on iOS");
+      expect(androidJson.withEmpty!.code).toBe("invalid_argument");
+      expect(androidJson.withEmpty!.msg).toContain("only supported on iOS");
+      expect(androidJson.withNull!.code).toBe("invalid_argument");
+      expect(androidJson.withNull!.msg).toContain("only supported on iOS");
+      expect(androidJson.unknownKey!.code).toBe("invalid_argument");
+      expect(androidJson.unknownKey!.msg).toContain("Allowed keys: includeSystemUi, includeInvisible.");
+      expect(androidHarness.treeCalls).toBe(0);
+
+      // Android accepts includeInvisible and forwards it cleanly
+      const androidInvRes = await tools.get("tea_run_code")!({
+        description: "Verify Android uiTree includeInvisible option",
+        code: `
+          const badInv = await (async () => {
+            try { await (tea.uiTree as any)({ includeInvisible: "yes" }); return "NO_ERR"; }
+            catch (e) { return (e as { code?: string }).code ?? "ERR"; }
+          })();
+          const snap = await tea.uiTree({ includeInvisible: true });
+          const snapDefault = await tea.uiTree({ includeInvisible: false });
+          inspect({ badInv, hasTree: snap.tree.length > 0 && snapDefault.tree.length > 0 });
+        `,
+      });
+      expect(androidInvRes.isError, textOf(androidInvRes)).toBe(false);
+      expect(textOf(androidInvRes)).toContain("badInv: 'invalid_argument'");
+      expect(textOf(androidInvRes)).toContain("includeInvisible=true");
+      expect(androidHarness.treeCalls).toBe(2);
+      expect(androidHarness.treeArgs).toEqual([
+        { system: false, opts: { includeInvisible: true } },
+        { system: false, opts: undefined },
+      ]);
+
+      // 2. iOS supports uiTree({ windows }), trims/dedupes IDs, validates bad inputs, and parses filtered windows in sandbox
+      const preIos = await tools.get("preflight")!({
+        platform: "ios-simulator",
+        goal: "Verify iOS uiTree windows filtering and validation",
+        workspace_root: tmp,
+      });
+      expect(preIos.isError).toBeFalsy();
+      const { traceFile } = extractPreflightPaths(preIos);
+
+      const iosRes = await tools.get("tea_run_code")!({
+        description: "Verify iOS uiTree windows forwarding, sandbox parseTree, and validation",
+        code: `
+          const cap = async (fn: () => Promise<unknown>) => {
+            try { await fn(); return "NO_ERR"; }
+            catch (e) { return (e as { code?: string }).code ?? "ERR"; }
+          };
+          const errs = {
+            emptyArr: await cap(() => tea.uiTree({ windows: [] } as any)),
+            emptyStr: await cap(() => tea.uiTree({ windows: [""] } as any)),
+            blankStr: await cap(() => tea.uiTree({ windows: ["   "] } as any)),
+            commaInId: await cap(() => tea.uiTree({ windows: ["w1,w2"] } as any)),
+            spaceInId: await cap(() => tea.uiTree({ windows: ["w1 w2"] } as any)),
+            numInArr: await cap(() => tea.uiTree({ windows: [123] } as any)),
+            notArr: await cap(() => tea.uiTree({ windows: "w37384442" } as any)),
+            nullWin: await cap(() => tea.uiTree({ windows: null } as any)),
+            badSys: await cap(() => tea.uiTree({ includeSystemUi: "yes" } as any)),
+            badInv: await cap(() => tea.uiTree({ includeInvisible: "yes" } as any)),
+            unknownKey: await cap(() => tea.uiTree({ foo: 1 } as any)),
+          };
+
+          const fullSnap = await tea.uiTree();
+          const fullTree = parseTree(fullSnap);
+          const filteredSnap = await tea.uiTree({
+            includeSystemUi: true,
+            includeInvisible: true,
+            windows: [" w37384442 ", "w12345", "w37384442"],
+          });
+          const filteredTree = parseTree(filteredSnap);
+          inspect({
+            errs,
+            fullWinIds: fullTree.windows.map((w) => ({ id: w.id, filtered: w.filtered, roots: w.roots.length })),
+            filteredWinIds: filteredTree.windows.map((w) => ({ id: w.id, filtered: w.filtered, roots: w.roots.length })),
+          });
+        `,
+      });
+      expect(iosRes.isError, textOf(iosRes)).toBe(false);
+      const iosOut = textOf(iosRes);
+      for (const k of [
+        "emptyArr",
+        "emptyStr",
+        "blankStr",
+        "commaInId",
+        "spaceInId",
+        "numInArr",
+        "notArr",
+        "nullWin",
+        "badSys",
+        "badInv",
+        "unknownKey",
+      ]) {
+        expect(iosOut).toContain(`${k}: 'invalid_argument'`);
+      }
+      expect(iosOut).toContain("id: 'w37384442', filtered: false, roots: 1");
+      expect(iosOut).toContain("id: 'w3534077207', filtered: true, roots: 0");
+      expect(iosOut).toContain("includeInvisible=true, windows=w37384442,w12345");
+      expect(iosTreeCalls).toEqual([
+        { system: false, opts: undefined },
+        { system: true, opts: { includeInvisible: true, windows: ["w37384442", "w12345"] } },
+      ]);
+
+      const traceRows = fs
+        .readFileSync(path.join(tmp, traceFile), "utf8")
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l) as Record<string, unknown>);
+      const okUiTrees = traceRows.filter((r) => r.op === "uiTree" && r.ok === true);
+      expect(okUiTrees).toHaveLength(2);
+      expect(okUiTrees[0]!.args).toEqual({ includeSystemUi: false });
+      expect(okUiTrees[1]!.args).toEqual({
+        includeSystemUi: true,
+        includeInvisible: true,
+        windows: ["w37384442", "w12345"],
+      });
+    } finally {
+      await server.dispose();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it("reports isAccessibilityReady elapsedMs, remainingMs, and formatted detail across launch, fallback, ready=true, closeApp, and direct kernel scope", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-ios-ready-timing-"));
+    let readyFlag = false;
+    let returnedApp: string | null = null;
+    let rawDetail: string | undefined = "accessibility server is not ready yet.";
+    const iosBase = createMockHarness();
+    const iosProvider: DeviceProvider = {
+      ...iosBase.provider,
+      platform: "ios-simulator",
+      capabilities: () => ({
+        platform: "ios-simulator",
+        supportedKeys: ["home", "enter", "backspace"],
+        supportsAppEntry: false,
+        supportsInputAppend: false,
+        supportsElementRef: true,
+      }),
+      launch: async (_c, appId) => appId,
+      stop: async () => {},
+      isAccessibilityReady: async (_c, targetAppId) => {
+        if (readyFlag) {
+          return { ready: true, app: targetAppId ?? returnedApp ?? "com.example.demo" };
+        }
+        return {
+          ready: false,
+          app: returnedApp,
+          ...(rawDetail !== undefined ? { detail: rawDetail } : {}),
+        };
+      },
+    };
+
+    const server = new TeaServer({
+      sessions: new SessionManager(() => iosProvider),
+    });
+    const tools = createDirectToolHandlers(server);
+
+    try {
+      const pre = await tools.get("preflight")!({
+        platform: "ios-simulator",
+        goal: "Verify isAccessibilityReady elapsedMs/remainingMs/detail lifecycle",
+        workspace_root: tmp,
+      });
+      expect(pre.isError).toBeFalsy();
+
+      // 1. After openApp(appId): tracks elapsedMs since launch + remainingMs from run timeout_ms + collapses timeline with timing
+      const launchRun = await tools.get("tea_run_code")!({
+        description: "Open app and poll isAccessibilityReady twice while not ready",
+        timeout_ms: 15_000,
+        code: `
+          await tea.openApp("com.example.demo");
+          await new Promise((r) => setTimeout(r, 120));
+          const p1 = await tea.isAccessibilityReady("com.example.demo");
+          await new Promise((r) => setTimeout(r, 120));
+          const p2 = await tea.isAccessibilityReady("com.example.demo");
+          inspect(JSON.stringify({ p1, p2 }));
+        `,
+      });
+      expect(launchRun.isError, textOf(launchRun)).toBe(false);
+      const launchOut = textOf(launchRun);
+      const launchJson = JSON.parse(/inspect\s+(\{.*\})/.exec(launchOut)![1]!) as {
+        p1: { ready: boolean; app: string | null; elapsedMs: number; remainingMs: number; detail: string };
+        p2: { ready: boolean; app: string | null; elapsedMs: number; remainingMs: number; detail: string };
+      };
+      expect(launchJson.p1.ready).toBe(false);
+      expect(Number.isInteger(launchJson.p1.elapsedMs)).toBe(true);
+      expect(launchJson.p1.elapsedMs).toBeGreaterThanOrEqual(100);
+      expect(Number.isInteger(launchJson.p1.remainingMs)).toBe(true);
+      expect(launchJson.p1.remainingMs).toBeGreaterThan(0);
+      expect(launchJson.p1.remainingMs).toBeLessThanOrEqual(15_000);
+      expect(launchJson.p1.detail).toMatch(
+        /^Target app 'com\.example\.demo' is still not ready \(elapsed \d+\.\ds since launch, \d+\.\ds remaining before run timeout; accessibility server is not ready yet\)\.$/,
+      );
+      expect(launchJson.p2.elapsedMs).toBeGreaterThanOrEqual(launchJson.p1.elapsedMs + 80);
+      expect(launchJson.p2.remainingMs).toBeLessThanOrEqual(launchJson.p1.remainingMs);
+      expect(launchOut).toMatch(
+        /isAccessibilityReady x2 ready=false \(\d+\.\ds\) \[elapsed \d+\.\ds, \d+\.\ds remaining\]/,
+      );
+
+      // 2. Fallback without openApp + foreground fallback when app is null
+      const fallbackRun = await tools.get("tea_run_code")!({
+        description: "Poll unlaunched app and anonymous foreground app",
+        timeout_ms: 20_000,
+        code: `
+          const f1 = await tea.isAccessibilityReady("com.example.OtherApp");
+          await new Promise((r) => setTimeout(r, 120));
+          const f2 = await tea.isAccessibilityReady("com.example.OtherApp");
+          const anon = await tea.isAccessibilityReady();
+          inspect(JSON.stringify({ f1, f2, anon }));
+        `,
+      });
+      expect(fallbackRun.isError, textOf(fallbackRun)).toBe(false);
+      const fallbackJson = JSON.parse(/inspect\s+(\{.*\})/.exec(textOf(fallbackRun))![1]!) as {
+        f1: { elapsedMs: number; remainingMs: number; detail: string };
+        f2: { elapsedMs: number; remainingMs: number; detail: string };
+        anon: { elapsedMs: number; remainingMs: number; detail: string };
+      };
+      expect(fallbackJson.f1.elapsedMs).toBeLessThan(50);
+      expect(fallbackJson.f1.detail).toContain("Target app 'com.example.OtherApp' is still not ready (elapsed");
+      expect(fallbackJson.f1.detail).toContain("since first check");
+      expect(fallbackJson.f1.detail).toContain("remaining before run timeout");
+      expect(fallbackJson.f2.elapsedMs).toBeGreaterThanOrEqual(100);
+      expect(fallbackJson.f2.detail).toContain("since first check");
+      expect(fallbackJson.anon.detail).toMatch(
+        /^Foreground app is still not ready \(elapsed \d+\.\ds since first check, \d+\.\ds remaining before run timeout; accessibility server is not ready yet\)\.$/,
+      );
+
+      // 3. Cleared on ready=true (and ready=true omits elapsedMs/remainingMs); subsequent ready=false starts fresh
+      readyFlag = true;
+      const readyRes = await tools.get("tea_run_code")!({
+        description: "Verify ready=true omits timing and clears tracker",
+        code: `
+          const r = await tea.isAccessibilityReady("com.example.demo");
+          inspect(JSON.stringify(r));
+        `,
+      });
+      expect(readyRes.isError, textOf(readyRes)).toBe(false);
+      const readyObj = JSON.parse(/inspect\s+(\{.*\})/.exec(textOf(readyRes))![1]!) as Record<string, unknown>;
+      expect(readyObj).toEqual({ ready: true, app: "com.example.demo" });
+
+      readyFlag = false;
+      const afterReadyRes = await tools.get("tea_run_code")!({
+        description: "Verify post-ready false starts fresh probe timer",
+        code: `
+          const r = await tea.isAccessibilityReady("com.example.demo");
+          inspect(JSON.stringify(r));
+        `,
+      });
+      expect(afterReadyRes.isError, textOf(afterReadyRes)).toBe(false);
+      const afterReadyObj = JSON.parse(/inspect\s+(\{.*\})/.exec(textOf(afterReadyRes))![1]!) as {
+        elapsedMs: number;
+        detail: string;
+      };
+      expect(afterReadyObj.elapsedMs).toBeLessThan(50);
+      expect(afterReadyObj.detail).toContain("since first check");
+
+      // 4. Cleared on closeApp(appId)
+      const closeResetRes = await tools.get("tea_run_code")!({
+        description: "Verify closeApp clears launch timestamp",
+        code: `
+          await tea.openApp("com.example.demo");
+          await new Promise((r) => setTimeout(r, 120));
+          const beforeClose = await tea.isAccessibilityReady("com.example.demo");
+          await tea.closeApp("com.example.demo");
+          const afterClose = await tea.isAccessibilityReady("com.example.demo");
+          inspect(JSON.stringify({ beforeClose, afterClose }));
+        `,
+      });
+      expect(closeResetRes.isError, textOf(closeResetRes)).toBe(false);
+      const closeResetJson = JSON.parse(/inspect\s+(\{.*\})/.exec(textOf(closeResetRes))![1]!) as {
+        beforeClose: { elapsedMs: number; detail: string };
+        afterClose: { elapsedMs: number; detail: string };
+      };
+      expect(closeResetJson.beforeClose.elapsedMs).toBeGreaterThanOrEqual(100);
+      expect(closeResetJson.beforeClose.detail).toContain("since launch");
+      expect(closeResetJson.afterClose.elapsedMs).toBeLessThan(50);
+      expect(closeResetJson.afterClose.detail).toContain("since first check");
+
+      // 5. Direct kernel invocation without deadline omits remainingMs; past deadline clamps remainingMs to 0
+      rawDetail = undefined;
+      const noDeadlineRes = (await server.kernel.isAccessibilityReady(["com.example.DirectNoDeadline"])) as Record<
+        string,
+        unknown
+      >;
+      expect(noDeadlineRes.ready).toBe(false);
+      expect(noDeadlineRes.elapsedMs).toBe(0);
+      expect("remainingMs" in noDeadlineRes).toBe(false);
+      expect(noDeadlineRes.detail).toBe(
+        "Target app 'com.example.DirectNoDeadline' is still not ready (elapsed 0.0s since first check).",
+      );
+
+      const pastScope = server.kernel.beginRun(null, undefined, Date.now() - 5000);
+      try {
+        const clampedRes = (await server.kernel.isAccessibilityReady(["com.example.DirectNoDeadline"])) as Record<
+          string,
+          unknown
+        >;
+        expect(clampedRes.remainingMs).toBe(0);
+        expect(String(clampedRes.detail)).toContain("0.0s remaining before run timeout");
+      } finally {
+        server.kernel.endRun(pastScope);
+      }
     } finally {
       await server.dispose();
       fs.rmSync(tmp, { recursive: true, force: true });

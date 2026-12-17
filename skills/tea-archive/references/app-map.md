@@ -118,7 +118,7 @@ app_id: com.example.app
 - [[pages/主页]]：登录后主框架容器页。
 ````
 
-工作目录 `credentials.yaml` 示例（任何档案与报告仅写 `` `credentials.yaml#/...` `` 字段引用路径，字段名含 `~` 写 `~0`，含 `/` 写 `~1`，绝不写明文凭据）：
+工作目录 `credentials.yaml` 示例（档案与报告引用账号使用 `` `credentials.yaml#/...` `` 字段路径，字段名含 `~` 写 `~0`，含 `/` 写 `~1`）：
 
 ```yaml
 example_qa:
@@ -264,7 +264,7 @@ _Avoid_: Client, Buyer, Account
 仅记录跨页面长期成立的声明式契约，**不写日记体流水账**；规则变更就地修订，失效即删；历史临时异常或底层工具绕行严禁入库，只留 `runs/<run_id>/`。
 
 - **`## Invariants`**：跨页面成立的业务守恒规律、核心对象状态迁移边界与生效前提。
-- **`## Roles & Guardrails`**：各账号角色权限边界（账号仅写 `` `credentials.yaml#/...` `` 引用，禁明文）及默认禁止触发的不可逆操作。
+- **`## Roles & Guardrails`**：各账号角色权限边界（账号使用 `` `credentials.yaml#/...` `` 引用）及默认禁止触发的不可逆操作。
 
 ### 4. 消费与分阶段建模
 
@@ -314,7 +314,7 @@ _Avoid_: Client, Buyer, Account
   - 单页迁入下级目录：`--move pages/编辑资料 pages/主页/我的/编辑资料 projects/示例应用-android`
   - 整棵容器子树改名：`--move pages/主页 pages/主框架 projects/示例应用-android`
   - 功能文档改名：`--move features/筛选面板 features/高级筛选 projects/示例应用-android`
-- **文档格式校验**（独立脚本，校验项目目录 `-android`/`-ios` 后缀、目录/路由结构、`domain/` 纯净度（仅允许 `glossary.md` 与 `rules.md`，单层平铺，禁止已废弃的 `notes/` 目录）、YAML 约束、必填 `updated_at`/`source_run`、模板与裸 HTML 规范、Wikilink/锚点/截图完整性、可选 `--run` 下 `result.md`、明文凭据防线，以及项目目录 / `projects/` / `runs/<run_id>/` / 工作区根目录中疑似错放的意外文件或目录 Warning；自动探测工作区 `credentials.yaml` 或通过 `--credentials` 指定凭据文件，命中明文以警告返回 `Warning <file>:<line>: possible plaintext credential leak`；也可单独传 `--run runs/<run_id>` 仅校验 `result.md`）：
+- **文档格式校验**（独立脚本，校验项目目录 `-android`/`-ios` 后缀、目录/路由结构、`domain/` 纯净度（仅允许 `glossary.md` 与 `rules.md`，单层平铺，禁止已废弃的 `notes/` 目录）、YAML 约束、必填 `updated_at`/`source_run`、模板与裸 HTML 规范、Wikilink/锚点/截图完整性、可选 `--run` 下 `result.md`，以及项目目录 / `projects/` / `runs/<run_id>/` / 工作区根目录中疑似错放的意外文件或目录 Warning；也可单独传 `--run runs/<run_id>` 仅校验 `result.md`）：
   ```bash
   python3 <tea-archive_dir>/scripts/check_archive.py projects/<项目名>-<platform> --run runs/<run_id>
   python3 <tea-archive_dir>/scripts/check_archive.py --run runs/<run_id>

@@ -1158,12 +1158,16 @@ describe("IosDeviceProvider", () => {
       });
       const treeRes = await provider.tree(connection, true);
       expect(treeRes.page).toBe("com.example.shop");
+      await provider.tree(connection, false, { windows: ["w37384442"] });
+      await provider.tree(connection, true, { windows: ["w37384442", "w12345"] });
 
       expect(seenPaths).toEqual([
         "/accessibility_ready?app_id=com.example.shop",
         "/tree",
         "/accessibility_ready",
         "/tree?system=1",
+        "/tree?windows=w37384442",
+        "/tree?system=1&windows=w37384442,w12345",
       ]);
     } finally {
       await provider.dispose(connection);

@@ -28,7 +28,7 @@ description: 维护、建档与整理 TEA 的 App 档案（projects/<项目名>-
    - 非 `stub` 且非 `external` 的 `pages/` 页面必须在 `## UI Layout` 对照真实 `trees/` 或 `shots/` 独立裸写 `<div>` 空间线框，禁代码围栏、闭合前禁空行、块内禁 `[[...]]`、严禁压成 2～3 行泛化文字盒。
 4. **原子维护与截图卫生**
    - 新建项目用 `check_archive.py --init`，目录名必须以 `-android` 或 `-ios` 结尾；改名或跨层级迁移一律用 `check_archive.py --move` 原子搬移并全库重写链接，严禁手工 `mv`。
-   - `screenshots/` 仅为参考副本，单页建议 ≤ 3 张并及时清理孤儿图；常规截图直接原图拷入，仅当画面暴露明文密码、密钥或 Token 时遮盖对应区域；档案中引用账号使用 `` `credentials.yaml#/...` ``。
+   - `screenshots/` 仅为参考副本，单页建议 ≤ 3 张并及时清理孤儿图；档案中引用账号使用 `` `credentials.yaml#/...` ``。
 
 ---
 

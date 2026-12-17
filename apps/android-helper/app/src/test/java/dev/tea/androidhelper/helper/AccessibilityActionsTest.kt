@@ -501,35 +501,15 @@ class AccessibilityActionsTest {
     }
 
     @Test
-    fun `hasMatchableGeometry enforces visible bounds when visibleOnly is true and raw bounds otherwise`() {
-        val visible = BoundsBox(10, 20, 200, 100)
-        val offscreenRaw = BoundsBox(10, 2500, 200, 2600)
-        val empty = BoundsBox(0, 0, 0, 0)
-
-        // Visible node (both clipped and raw non-empty): matchable in both modes.
-        assertTrue(hasMatchableGeometry(bounds = visible, rawBounds = visible, visibleOnly = true))
-        assertTrue(hasMatchableGeometry(bounds = visible, rawBounds = visible, visibleOnly = false))
-
-        // Clipped off-screen node (empty clipped bounds, non-empty raw bounds): excluded only when visibleOnly=true.
-        assertFalse(hasMatchableGeometry(bounds = empty, rawBounds = offscreenRaw, visibleOnly = true))
-        assertTrue(hasMatchableGeometry(bounds = empty, rawBounds = offscreenRaw, visibleOnly = false))
-
-        // Unmeasured 0x0 node (both clipped and raw empty): excluded in both modes.
-        assertFalse(hasMatchableGeometry(bounds = empty, rawBounds = empty, visibleOnly = true))
-        assertFalse(hasMatchableGeometry(bounds = empty, rawBounds = empty, visibleOnly = false))
-    }
-
-    @Test
     fun `awaitSelected retries past off-screen candidates until a visible match appears`() = runBlocking {
         val offscreen = FakeMatch("offscreen", 1, "android.widget.Button", "Submit", null, null, BoundsBox(0, 0, 0, 0))
         val visible = FakeMatch("visible", 1, "android.widget.Button", "Submit", null, null, BoundsBox(100, 800, 400, 900))
-        val offscreenRaw = BoundsBox(100, 2500, 400, 2600)
 
         var clock = 0L
         val snapshots = ArrayDeque(
             listOf(
-                listOf(offscreen to offscreenRaw),
-                listOf(offscreen to offscreenRaw, visible to visible.bounds),
+                listOf(offscreen),
+                listOf(offscreen, visible),
             ),
         )
         val selected = AccessibilityActions.awaitSelected(
@@ -540,9 +520,7 @@ class AccessibilityActionsTest {
             sleepMs = { clock += it },
             find = {
                 val rawCandidates = snapshots.removeFirstOrNull().orEmpty()
-                val visibleMatches = rawCandidates
-                    .filter { (match, raw) -> hasMatchableGeometry(match.bounds, raw, visibleOnly = true) }
-                    .map { it.first }
+                val visibleMatches = rawCandidates.filter { !it.bounds.isEmpty }
                 visibleMatches to null
             },
             describeMatch = FakeMatch::describe,

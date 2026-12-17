@@ -106,29 +106,31 @@ final class WindowPartitionerTests: XCTestCase {
             hasBlockingAlert: false
         )
 
-        // Empty HUD shell is pruned; 2 real windows remain with ascending Z layers.
+        // Empty HUD shell (rawIdx=1) is pruned; 2 real windows keep native Z layers 1 and 3.
         XCTAssertEqual(windows.count, 2)
+        XCTAssertEqual(windows[0].id, "w1001")
         XCTAssertEqual(windows[0].layer, 1)
         XCTAssertEqual(windows[0].windowContextID, 1001)
         XCTAssertEqual(windows[0].ownerPid, 420)
         XCTAssertFalse(windows[0].focused)
 
-        XCTAssertEqual(windows[1].layer, 2)
+        XCTAssertEqual(windows[1].id, "w1003")
+        XCTAssertEqual(windows[1].layer, 3)
         XCTAssertEqual(windows[1].windowContextID, 1003)
         XCTAssertEqual(windows[1].ownerPid, 420)
         XCTAssertTrue(windows[1].focused)
 
-        // CompactTreeFormatter emits layer=2 (Voice Room) ABOVE layer=1 (Home).
+        // CompactTreeFormatter emits layer=3 (Voice Room) ABOVE layer=1 (Home) with stable IDs.
         let tree = CompactTreeFormatter.formatWithRefs(
             windows: windows,
             screenWidthPt: 393,
             screenHeightPt: 852,
             scale: 3,
             rotation: 0,
-            collapseOffscreen: true
+            includeInvisible: false
         ).tree
-        let voiceIdx = tree.range(of: "[window type=app layer=2")?.lowerBound
-        let homeIdx = tree.range(of: "[window type=app layer=1")?.lowerBound
+        let voiceIdx = tree.range(of: "[window id=w1003 type=app layer=3")?.lowerBound
+        let homeIdx = tree.range(of: "[window id=w1001 type=app layer=1")?.lowerBound
         XCTAssertNotNil(voiceIdx)
         XCTAssertNotNil(homeIdx)
         XCTAssertLessThan(voiceIdx!, homeIdx!)
@@ -153,10 +155,11 @@ final class WindowPartitionerTests: XCTestCase {
         XCTAssertEqual(matches[1].windowContextID, 1001)
     }
 
-    func testSplitApplicationWindowsKeepsSingleWindowWithoutExtraHeaderAndPrunesOffscreenHardwareKeyboard() {
+    func testSplitApplicationWindowsEmitsSingleWindowHeaderWithDirectWindowRootAndPrunesOffscreenHardwareKeyboard() {
         let mainWindow = IosUiNode(
             elementType: "Window",
             frame: screenRectPt,
+            uid: "uid-main-win",
             ownerPid: 500,
             windowContextID: 2001,
             isMainWindow: true,
@@ -195,18 +198,25 @@ final class WindowPartitionerTests: XCTestCase {
             screenRectPt: screenRectPt
         )
 
-        // Off-screen hardware keyboard window is pruned -> single window -> no extra [window] header.
+        // Off-screen hardware keyboard window is pruned -> single window -> always-on [window id=w2001 ...] with direct Window root.
         XCTAssertEqual(windows.count, 1)
+        XCTAssertEqual(windows[0].id, "w2001")
+        XCTAssertEqual(windows[0].layer, 1)
         XCTAssertEqual(windows[0].windowContextID, 2001)
+        XCTAssertEqual(windows[0].root.elementType, "Window")
         let tree = CompactTreeFormatter.formatWithRefs(
             windows: windows,
             screenWidthPt: 393,
             screenHeightPt: 852,
             scale: 3,
             rotation: 0,
-            collapseOffscreen: true
+            includeInvisible: false
         ).tree
-        XCTAssertFalse(tree.contains("[window "))
+        let lines = tree.split(separator: "\n").map(String.init)
+        XCTAssertEqual(lines[0], "[1179x2556 rotation=0]")
+        XCTAssertEqual(lines[1], "[window id=w2001 type=app layer=1 bounds=[0,0][1179,2556] focused]")
+        XCTAssertEqual(lines[2], "- @e1 Window app-id=\"com.demo.chat\" [0,0][1179,2556]")
+        XCTAssertFalse(tree.contains("- Application "))
         XCTAssertFalse(WindowPartitioner.hasVisibleKeyboard(in: windows, screenWidthPt: 393, screenHeightPt: 852))
     }
 
@@ -264,13 +274,13 @@ final class WindowPartitionerTests: XCTestCase {
             screenHeightPt: 852,
             scale: 3,
             rotation: 0,
-            collapseOffscreen: true
+            includeInvisible: false
         ).tree
         // Real full-screen UIRemoteKeyboardWindow frame must NEVER produce artificial clipped=top!
         XCTAssertFalse(tree.contains("clipped=top"), "UIRemoteKeyboardWindow must not be artificially clipped: \(tree)")
         XCTAssertFalse(tree.contains("type=ime"))
-        XCTAssertTrue(tree.contains("[window type=app layer=2 bounds=[0,0][1179,2556]]"))
-        XCTAssertTrue(tree.contains("[window type=app layer=1 bounds=[0,0][1179,2556] focused]"))
+        XCTAssertTrue(tree.contains("[window id=w3002 type=app layer=2 bounds=[0,0][1179,2556]]"))
+        XCTAssertTrue(tree.contains("[window id=w3001 type=app layer=1 bounds=[0,0][1179,2556] focused]"))
     }
 
     func testHasVisibleKeyboardMirrorsWdaOnScreenKeyCheck() {
@@ -393,5 +403,186 @@ final class WindowPartitionerTests: XCTestCase {
         XCTAssertEqual(alertBlocked.count, 2)
         XCTAssertFalse(alertBlocked[0].focused)
         XCTAssertFalse(alertBlocked[1].focused)
+    }
+
+    func testApplyWindowFilterAutoExpandsFocusedSystemAlertAndFiltersNonMatchingAndSystemBar() {
+        let appMain = IosWindowSnapshot(
+            appId: "com.apple.Maps",
+            type: .app,
+            layer: 1,
+            boundsPt: screenRectPt,
+            focused: false,
+            windowContextID: 1111,
+            root: IosUiNode(
+                elementType: "Window",
+                frame: screenRectPt,
+                uid: "uid-maps-win",
+                children: [
+                    IosUiNode(elementType: "Button", label: "Search", frame: IosRectPt(x: 20, y: 100, width: 100, height: 40), uid: "uid-maps-search"),
+                ]
+            )
+        )
+        let appSheet = IosWindowSnapshot(
+            appId: "com.apple.Maps",
+            type: .app,
+            layer: 3,
+            boundsPt: screenRectPt,
+            focused: false,
+            windowContextID: 2222,
+            root: IosUiNode(
+                elementType: "Window",
+                frame: screenRectPt,
+                uid: "uid-maps-sheet",
+                children: [
+                    IosUiNode(elementType: "StaticText", label: "Directions", frame: IosRectPt(x: 20, y: 500, width: 140, height: 30), uid: "uid-maps-dir"),
+                ]
+            )
+        )
+        let systemBar = IosWindowSnapshot(
+            appId: "com.apple.springboard",
+            type: .system,
+            layer: 80,
+            boundsPt: screenRectPt,
+            focused: false,
+            windowContextID: 8080,
+            root: IosUiNode(
+                elementType: "StatusBar",
+                frame: IosRectPt(x: 0, y: 0, width: 393, height: 54),
+                uid: "uid-status-bar"
+            )
+        )
+        let tccAlert = IosWindowSnapshot(
+            appId: "com.apple.springboard",
+            type: .system,
+            layer: 100,
+            boundsPt: IosRectPt(x: 40, y: 300, width: 313, height: 200),
+            focused: true,
+            windowContextID: 9090,
+            root: IosUiNode(
+                elementType: "Alert",
+                label: "Allow Maps to use your location?",
+                frame: IosRectPt(x: 40, y: 300, width: 313, height: 200),
+                uid: "uid-tcc-alert",
+                children: [
+                    IosUiNode(elementType: "Button", label: "Allow Once", frame: IosRectPt(x: 60, y: 420, width: 273, height: 44), uid: "uid-allow-once"),
+                ]
+            )
+        )
+
+        // Passing a closed/non-matching window ID ("w999999999"):
+        // - Focused system alert MUST auto-expand with actionable @eN refs!
+        // - Non-focused system bar and all non-matching app windows MUST emit filtered placeholders with 0 refs!
+        let filteredClosed = WindowPartitioner.applyWindowFilter(
+            [appMain, appSheet, systemBar, tccAlert],
+            filter: ["w999999999"]
+        )
+        let byId = Dictionary(uniqueKeysWithValues: filteredClosed.compactMap { win in win.id.map { ($0, win) } })
+        XCTAssertEqual(byId["w9090"]?.isFiltered, false, "Focused blocking system alert must ALWAYS auto-expand")
+        XCTAssertEqual(byId["w8080"]?.isFiltered, true, "Non-focused system chrome must be filtered when not requested")
+        XCTAssertEqual(byId["w2222"]?.isFiltered, true)
+        XCTAssertEqual(byId["w1111"]?.isFiltered, true)
+
+        let formatted = CompactTreeFormatter.formatWithRefs(
+            windows: filteredClosed,
+            screenWidthPt: 393,
+            screenHeightPt: 852,
+            scale: 3,
+            rotation: 0,
+            includeInvisible: false
+        )
+        XCTAssertTrue(formatted.tree.contains("[window id=w9090 type=system layer=100 bounds=[120,900][1059,1500] focused]"))
+        XCTAssertTrue(formatted.tree.contains("- @e1 Alert app-id=\"com.apple.springboard\" text=\"Allow Maps to use your location?\""))
+        XCTAssertTrue(formatted.tree.contains("  - @e2 Button text=\"Allow Once\""))
+        XCTAssertTrue(formatted.tree.contains("[window id=w8080 type=system layer=80 bounds=[0,0][1179,2556] filtered]"))
+        XCTAssertTrue(formatted.tree.contains("[window id=w2222 type=app layer=3 bounds=[0,0][1179,2556] filtered]"))
+        XCTAssertTrue(formatted.tree.contains("[window id=w1111 type=app layer=1 bounds=[0,0][1179,2556] filtered]"))
+        XCTAssertEqual(formatted.refs.count, 2, "Only auto-expanded system alert nodes may receive refs")
+
+        // SelectorMatcher must skip filtered windows and only match expanded windows.
+        let hiddenOutcome = SelectorMatcher.match(
+            selector: ElementSelector(text: "Directions"),
+            windows: filteredClosed,
+            scale: 3,
+            screenWidthPx: 1179,
+            screenHeightPx: 2556
+        )
+        guard case .notFound = hiddenOutcome else {
+            return XCTFail("Filtered window content must not be matched by SelectorMatcher, got \(hiddenOutcome)")
+        }
+
+        // Requesting one specific app window expands that window + focused alert while filtering others.
+        let filteredOne = WindowPartitioner.applyWindowFilter(
+            [appMain, appSheet, systemBar, tccAlert],
+            filter: ["w1111"]
+        )
+        let byIdOne = Dictionary(uniqueKeysWithValues: filteredOne.compactMap { win in win.id.map { ($0, win) } })
+        XCTAssertEqual(byIdOne["w9090"]?.isFiltered, false)
+        XCTAssertEqual(byIdOne["w1111"]?.isFiltered, false)
+        XCTAssertEqual(byIdOne["w2222"]?.isFiltered, true)
+        XCTAssertEqual(byIdOne["w8080"]?.isFiltered, true)
+    }
+
+    func testHasShallowVisibleContentAndFilteredKeyboardExclusion() {
+        // Real UIKit window at maxDepth=2 only has a structural Other wrapper whose depth-3 children were truncated.
+        let liveShallowWin = IosUiNode(
+            elementType: "Window",
+            frame: screenRectPt,
+            children: [
+                IosUiNode(elementType: "Other", frame: screenRectPt, children: []),
+            ]
+        )
+        XCTAssertTrue(WindowPartitioner.hasShallowVisibleContent(in: liveShallowWin, viewport: screenRectPt))
+
+        // Empty HUD window (0 children at depth 2) must be pruned.
+        let emptyHud = IosUiNode(elementType: "Window", frame: screenRectPt, children: [])
+        XCTAssertFalse(WindowPartitioner.hasShallowVisibleContent(in: emptyHud, viewport: screenRectPt))
+
+        // Off-screen child at depth 2 must be pruned.
+        let offscreenWin = IosUiNode(
+            elementType: "Window",
+            frame: screenRectPt,
+            children: [
+                IosUiNode(elementType: "Other", frame: IosRectPt(x: 0, y: 900, width: 393, height: 200), children: []),
+            ]
+        )
+        XCTAssertFalse(WindowPartitioner.hasShallowVisibleContent(in: offscreenWin, viewport: screenRectPt))
+
+        // Full-screen empty Keyboard placeholder (hardware keyboard shell) must be pruned, while bottom software Keyboard is kept.
+        let hwKeyboardShell = IosUiNode(
+            elementType: "Window",
+            frame: screenRectPt,
+            children: [
+                IosUiNode(elementType: "Keyboard", frame: screenRectPt, children: []),
+            ]
+        )
+        XCTAssertFalse(WindowPartitioner.hasShallowVisibleContent(in: hwKeyboardShell, viewport: screenRectPt))
+
+        let swKeyboardWin = IosUiNode(
+            elementType: "Window",
+            frame: screenRectPt,
+            children: [
+                IosUiNode(elementType: "Keyboard", frame: IosRectPt(x: 0, y: 560, width: 393, height: 292), children: []),
+            ]
+        )
+        XCTAssertTrue(WindowPartitioner.hasShallowVisibleContent(in: swKeyboardWin, viewport: screenRectPt))
+
+        // Filtered keyboard window must be ignored by hasVisibleKeyboard.
+        let filteredKbSnapshot = IosWindowSnapshot(
+            id: "w3002",
+            appId: "com.demo.chat",
+            type: .app,
+            layer: 2,
+            boundsPt: screenRectPt,
+            isFiltered: true,
+            windowContextID: 3002,
+            root: IosUiNode(
+                elementType: "Keyboard",
+                frame: IosRectPt(x: 0, y: 560, width: 393, height: 292),
+                children: [
+                    IosUiNode(elementType: "Key", label: "q", frame: IosRectPt(x: 10, y: 570, width: 36, height: 42)),
+                ]
+            )
+        )
+        XCTAssertFalse(WindowPartitioner.hasVisibleKeyboard(in: [filteredKbSnapshot], screenWidthPt: 393, screenHeightPt: 852))
     }
 }

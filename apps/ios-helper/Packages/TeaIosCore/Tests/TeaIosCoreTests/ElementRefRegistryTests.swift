@@ -69,7 +69,7 @@ final class ElementRefRegistryTests: XCTestCase {
             screenHeightPt: 852,
             scale: 3,
             rotation: 0,
-            collapseOffscreen: true
+            includeInvisible: false
         )
 
         XCTAssertTrue(formatted.tree.contains("- @e1 Alert app-id=\"com.apple.springboard\" text=\"Confirm\""))
@@ -91,18 +91,18 @@ final class ElementRefRegistryTests: XCTestCase {
         XCTAssertEqual(formatted.refs["@e3"]?.windowContextID, 7001)
         XCTAssertEqual(formatted.refs["@e3"]?.appId, "com.demo.shop")
 
-        // Even when collapseOffscreen is false, off-screen nodes (empty boundsPx) must NOT receive refs.
-        let uncollapsed = CompactTreeFormatter.formatWithRefs(
+        // Even when includeInvisible is true, off-screen nodes (empty boundsPx) must NOT receive refs.
+        let withInvisible = CompactTreeFormatter.formatWithRefs(
             windows: [appWindow],
             screenWidthPt: 393,
             screenHeightPt: 852,
             scale: 3,
             rotation: 0,
-            collapseOffscreen: false
+            includeInvisible: true
         )
-        XCTAssertEqual(uncollapsed.refs.count, 1)
-        XCTAssertEqual(uncollapsed.refs["@e1"]?.uid, "uid-diamonds")
-        XCTAssertTrue(uncollapsed.tree.contains("  - Button text=\"Offscreen UID\" clipped [0,0][0,0]"))
+        XCTAssertEqual(withInvisible.refs.count, 1)
+        XCTAssertEqual(withInvisible.refs["@e1"]?.uid, "uid-diamonds")
+        XCTAssertTrue(withInvisible.tree.contains("  - Button text=\"Offscreen UID\" offscreen=below [0,0][0,0]"), withInvisible.tree)
 
         // formatMatches (/find_elements) must omit @eN tokens even when nodes have UIDs.
         let outcome = SelectorMatcher.match(
@@ -164,7 +164,7 @@ final class ElementRefRegistryTests: XCTestCase {
             screenHeightPt: 852,
             scale: 3,
             rotation: 0,
-            collapseOffscreen: true
+            includeInvisible: false
         )
         let registry = ElementRefRegistry()
         registry.replace(with: formatted.refs, includeSystem: true)

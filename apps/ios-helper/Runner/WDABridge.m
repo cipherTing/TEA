@@ -2,7 +2,6 @@
 
 #import <ImageIO/ImageIO.h>
 #import <UIKit/UIKit.h>
-#import <os/lock.h>
 @import UniformTypeIdentifiers;
 
 #import "FBActiveAppDetectionPoint.h"
@@ -39,7 +38,6 @@ static const NSTimeInterval TEAStartupAXTimeoutSec = 4.0;
 // swallow cold-start kAXErrorServerNotFound into an "unresponsive within 1.0s" timeout error;
 // startup _setAXTimeout (4.0s) bounds actual AX IPC hangs cleanly.
 static const NSTimeInterval TEAStartupAccessibilityDeadlineSec = 0.0;
-static const NSTimeInterval TEAReadinessIdleCheckTimeoutSec = 0.5;
 static const NSUInteger TEADefaultMaxTypingFrequency = 30;
 
 #pragma mark - Value Objects
@@ -307,74 +305,17 @@ static UIInterfaceOrientation TEAQueryInterfaceOrientationForPID(pid_t pid)
   }
 }
 
-static BOOL TEACheckEventLoopIdle(pid_t pid, NSString *bundleId, NSTimeInterval timeout, NSString * _Nullable * _Nullable outDetail)
-{
-  if (outDetail != NULL) { *outDetail = nil; }
-  if ([bundleId isEqualToString:TEASpringBoardBundleId]) { return YES; }
-  if (pid <= 0) {
-    if (outDetail != NULL) {
-      *outDetail = [NSString stringWithFormat:@"Target app '%@' is starting up and has not registered with the accessibility server yet.", bundleId];
-    }
-    return NO;
-  }
-  XCUIApplication *app = [FBXCAXClientProxy.sharedClient monitoredApplicationWithProcessIdentifier:pid];
-  if (app == nil) {
-    if (outDetail != NULL) {
-      *outDetail = [NSString stringWithFormat:@"Target app '%@' is starting up and has not registered with the accessibility server yet.", bundleId];
-    }
-    return NO;
-  }
-
-  NSTimeInterval effectiveTimeout = timeout > 0 ? timeout : TEAReadinessIdleCheckTimeoutSec;
-  dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-  __block os_unfair_lock stateLock = OS_UNFAIR_LOCK_INIT;
-  __block BOOL completed = NO;
-  __block BOOL respondedOk = NO;
-  __block NSError *idleError = nil;
-  [FBXCAXClientProxy.sharedClient notifyWhenEventLoopIsIdleForApplication:app reply:^(id _Nullable result, NSError * _Nullable err) {
-    os_unfair_lock_lock(&stateLock);
-    BOOL shouldSignal = !completed;
-    if (shouldSignal) {
-      completed = YES;
-      respondedOk = (err == nil);
-      idleError = err;
-    }
-    os_unfair_lock_unlock(&stateLock);
-    if (shouldSignal) {
-      dispatch_semaphore_signal(sem);
-    }
-  }];
-  long waited = dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(effectiveTimeout * NSEC_PER_SEC)));
-  BOOL okCopy = NO;
-  NSError *errCopy = nil;
-  os_unfair_lock_lock(&stateLock);
-  completed = YES;
-  okCopy = respondedOk;
-  errCopy = idleError;
-  os_unfair_lock_unlock(&stateLock);
-  if (waited == 0 && okCopy) {
-    return YES;
-  }
-  if (outDetail != NULL) {
-    if (waited != 0) {
-      *outDetail = [NSString stringWithFormat:@"Target app '%@' did not confirm its main run loop is responsive within %.1fs.", bundleId, effectiveTimeout];
-    } else {
-      NSString *token = errCopy.domain.length > 0
-        ? [NSString stringWithFormat:@"%@#%ld", errCopy.domain, (long)errCopy.code]
-        : @"RunLoopNotIdle";
-      *outDetail = [NSString stringWithFormat:@"Target app '%@' main run loop check failed (%@).", bundleId, token];
-    }
-  }
-  return NO;
-}
-
 static BOOL TEAIsTimeoutError(NSError * _Nullable err)
 {
   NSError *cur = err;
   for (NSUInteger depth = 0; cur != nil && depth < 6; depth++) {
+    if (cur.code == -25205) { // kAXErrorIPCTimeout
+      return YES;
+    }
     NSString *desc = cur.localizedDescription;
     if (desc.length > 0 &&
-        ([desc rangeOfString:@"timeout" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+        ([desc rangeOfString:@"kAXErrorIPCTimeout" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+         [desc rangeOfString:@"timeout" options:NSCaseInsensitiveSearch].location != NSNotFound ||
          [desc rangeOfString:@"timed out" options:NSCaseInsensitiveSearch].location != NSNotFound ||
          [desc rangeOfString:@"did not confirm its main run loop is responsive" options:NSCaseInsensitiveSearch].location != NSNotFound)) {
       return YES;
@@ -383,6 +324,112 @@ static BOOL TEAIsTimeoutError(NSError * _Nullable err)
     cur = [underlying isKindOfClass:NSError.class] ? (NSError *)underlying : nil;
   }
   return NO;
+}
+
+static BOOL TEAIsServerNotFoundError(NSError * _Nullable err)
+{
+  NSError *cur = err;
+  for (NSUInteger depth = 0; cur != nil && depth < 6; depth++) {
+    if (cur.code == -25204) { // kAXErrorServerNotFound
+      return YES;
+    }
+    NSString *desc = cur.localizedDescription;
+    if (desc.length > 0 &&
+        [desc rangeOfString:@"kAXErrorServerNotFound" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+      return YES;
+    }
+    id underlying = cur.userInfo[NSUnderlyingErrorKey];
+    cur = [underlying isKindOfClass:NSError.class] ? (NSError *)underlying : nil;
+  }
+  return NO;
+}
+
+/// Leak-free single-element root attribute probe replacing `notifyWhenEventLoopIsIdleForApplication:`.
+/// Probes `Frame` + `IsValid` + `WindowContextId` directly via AX `attributesForElement:`.
+/// Unregistered apps, invalid elements, empty/non-finite frames, and AX IPC timeouts all safely
+/// return `NO` (never leaking uncancelled daemon callbacks and never throwing HTTP 500).
+static BOOL TEAProbeRootAccessibilityReadiness(
+  id<FBXCAccessibilityElement> _Nullable axElement,
+  NSString *bundleId,
+  NSString * _Nullable * _Nullable outDetail
+)
+{
+  if (outDetail != NULL) { *outDetail = nil; }
+  if ([bundleId isEqualToString:TEASpringBoardBundleId]) {
+    BOOL ready = (axElement != nil);
+    if (!ready && outDetail != NULL) {
+      *outDetail = @"SpringBoard accessibility element is unavailable.";
+    }
+    return ready;
+  }
+  if (axElement == nil) {
+    if (outDetail != NULL) {
+      *outDetail = [NSString stringWithFormat:@"Target app '%@' is starting up and has not registered with the accessibility server yet.", bundleId];
+    }
+    return NO;
+  }
+
+  NSError *attrError = nil;
+  NSDictionary *attrs = nil;
+  @try {
+    attrs = [FBXCAXClientProxy.sharedClient attributesForElement:axElement
+                                                      attributes:@[
+      @"XC_kAXXCAttributeFrame",
+      @"XC_kAXXCAttributeIsValid",
+      @"XC_kAXXCAttributeWindowContextId",
+    ]
+                                                           error:&attrError];
+  } @catch (NSException *ex) {
+    if (outDetail != NULL) {
+      NSString *reason = ex.reason.length > 0 ? ex.reason : (ex.name ?: @"AXException");
+      *outDetail = [NSString stringWithFormat:@"Target app '%@' accessibility probe failed (%@).", bundleId, reason];
+    }
+    return NO;
+  }
+
+  if (attrs == nil) {
+    if (outDetail != NULL) {
+      if (TEAIsTimeoutError(attrError)) {
+        *outDetail = [NSString stringWithFormat:@"Target app '%@' accessibility probe timed out (kAXErrorIPCTimeout); the main thread may still be busy initializing.", bundleId];
+      } else if (attrError == nil || TEAIsServerNotFoundError(attrError)) {
+        *outDetail = [NSString stringWithFormat:@"Target app '%@' is starting up and has not registered with the accessibility server yet.", bundleId];
+      } else {
+        NSString *token = attrError.domain.length > 0
+          ? [NSString stringWithFormat:@"%@#%ld", attrError.domain, (long)attrError.code]
+          : @"AXProbeFailed";
+        *outDetail = [NSString stringWithFormat:@"Target app '%@' accessibility server is not ready yet (%@).", bundleId, token];
+      }
+    }
+    return NO;
+  }
+
+  CGRect frame = CGRectZero;
+  BOOL hasValidFrame = NO;
+  id frameVal = attrs[@"XC_kAXXCAttributeFrame"];
+  if ([frameVal isKindOfClass:NSValue.class]) {
+    frame = [(NSValue *)frameVal CGRectValue];
+    hasValidFrame = TEAIsFiniteNonEmptyFrame(frame);
+  } else if ([frameVal isKindOfClass:NSDictionary.class]) {
+    if (CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)frameVal, &frame)) {
+      hasValidFrame = TEAIsFiniteNonEmptyFrame(frame);
+    }
+  }
+
+  NSNumber *isValidNum = [attrs[@"XC_kAXXCAttributeIsValid"] isKindOfClass:NSNumber.class]
+    ? attrs[@"XC_kAXXCAttributeIsValid"] : nil;
+  if (isValidNum != nil && !isValidNum.boolValue) {
+    if (outDetail != NULL) {
+      *outDetail = [NSString stringWithFormat:@"Target app '%@' accessibility element is not valid yet.", bundleId];
+    }
+    return NO;
+  }
+  if (!hasValidFrame) {
+    if (outDetail != NULL) {
+      *outDetail = [NSString stringWithFormat:@"Target app '%@' has not reported a valid screen frame yet.", bundleId];
+    }
+    return NO;
+  }
+  return YES;
 }
 
 static TEAWDAForegroundResolution *TEAResolveForegroundFromEntries(NSArray<TEAWDAAxAppEntry *> *entries)
@@ -673,7 +720,7 @@ static TEAWDAForegroundResolution *TEAResolveForegroundFromEntries(NSArray<TEAWD
       }
       return NO;
     }
-    BOOL ready = TEACheckEventLoopIdle(targetPid, trimmedTarget, TEAReadinessIdleCheckTimeoutSec, outDetail);
+    BOOL ready = TEAProbeRootAccessibilityReadiness(targetAx, trimmedTarget, outDetail);
     if (ready && targetPid > 0) {
       TEARecordLastForeground(trimmedTarget, targetPid, targetAx);
     }
@@ -685,15 +732,39 @@ static TEAWDAForegroundResolution *TEAResolveForegroundFromEntries(NSArray<TEAWD
     return NO;
   }
   if (outBundleId != NULL) { *outBundleId = active.bundleId; }
-  return TEACheckEventLoopIdle(active.pid, active.bundleId, TEAReadinessIdleCheckTimeoutSec, outDetail);
+  BOOL ready = TEAProbeRootAccessibilityReadiness((id<FBXCAccessibilityElement>)active.axElement, active.bundleId, outDetail);
+  if (ready && active.pid > 0 && ![active.bundleId isEqualToString:TEASpringBoardBundleId]) {
+    TEARecordLastForeground(active.bundleId, active.pid, (id<FBXCAccessibilityElement>)active.axElement);
+  }
+  return ready;
 }
 
-+ (BOOL)checkResponsiveForPid:(pid_t)pid
-                     bundleId:(NSString *)bundleId
-                      timeout:(NSTimeInterval)timeout
-                       detail:(NSString * _Nullable * _Nullable)outDetail
++ (BOOL)checkResponsiveForAxElement:(nullable id)axElement
+                                pid:(pid_t)pid
+                           bundleId:(NSString *)bundleId
+                             detail:(NSString * _Nullable * _Nullable)outDetail
 {
-  return TEACheckEventLoopIdle(pid, bundleId, timeout, outDetail);
+  if ([bundleId isEqualToString:TEASpringBoardBundleId]) {
+    id<FBXCAccessibilityElement> sysAx = (id<FBXCAccessibilityElement>)axElement ?: [FBXCAXClientProxy.sharedClient systemApplication];
+    return TEAProbeRootAccessibilityReadiness(sysAx, TEASpringBoardBundleId, outDetail);
+  }
+  id<FBXCAccessibilityElement> resolvedAx = (id<FBXCAccessibilityElement>)axElement;
+  if (resolvedAx == nil && pid > 0) {
+    resolvedAx = [FBXCAXClientProxy.sharedClient monitoredApplicationWithProcessIdentifier:pid].accessibilityElement;
+  }
+  if (resolvedAx == nil) {
+    TEAWDAAxAppEntry *lastFg = TEAReadLastForeground();
+    if (lastFg != nil && ((pid > 0 && lastFg.pid == pid) || [lastFg.bundleId isEqualToString:bundleId])) {
+      resolvedAx = (id<FBXCAccessibilityElement>)lastFg.axElement;
+    }
+  }
+  if (resolvedAx == nil && bundleId.length > 0) {
+    XCUIApplication *app = [[XCUIApplication alloc] initWithBundleIdentifier:bundleId];
+    if (app.state >= XCUIApplicationStateRunningBackgroundSuspended) {
+      resolvedAx = app.accessibilityElement;
+    }
+  }
+  return TEAProbeRootAccessibilityReadiness(resolvedAx, bundleId, outDetail);
 }
 
 + (void)recordForegroundBundleId:(NSString *)bundleId pid:(pid_t)pid axElement:(nullable id)axElement
@@ -796,6 +867,56 @@ static TEAWDAForegroundResolution *TEAResolveForegroundFromEntries(NSArray<TEAWD
   return nil;
 }
 
+static NSLock *TEASnapshotDepthLock(void)
+{
+  static NSLock *lock = nil;
+  static dispatch_once_t onceToken;
+  dispatch_once(&onceToken, ^{ lock = [[NSLock alloc] init]; });
+  return lock;
+}
+
++ (nullable id<XCUIElementSnapshot>)captureShallowSnapshotForAxElement:(id)axElement
+                                                              bundleId:(NSString *)bundleId
+                                                              maxDepth:(NSInteger)maxDepth
+                                                                 error:(NSError * _Nullable * _Nullable)error
+{
+  int clampedDepth = (int)MIN((NSInteger)62, MAX((NSInteger)1, maxDepth));
+  NSLock *lock = TEASnapshotDepthLock();
+  [lock lock];
+  id previousCustomDepth = FBGetCustomParameterForElementSnapshot(FBSnapshotMaxDepthKey);
+  int previousConfigDepth = FBConfiguration.sharedInstance.snapshotMaxDepth;
+  id<XCUIElementSnapshot> snapshot = nil;
+  @try {
+    FBConfiguration.sharedInstance.snapshotMaxDepth = clampedDepth;
+    snapshot = [self captureSnapshotForAxElement:axElement bundleId:bundleId error:error];
+  } @finally {
+    if (previousCustomDepth != nil) {
+      FBSetCustomParameterForElementSnapshot(FBSnapshotMaxDepthKey, previousCustomDepth);
+    } else {
+      FBConfiguration.sharedInstance.snapshotMaxDepth = previousConfigDepth > 0 ? previousConfigDepth : 50;
+    }
+    [lock unlock];
+  }
+  return snapshot;
+}
+
++ (nullable id<XCUIElementSnapshot>)captureWindowSnapshotForAxElement:(id)windowAxElement
+                                                             bundleId:(NSString *)bundleId
+                                                                error:(NSError * _Nullable * _Nullable)error
+{
+  if (windowAxElement == nil) {
+    if (error != NULL) {
+      *error = TEAMakeWDAError(
+        @"ElementNotActive",
+        NO,
+        [NSString stringWithFormat:@"Could not locate an active window accessibility element for '%@'.", bundleId]
+      );
+    }
+    return nil;
+  }
+  return [self captureSnapshotForAxElement:windowAxElement bundleId:bundleId error:error];
+}
+
 + (nullable id<XCUIElementSnapshot>)captureSpringBoardSnapshotWithError:(NSError * _Nullable * _Nullable)error
 {
   id<FBXCAccessibilityElement> sysAx = [FBXCAXClientProxy.sharedClient systemApplication];
@@ -830,6 +951,14 @@ static TEAWDAForegroundResolution *TEAResolveForegroundFromEntries(NSArray<TEAWD
   NSObject *obj = (NSObject *)snapshot;
   if ([obj respondsToSelector:NSSelectorFromString(@"windowContextID")]) {
     id val = [obj valueForKey:@"windowContextID"];
+    if ([val isKindOfClass:NSNumber.class]) {
+      int64_t ctx = (int64_t)[(NSNumber *)val unsignedIntValue];
+      if (ctx > 0) { return ctx; }
+    }
+  }
+  if ([obj respondsToSelector:@selector(additionalAttributes)]) {
+    NSDictionary *extra = ((id<FBXCElementSnapshot>)snapshot).additionalAttributes;
+    id val = extra[@"XC_kAXXCAttributeWindowContextId"];
     if ([val isKindOfClass:NSNumber.class]) {
       return (int64_t)[(NSNumber *)val unsignedIntValue];
     }

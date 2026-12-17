@@ -1264,6 +1264,24 @@ describe("Android adapter parsers and guards", () => {
       expect(conn1.token).not.toBe("oldtoken1111");
       expect(setTokenSpy).toHaveBeenCalledTimes(1);
 
+      // 1b. AndroidProvider.tree() forwards system=1 and invisible=1 query params cleanly
+      const treeUrls: string[] = [];
+      fetchSpy.mockImplementation(async (url) => {
+        const parsed = new URL(String(url));
+        treeUrls.push(parsed.pathname + parsed.search);
+        return new Response("[1080x2400 rotation=0]\n- View [0,0][1080,2400]", { status: 200 });
+      });
+      await provider.tree(conn1, false);
+      await provider.tree(conn1, true);
+      await provider.tree(conn1, false, { includeInvisible: true });
+      await provider.tree(conn1, true, { includeInvisible: true });
+      expect(treeUrls).toEqual([
+        "/tree",
+        "/tree?system=1",
+        "/tree?invisible=1",
+        "/tree?system=1&invisible=1",
+      ]);
+
       // 2. Concurrent 401s coalesce onto a single setToken() refresh
       setTokenSpy.mockClear();
       const conn2: AndroidConnection = { serial: "SER1", token: "stale2222", port: 41888 };

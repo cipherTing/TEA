@@ -492,9 +492,76 @@ final class SelectorMatcherTests: XCTestCase {
             screenHeightPt: 852,
             scale: 2,
             rotation: 0,
-            collapseOffscreen: true
+            includeInvisible: false
         ).tree
         XCTAssertFalse(formatted.contains("Secret Hidden"))
+    }
+
+    func testSelectorMatcherBlocksOffscreenCellBogusChildOnVisibleOnlyWhileDiscoveryReportsOffscreen() {
+        let offscreenCell = IosUiNode(
+            elementType: "Cell",
+            frame: IosRectPt(x: 0, y: 920, width: 393, height: 60),
+            children: [
+                IosUiNode(
+                    elementType: "StaticText",
+                    label: "Birthday Reminder",
+                    frame: IosRectPt(x: 0, y: 100, width: 393, height: 54) // UIKit bogus (0, Table.top)
+                ),
+            ]
+        )
+        let table = IosUiNode(
+            elementType: "Table",
+            frame: IosRectPt(x: 0, y: 100, width: 393, height: 700),
+            children: [offscreenCell]
+        )
+        let win = IosWindowSnapshot(
+            appId: "com.demo.privacy",
+            type: .app,
+            layer: 1,
+            boundsPt: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+            focused: true,
+            root: IosUiNode(
+                elementType: "Window",
+                frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+                children: [table]
+            )
+        )
+
+        // Action matching (visibleOnly: true) MUST reject bogus on-screen child inside off-screen Cell.
+        let actionOutcome = SelectorMatcher.match(
+            selector: ElementSelector(text: "Birthday Reminder"),
+            windows: [win],
+            scale: 3,
+            screenWidthPx: 1179,
+            screenHeightPx: 2556,
+            visibleOnly: true
+        )
+        guard case .notFound = actionOutcome else {
+            return XCTFail("Expected notFound for off-screen Cell bogus child when visibleOnly=true, got \(actionOutcome)")
+        }
+
+        // Discovery matching (visibleOnly: false) still finds it and honestly reports offscreen=below [0,0][0,0].
+        let discoveryOutcome = SelectorMatcher.match(
+            selector: ElementSelector(text: "Birthday Reminder"),
+            windows: [win],
+            scale: 3,
+            screenWidthPx: 1179,
+            screenHeightPx: 2556,
+            visibleOnly: false
+        )
+        guard case .matched(let match) = discoveryOutcome else {
+            return XCTFail("Expected discovery match when visibleOnly=false, got \(discoveryOutcome)")
+        }
+        XCTAssertTrue(match.boundsPx.isEmpty)
+        XCTAssertTrue(match.offscreen)
+        XCTAssertEqual(match.offscreenDirection, "below")
+        let formatted = CompactTreeFormatter.formatMatches(
+            [match],
+            screenWidthPx: 1179,
+            screenHeightPx: 2556,
+            rotation: 0
+        )
+        XCTAssertTrue(formatted.contains("text=\"Birthday Reminder\" offscreen=below [0,0][0,0]"), formatted)
     }
 
     func testVisibleOnlyActionMatchingIgnoresOffscreenDuplicates() {
@@ -911,5 +978,48 @@ final class SelectorMatcherTests: XCTestCase {
         }
         XCTAssertTrue(closest.contains(where: { $0.contains("shop_bag_icon@3x.png") }))
         XCTAssertFalse(closest.contains(where: { $0.contains("/Users/alice") }))
+    }
+
+    func testDiscoveryPreservesDistinctOffscreenCellsSharingBogusTableTopChildFrames() {
+        let screenRect = IosRectPt(x: 0, y: 0, width: 393, height: 852)
+        // Two distinct off-screen UIKit Cells whose children both report identical bogus (0, Table.top) frames.
+        let bogusChildFrame = IosRectPt(x: 0, y: 120, width: 100, height: 24)
+        let cell1 = IosUiNode(
+            elementType: "Cell",
+            frame: IosRectPt(x: 0, y: 920, width: 393, height: 44),
+            children: [IosUiNode(elementType: "StaticText", label: "Insert", frame: bogusChildFrame)]
+        )
+        let cell2 = IosUiNode(
+            elementType: "Cell",
+            frame: IosRectPt(x: 0, y: 970, width: 393, height: 44),
+            children: [IosUiNode(elementType: "StaticText", label: "Insert", frame: bogusChildFrame)]
+        )
+        let table = IosUiNode(
+            elementType: "Table",
+            frame: IosRectPt(x: 0, y: 120, width: 393, height: 700),
+            children: [cell1, cell2]
+        )
+        let win = IosWindowSnapshot(
+            appId: "com.example.demo",
+            type: .app,
+            layer: 1,
+            boundsPt: screenRect,
+            focused: true,
+            root: IosUiNode(elementType: "Window", frame: screenRect, children: [table])
+        )
+
+        let discovery = SelectorMatcher.match(
+            selector: ElementSelector(text: "Insert", match_mode: .exact),
+            windows: [win],
+            scale: 2,
+            screenWidthPx: 786,
+            screenHeightPx: 1704,
+            visibleOnly: false
+        )
+        guard case .ambiguous(let matches) = discovery else {
+            return XCTFail("Expected both off-screen Insert rows to be preserved without bogus-frame dedup, got \(discovery)")
+        }
+        XCTAssertEqual(matches.count, 2)
+        XCTAssertTrue(matches.allSatisfy { $0.offscreen && $0.inheritedOffscreen && $0.boundsPx.isEmpty && $0.offscreenDirection == "below" })
     }
 }

@@ -2645,7 +2645,7 @@ describe("IosSimulatorProvider helpers and provider", () => {
         code: "command_failed",
       });
 
-      // 5. GET /tree forwards optional system=1 (never target_app) and propagates HTTP 409 app_not_ready
+      // 5. GET /tree forwards optional system=1 and windows=... (never target_app) and propagates HTTP 409 app_not_ready
       treeNotReady = true;
       await expect(provider.tree(connection, false)).rejects.toMatchObject({
         code: "app_not_ready",
@@ -2653,6 +2653,11 @@ describe("IosSimulatorProvider helpers and provider", () => {
       treeNotReady = false;
       await provider.tree(connection, true);
       await provider.tree(connection, false);
+      await provider.tree(connection, false, { windows: ["w37384442"] });
+      await provider.tree(connection, true, { windows: [" w37384442 ", "w12345", "w37384442", ""] });
+      await provider.tree(connection, false, { windows: [] });
+      await provider.tree(connection, false, { includeInvisible: true });
+      await provider.tree(connection, true, { includeInvisible: true, windows: ["w37384442"] });
 
       expect(recordedUrls).toEqual([
         "/accessibility_ready?app_id=com.example.ColdApp",
@@ -2662,6 +2667,11 @@ describe("IosSimulatorProvider helpers and provider", () => {
         "/tree",
         "/tree?system=1",
         "/tree",
+        "/tree?windows=w37384442",
+        "/tree?system=1&windows=w37384442,w12345",
+        "/tree",
+        "/tree?invisible=1",
+        "/tree?system=1&invisible=1&windows=w37384442",
       ]);
     } finally {
       await provider.dispose(connection);

@@ -56,6 +56,7 @@ import {
   PlatformCapabilities,
   PrepareResult,
   TransientWaitResult,
+  TreeCaptureOptions,
   TreeCaptureResult,
   UiSignals,
   basePackageName,
@@ -419,8 +420,16 @@ export class AndroidProvider implements DeviceProvider {
     };
   }
 
-  async tree(c: Connection, system = false): Promise<TreeCaptureResult> {
-    return { tree: await this.getText(c, system ? "/tree?system=1" : "/tree") };
+  async tree(
+    c: Connection,
+    system = false,
+    opts?: TreeCaptureOptions,
+  ): Promise<TreeCaptureResult> {
+    const queryParts: string[] = [];
+    if (system) queryParts.push("system=1");
+    if (opts?.includeInvisible) queryParts.push("invisible=1");
+    const endpoint = queryParts.length > 0 ? `/tree?${queryParts.join("&")}` : "/tree";
+    return { tree: await this.getText(c, endpoint) };
   }
 
   async shot(c: Connection | AndroidConnection): Promise<Frame> {

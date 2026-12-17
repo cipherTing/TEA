@@ -94,11 +94,12 @@ public enum OcclusionChecker {
     /// whenever `rotation` is non-zero.
     ///
     /// - Rejects invalid or off-screen elements with `.staleElement` (ref) / `.elementNotFound` (selector).
-    /// - Rejects occluded elements (`isVisible == false`) — covering BOTH same-window overlays/modals
-    ///   AND cross-window/cross-process alerts/keyboards — with `.targetOccluded`, invoking
-    ///   `fetchOccluder` ONLY on the error path to report factual occluder info.
-    /// - Uses Apple's exposed `visiblePointPt` (when valid & inside screen) so partially occluded
-    ///   controls tap their visible sub-region rather than a blocked geometric center.
+    /// - Uses Apple's exposed `visiblePointPt` (when `isVisible != false`, valid, and inside the element's clipped bounds)
+    ///   so partially covered controls tap their visible sub-region rather than a blocked geometric center.
+    /// - Always verifies the resolved tap point via `fetchOccluder` (`_XCT_requestElementAtPoint:`) and rejects ONLY
+    ///   confirmed cross-process (e.g. `SpringBoard` alert / `InputUI` keyboard — where in-process `IsVisible` can
+    ///   still report `true`!) or cross-window (`hit.windowContextID != targetWindowContextID`) occlusion with
+    ///   `.targetOccluded`; same-window hits (such as transparent enlarged hit-area buttons) pass cleanly.
     public static func resolveTapPoint(
         probe: ElementProbeResult,
         targetDescription: String,
@@ -142,21 +143,16 @@ public enum OcclusionChecker {
             y: OrientationGeometry.pxToPt(centerPxY, scale: scale)
         )
 
-        if probe.isVisible == false {
-            let occluder = fetchOccluder?(centerScreenPt)
-            throw makeOccludedError(
-                targetDescription: targetDescription,
-                targetOwnerPid: probe.pid > 0 ? probe.pid : targetOwnerPid,
-                targetWindowContextID: probe.windowContextID > 0 ? probe.windowContextID : targetWindowContextID,
-                tapPxX: centerPxX,
-                tapPxY: centerPxY,
-                hitTest: occluder
-            )
-        }
+        var resolved = ResolvedTapPoint(
+            tapPxX: centerPxX,
+            tapPxY: centerPxY,
+            screenPt: centerScreenPt,
+            boundsPx: boundsPx
+        )
 
         // Prefer Apple's exposed VisiblePoint (transformed from portrait to app-orientation pt)
-        // when valid and inside the screen viewport.
-        if let rawVp = probe.visiblePointPt, rawVp.isFinite {
+        // when the element is visible and the point falls inside both the screen viewport and clipped bounds.
+        if probe.isVisible != false, let rawVp = probe.visiblePointPt, rawVp.isFinite {
             let vp: IosPointPt
             if let rot = rotation, rot != 0 {
                 vp = OrientationGeometry.fromSpringboardPortraitPt(
@@ -174,13 +170,30 @@ public enum OcclusionChecker {
                let vpPxX = PixelBounds.safeRoundedInt(vp.x * scale),
                let vpPxY = PixelBounds.safeRoundedInt(vp.y * scale),
                vpPxX >= 0, vpPxY >= 0,
-               vpPxX < screenWidthPx, vpPxY < screenHeightPx
+               vpPxX < screenWidthPx, vpPxY < screenHeightPx,
+               vpPxX >= boundsPx.left, vpPxX <= boundsPx.right,
+               vpPxY >= boundsPx.top, vpPxY <= boundsPx.bottom
             {
-                return ResolvedTapPoint(tapPxX: vpPxX, tapPxY: vpPxY, screenPt: vp, boundsPx: boundsPx)
+                resolved = ResolvedTapPoint(tapPxX: vpPxX, tapPxY: vpPxY, screenPt: vp, boundsPx: boundsPx)
             }
         }
 
-        return ResolvedTapPoint(tapPxX: centerPxX, tapPxY: centerPxY, screenPt: centerScreenPt, boundsPx: boundsPx)
+        // Always verify OS-wide hit-test at the final tap coordinate: in-process AX `IsVisible`
+        // cannot see cross-process SpringBoard overlays (e.g. TCC alerts), whereas `_XCT_requestElementAtPoint:`
+        // (~4ms) accurately reports cross-process and cross-UIWindow occluders while allowing same-window hits.
+        let effectivePid = probe.pid > 0 ? probe.pid : targetOwnerPid
+        let effectiveWindowCtx = probe.windowContextID > 0 ? probe.windowContextID : targetWindowContextID
+        let occluder = fetchOccluder?(resolved.screenPt)
+        try evaluateHitTest(
+            targetOwnerPid: effectivePid,
+            targetWindowContextID: effectiveWindowCtx,
+            targetDescription: targetDescription,
+            tapPxX: resolved.tapPxX,
+            tapPxY: resolved.tapPxY,
+            hitTest: occluder
+        )
+
+        return resolved
     }
 
     /// Fallback cross-window / cross-process hit-test check used only when a live `axElement`

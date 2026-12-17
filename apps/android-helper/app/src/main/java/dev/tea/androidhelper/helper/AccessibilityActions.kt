@@ -573,8 +573,10 @@ internal object AccessibilityActions {
         windowLayer: Int?,
         windowIsInputMethod: Boolean,
         out: MutableList<ElementMatch>,
+        inheritedOffscreen: Boolean = false,
+        inheritedOffscreenDirection: String? = null,
     ) {
-        val viewport = NodeViewport(node, clip)
+        val viewport = NodeViewport(node, clip, inheritedOffscreen, inheritedOffscreenDirection)
         if (node.isVisibleToUser && viewport.hasMatchableGeometry(visibleOnly) && matcher.matches(node)) {
             out += ElementMatch(
                 node = node.copyCompat(),
@@ -584,6 +586,7 @@ internal object AccessibilityActions {
                 windowIsInputMethod = windowIsInputMethod,
             )
         }
+        if (visibleOnly && viewport.childInheritedOffscreen) return
         node.forEachVisibleChild { child ->
             visit(
                 node = child,
@@ -594,6 +597,8 @@ internal object AccessibilityActions {
                 windowLayer = windowLayer,
                 windowIsInputMethod = windowIsInputMethod,
                 out = out,
+                inheritedOffscreen = viewport.childInheritedOffscreen,
+                inheritedOffscreenDirection = viewport.childInheritedOffscreenDirection,
             )
         }
     }
@@ -609,8 +614,10 @@ internal object AccessibilityActions {
         windowLayer: Int?,
         windowIsInputMethod: Boolean,
         out: MutableList<CapturedNode>,
+        inheritedOffscreen: Boolean = false,
+        inheritedOffscreenDirection: String? = null,
     ) {
-        val viewport = NodeViewport(node, clip)
+        val viewport = NodeViewport(node, clip, inheritedOffscreen, inheritedOffscreenDirection)
         val idx = out.size
         val visible = node.isVisibleToUser && viewport.hasMatchableGeometry(visibleOnly)
         val isAnchor = visible && (anchorMatcher.matches(TreeDumper.textValue(node)) || anchorMatcher.matches(node.contentDescription))
@@ -640,6 +647,7 @@ internal object AccessibilityActions {
                 ),
             ),
         )
+        if (visibleOnly && viewport.childInheritedOffscreen) return
         node.forEachVisibleChild { child ->
             collectForAnchor(
                 node = child,
@@ -652,6 +660,8 @@ internal object AccessibilityActions {
                 windowLayer = windowLayer,
                 windowIsInputMethod = windowIsInputMethod,
                 out = out,
+                inheritedOffscreen = viewport.childInheritedOffscreen,
+                inheritedOffscreenDirection = viewport.childInheritedOffscreenDirection,
             )
         }
     }

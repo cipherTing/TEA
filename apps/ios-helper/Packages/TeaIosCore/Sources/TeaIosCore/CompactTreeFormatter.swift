@@ -64,24 +64,23 @@ internal struct ResolvedTreeNode {
     let raw: IosUiNode
     let fields: SemanticNodeFields
     let effectiveAppId: String?
+    let effectiveVisible: Bool
     let rawBoundsPx: PixelBounds
     let boundsPx: PixelBounds
     let clipped: Bool
     let clippedEdges: [String]
+    let offscreen: Bool
     let offscreenDirection: String?
+    let inheritedOffscreen: Bool
     let path: [Int]
     let children: [ResolvedTreeNode]
 
-    var hasAnyVisibleBounds: Bool {
-        !boundsPx.isEmpty || children.contains(where: \.hasAnyVisibleBounds)
+    var isSelfVisibleOnScreen: Bool {
+        effectiveVisible && !boundsPx.isEmpty && !offscreen
     }
 
-    var inferredOffscreenDirection: String? {
-        if let offscreenDirection { return offscreenDirection }
-        for child in children {
-            if let found = child.inferredOffscreenDirection { return found }
-        }
-        return nil
+    var hasAnyVisibleBounds: Bool {
+        isSelfVisibleOnScreen || (effectiveVisible && children.contains(where: \.hasAnyVisibleBounds))
     }
 }
 
@@ -97,10 +96,16 @@ public struct FormattedTreeResult: Equatable, Sendable {
 
 /// Serializes merged iOS UI hierarchies into TEA's platform-neutral compact tree text grammar.
 public enum CompactTreeFormatter {
-    private static let maxOffscreenSamples = 8
     private static let inputTypes: Set<String> = ["TextField", "SecureTextField", "SearchField", "TextView"]
     private static let imageTypes: Set<String> = ["Image", "Icon"]
     internal static let scrollContainerTypes: Set<String> = ["ScrollView", "Table", "CollectionView", "WebView"]
+    /// UIKit clipping/recycling containers whose off-screen subtrees are pruned by default
+    /// (and whose descendants' bounds are neutralized under `includeInvisible: true` / discovery).
+    /// Non-clipping structural wrappers (`Other`, `Group`, etc.) and `0x0` containers are exempt
+    /// so scrolled `WKWebView` pages and shifted wrapper hierarchies keep their visible descendants.
+    internal static let prunableOffscreenContainerTypes: Set<String> = [
+        "Cell", "Table", "CollectionView", "ScrollView", "WebView",
+    ]
     private static let hoistableWrapperTypes: Set<String> = ["Other", "Group", "LayoutArea", "ScrollArea"]
     /// UIKit interactive `UIAccessibilityTraits` bitmask (`button | link | keyboardKey | searchField | adjustable`).
     private static let interactiveTraitsMask: UInt64 = (1 << 0) | (1 << 1) | (1 << 5) | (1 << 10) | (1 << 12)
@@ -146,34 +151,46 @@ public enum CompactTreeFormatter {
         screenHeightPt: Double,
         scale: Double,
         rotation: Int?,
-        collapseOffscreen: Bool,
+        includeInvisible: Bool = false,
         truncation: TreeTruncationInfo? = nil
     ) -> FormattedTreeResult {
         let screenWidthPx = safeNonNegativeScaledPx(screenWidthPt, scale: scale)
         let screenHeightPx = safeNonNegativeScaledPx(screenHeightPt, scale: scale)
         let screenBounds = PixelBounds(left: 0, top: 0, right: screenWidthPx, bottom: screenHeightPx)
-        let sortedWindows = sortWindowsDescending(windows)
+        let identifiedWindows = WindowPartitioner.assignStableWindowIds(windows)
+        let sortedWindows = sortWindowsDescending(identifiedWindows)
 
         var lines: [String] = [formatHeader(widthPx: screenWidthPx, heightPx: screenHeightPx, rotation: rotation)]
         var refs: [String: RefEntry] = [:]
         var nextRefNumber = 1
 
-        let emitWindowHeaders = sortedWindows.count > 1
         for (winIdx, win) in sortedWindows.enumerated() {
             let winBounds = windowBoundsPx(win, scale: scale, screenBounds: screenBounds)
-            if emitWindowHeaders {
-                var header = "[window type=\(win.type.rawValue) layer=\(win.layer) bounds=\(winBounds.formatted)"
-                if win.focused { header += " focused" }
-                header += "]"
-                lines.append(header)
-            }
-            let preparedRoots = prepareWindowTree(win, windowIndex: winIdx, winClip: winBounds, scale: scale)
+            let winId = win.id ?? WindowPartitioner.baseWindowId(
+                windowContextID: win.windowContextID,
+                type: win.type,
+                layer: win.layer
+            )
+            var header = "[window id=\(winId) type=\(win.type.rawValue) layer=\(win.layer) bounds=\(winBounds.formatted)"
+            if win.focused { header += " focused" }
+            if win.isFiltered { header += " filtered" }
+            header += "]"
+            lines.append(header)
+            if win.isFiltered { continue }
+
+            let preparedRoots = prepareWindowTree(
+                win,
+                windowIndex: winIdx,
+                winClip: winBounds,
+                scale: scale,
+                includeInvisible: includeInvisible
+            )
             appendSiblingGroup(
                 preparedRoots,
                 window: win,
                 depth: 0,
                 parentAppId: nil,
-                collapseOffscreen: collapseOffscreen,
+                includeInvisible: includeInvisible,
                 into: &lines,
                 refs: &refs,
                 nextRefNumber: &nextRefNumber
@@ -187,7 +204,7 @@ public enum CompactTreeFormatter {
         return FormattedTreeResult(tree: lines.joined(separator: "\n"), refs: refs)
     }
 
-    /// Formats matched nodes (`/find_elements`) with explicit off-screen bounds and no `@eN` refs.
+    /// Formats matched nodes (`/find_elements`) with explicit off-screen annotations and no `@eN` refs.
     public static func formatMatches(
         _ matches: [MatchedNode],
         screenWidthPx: Int,
@@ -200,11 +217,14 @@ public enum CompactTreeFormatter {
                 raw: match.node,
                 fields: resolveSemanticFields(match.node),
                 effectiveAppId: match.appId,
+                effectiveVisible: match.node.isVisible,
                 rawBoundsPx: match.rawBoundsPx,
                 boundsPx: match.boundsPx,
                 clipped: match.clipped,
                 clippedEdges: match.clippedEdges,
+                offscreen: match.offscreen,
                 offscreenDirection: match.offscreenDirection,
+                inheritedOffscreen: match.inheritedOffscreen,
                 path: match.path,
                 children: []
             )
@@ -250,14 +270,21 @@ public enum CompactTreeFormatter {
     internal static func resolveWindowRoots(
         _ win: IosWindowSnapshot,
         winClip: PixelBounds,
-        scale: Double
+        scale: Double,
+        includeInvisible: Bool = false,
+        pruneOffscreenContainers: Bool = true
     ) -> [ResolvedTreeNode] {
         if let resolved = resolveNode(
             win.root,
             inheritedAppId: win.appId,
+            parentVisible: true,
             clip: winClip,
             scale: scale,
-            path: [0]
+            path: [0],
+            inheritedOffscreen: false,
+            inheritedOffscreenDirection: nil,
+            includeInvisible: includeInvisible,
+            pruneOffscreenContainers: pruneOffscreenContainers
         ) {
             return [resolved]
         }
@@ -268,20 +295,34 @@ public enum CompactTreeFormatter {
         _ win: IosWindowSnapshot,
         windowIndex: Int,
         winClip: PixelBounds,
-        scale: Double
+        scale: Double,
+        includeInvisible: Bool = false
     ) -> [ResolvedTreeNode] {
-        let hoisted = hoistSemanticEmpty(resolveWindowRoots(win, winClip: winClip, scale: scale))
+        let resolved = resolveWindowRoots(
+            win,
+            winClip: winClip,
+            scale: scale,
+            includeInvisible: includeInvisible,
+            pruneOffscreenContainers: !includeInvisible
+        )
+        let hoisted = hoistSemanticEmpty(resolved)
         return deduplicateWindowNodes(hoisted, windowIndex: windowIndex)
     }
 
     internal static func resolveNode(
         _ node: IosUiNode,
         inheritedAppId: String?,
+        parentVisible: Bool = true,
         clip: PixelBounds,
         scale: Double,
-        path: [Int]
+        path: [Int],
+        inheritedOffscreen: Bool = false,
+        inheritedOffscreenDirection: String? = nil,
+        includeInvisible: Bool = false,
+        pruneOffscreenContainers: Bool = true
     ) -> ResolvedTreeNode? {
-        guard node.isVisible else { return nil }
+        let effectiveVisible = parentVisible && node.isVisible
+        if !includeInvisible && !effectiveVisible { return nil }
 
         let fields = resolveSemanticFields(node)
         let effectiveAppId = nonBlank(node.appId) ?? nonBlank(inheritedAppId)
@@ -289,41 +330,71 @@ public enum CompactTreeFormatter {
 
         let boundsPx: PixelBounds
         let clippedEdges: [String]
+        let offscreen: Bool
         let offscreenDirection: String?
         let clipped: Bool
 
-        if rawPx.isEmpty {
+        if inheritedOffscreen {
             boundsPx = .empty
             clippedEdges = []
+            offscreen = true
+            offscreenDirection = inheritedOffscreenDirection
+            clipped = false
+        } else if rawPx.isEmpty {
+            boundsPx = .empty
+            clippedEdges = []
+            offscreen = false
             offscreenDirection = nil
             clipped = false
         } else {
             let intersection = rawPx.intersected(with: clip)
-            let (edges, offscreen) = computeClippedEdges(raw: rawPx, clip: clip)
+            let (edges, offDir) = computeClippedEdges(raw: rawPx, clip: clip)
             if intersection.isEmpty {
                 boundsPx = .empty
                 clippedEdges = []
-                offscreenDirection = offscreen
-                clipped = true
+                offscreen = true
+                offscreenDirection = offDir
+                clipped = false
             } else {
                 boundsPx = intersection
                 clippedEdges = edges
+                offscreen = false
                 offscreenDirection = nil
                 clipped = !edges.isEmpty
             }
         }
 
-        let childClip = (scrollContainerTypes.contains(fields.normalizedType) && !boundsPx.isEmpty)
-            ? boundsPx
-            : clip
+        let isOffscreenPrunableContainer = !rawPx.isEmpty && boundsPx.isEmpty &&
+            prunableOffscreenContainerTypes.contains(fields.normalizedType)
+        if pruneOffscreenContainers && (inheritedOffscreen || isOffscreenPrunableContainer) {
+            return nil
+        }
+
+        let childInheritedOffscreen = inheritedOffscreen || isOffscreenPrunableContainer
+        let childInheritedOffscreenDirection = childInheritedOffscreen
+            ? (inheritedOffscreenDirection ?? offscreenDirection)
+            : nil
+        let childClip: PixelBounds
+        if childInheritedOffscreen {
+            childClip = .empty
+        } else if scrollContainerTypes.contains(fields.normalizedType) && !boundsPx.isEmpty {
+            childClip = boundsPx
+        } else {
+            childClip = clip
+        }
 
         let resolvedChildren = node.children.enumerated().compactMap { idx, child in
             resolveNode(
                 child,
                 inheritedAppId: effectiveAppId,
+                parentVisible: effectiveVisible,
                 clip: childClip,
                 scale: scale,
-                path: path + [idx]
+                path: path + [idx],
+                inheritedOffscreen: childInheritedOffscreen,
+                inheritedOffscreenDirection: childInheritedOffscreenDirection,
+                includeInvisible: includeInvisible,
+                pruneOffscreenContainers: pruneOffscreenContainers
             )
         }
 
@@ -331,11 +402,14 @@ public enum CompactTreeFormatter {
             raw: node,
             fields: fields,
             effectiveAppId: effectiveAppId,
+            effectiveVisible: effectiveVisible,
             rawBoundsPx: rawPx,
             boundsPx: boundsPx,
             clipped: clipped,
             clippedEdges: clippedEdges,
+            offscreen: offscreen,
             offscreenDirection: offscreenDirection,
+            inheritedOffscreen: inheritedOffscreen,
             path: path,
             children: resolvedChildren
         )
@@ -476,11 +550,14 @@ public enum CompactTreeFormatter {
                             raw: node.raw,
                             fields: node.fields,
                             effectiveAppId: node.effectiveAppId,
+                            effectiveVisible: node.effectiveVisible,
                             rawBoundsPx: node.rawBoundsPx,
                             boundsPx: node.boundsPx,
                             clipped: node.clipped,
                             clippedEdges: node.clippedEdges,
+                            offscreen: node.offscreen,
                             offscreenDirection: node.offscreenDirection,
+                            inheritedOffscreen: node.inheritedOffscreen,
                             path: node.path,
                             children: walk(node.children)
                         )
@@ -505,11 +582,14 @@ public enum CompactTreeFormatter {
                         raw: node.raw,
                         fields: node.fields,
                         effectiveAppId: node.effectiveAppId,
+                        effectiveVisible: node.effectiveVisible,
                         rawBoundsPx: node.rawBoundsPx,
                         boundsPx: node.boundsPx,
                         clipped: node.clipped,
                         clippedEdges: node.clippedEdges,
+                        offscreen: node.offscreen,
                         offscreenDirection: node.offscreenDirection,
+                        inheritedOffscreen: node.inheritedOffscreen,
                         path: node.path,
                         children: hoistedChildren
                     )
@@ -536,100 +616,52 @@ public enum CompactTreeFormatter {
         window: IosWindowSnapshot,
         depth: Int,
         parentAppId: String?,
-        collapseOffscreen: Bool,
+        includeInvisible: Bool,
         into lines: inout [String],
         refs: inout [String: RefEntry],
         nextRefNumber: inout Int
     ) {
-        var bucketOrder: [String] = []
-        var bucketMap: [String: (dir: String?, count: Int, samples: [String], seen: Set<String>)] = [:]
-
         for node in nodes {
-            if collapseOffscreen && !node.hasAnyVisibleBounds {
-                let dir = node.inferredOffscreenDirection
-                let key = dir ?? ""
-                if bucketMap[key] == nil {
-                    bucketOrder.append(key)
-                    bucketMap[key] = (dir: dir, count: 0, samples: [], seen: [])
-                }
-                var bucket = bucketMap[key]!
-                bucket.count += collectOffscreenStats(node, samples: &bucket.samples, seen: &bucket.seen)
-                bucketMap[key] = bucket
+            if !includeInvisible && !node.hasAnyVisibleBounds {
+                continue
+            }
+            let assignedRef: String?
+            if node.isSelfVisibleOnScreen,
+               let uid = nonBlank(node.raw.uid)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !uid.isEmpty
+            {
+                let ref = "@e\(nextRefNumber)"
+                nextRefNumber += 1
+                refs[ref] = RefEntry(
+                    ref: ref,
+                    uid: uid,
+                    normalizedType: node.fields.normalizedType,
+                    text: node.fields.text,
+                    label: node.fields.label,
+                    identifier: node.fields.normalizedIdentifier,
+                    value: node.fields.value,
+                    ownerPid: node.raw.ownerPid ?? window.ownerPid,
+                    windowContextID: node.raw.windowContextID ?? window.windowContextID,
+                    appId: node.effectiveAppId
+                )
+                assignedRef = ref
             } else {
-                let assignedRef: String?
-                if !node.boundsPx.isEmpty,
-                   let uid = nonBlank(node.raw.uid)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                   !uid.isEmpty
-                {
-                    let ref = "@e\(nextRefNumber)"
-                    nextRefNumber += 1
-                    refs[ref] = RefEntry(
-                        ref: ref,
-                        uid: uid,
-                        normalizedType: node.fields.normalizedType,
-                        text: node.fields.text,
-                        label: node.fields.label,
-                        identifier: node.fields.normalizedIdentifier,
-                        value: node.fields.value,
-                        ownerPid: node.raw.ownerPid ?? window.ownerPid,
-                        windowContextID: node.raw.windowContextID ?? window.windowContextID,
-                        appId: node.effectiveAppId
-                    )
-                    assignedRef = ref
-                } else {
-                    assignedRef = nil
-                }
-                lines.append(formatSingleNodeLine(node, depth: depth, parentAppId: parentAppId, ref: assignedRef))
-                if !node.children.isEmpty {
-                    appendSiblingGroup(
-                        node.children,
-                        window: window,
-                        depth: depth + 1,
-                        parentAppId: node.effectiveAppId ?? parentAppId,
-                        collapseOffscreen: collapseOffscreen,
-                        into: &lines,
-                        refs: &refs,
-                        nextRefNumber: &nextRefNumber
-                    )
-                }
+                assignedRef = nil
+            }
+            lines.append(formatSingleNodeLine(node, depth: depth, parentAppId: parentAppId, ref: assignedRef))
+            if !node.children.isEmpty {
+                appendSiblingGroup(
+                    node.children,
+                    window: window,
+                    depth: depth + 1,
+                    parentAppId: node.effectiveAppId ?? parentAppId,
+                    includeInvisible: includeInvisible,
+                    into: &lines,
+                    refs: &refs,
+                    nextRefNumber: &nextRefNumber
+                )
             }
         }
-
-        let indent = String(repeating: "  ", count: depth)
-        for key in bucketOrder {
-            guard let bucket = bucketMap[key], bucket.count > 0 else { continue }
-            var line = "\(indent)... off-screen"
-            if let dir = bucket.dir { line += " \(dir)" }
-            line += " (\(bucket.count))"
-            if !bucket.samples.isEmpty {
-                let quoted = bucket.samples.map { "\"\($0)\"" }.joined(separator: ", ")
-                line += ": \(quoted)"
-            }
-            lines.append(line)
-        }
-    }
-
-    private static func collectOffscreenStats(
-        _ node: ResolvedTreeNode,
-        samples: inout [String],
-        seen: inout Set<String>
-    ) -> Int {
-        var count = 1
-        let caption = nonBlank(node.fields.text)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            ?? nonBlank(node.fields.label)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            ?? nonBlank(node.raw.label)?.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        if let caption, samples.count < maxOffscreenSamples {
-            let escaped = escapeQuoted(caption)
-            if seen.insert(escaped).inserted {
-                samples.append(escaped)
-            }
-        }
-
-        for child in node.children {
-            count += collectOffscreenStats(child, samples: &samples, seen: &seen)
-        }
-        return count
     }
 
     private static func formatSingleNodeLine(
@@ -665,8 +697,15 @@ public enum CompactTreeFormatter {
         if node.raw.hasFocus { parts.append("focused") }
         if node.fields.password { parts.append("password") }
         if node.raw.isSelected { parts.append("selected") }
+        if !node.effectiveVisible { parts.append("invisible") }
 
-        if !node.clippedEdges.isEmpty {
+        if node.offscreen {
+            if let dir = node.offscreenDirection, !dir.isEmpty {
+                parts.append("offscreen=\(dir)")
+            } else {
+                parts.append("offscreen")
+            }
+        } else if !node.clippedEdges.isEmpty {
             parts.append("clipped=\(node.clippedEdges.joined(separator: ","))")
         } else if node.clipped {
             parts.append("clipped")

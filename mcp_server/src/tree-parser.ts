@@ -12,10 +12,12 @@ export interface ParsedBounds {
 }
 
 export interface ParsedUiWindow {
+  id?: string;
   type: string;
   layer: number | null;
   bounds: ParsedBounds | null;
   focused: boolean;
+  filtered: boolean;
   roots: ParsedUiNode[];
   find(predicate: (node: ParsedUiNode) => unknown): ParsedUiNode | null;
   filter(predicate: (node: ParsedUiNode) => unknown): ParsedUiNode[];
@@ -43,6 +45,9 @@ export interface ParsedUiNode {
   longClickable?: boolean;
   password: boolean;
   selected: boolean;
+  invisible: boolean;
+  offscreen: boolean;
+  offscreenDirection?: string;
   clipped: boolean;
   clippedEdges: string[];
   bounds: ParsedBounds | null;
@@ -248,10 +253,12 @@ const parseCompactTree = (function () {
   function parseWindowHeader(trimmed) {
     if (!trimmed.startsWith("[window ") || !trimmed.endsWith("]")) return null;
     const inner = trimmed.slice("[window ".length, -1).trim();
+    const idMatch = /(?:^|\s)id=([^\s\]]+)/.exec(inner);
     const typeMatch = /(?:^|\s)type=([A-Za-z0-9_-]+)/.exec(inner);
     const layerMatch = /(?:^|\s)layer=(-?\d+)/.exec(inner);
     const boundsMatch = /(?:^|\s)bounds=\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]/.exec(inner);
     const win = new UiWindow();
+    if (idMatch) win.id = idMatch[1];
     win.type = typeMatch ? typeMatch[1] : "other";
     win.layer = layerMatch ? Number.parseInt(layerMatch[1], 10) : null;
     win.bounds = boundsMatch
@@ -263,6 +270,7 @@ const parseCompactTree = (function () {
         )
       : null;
     win.focused = /(?:^|\s)focused(?:\s|$)/.test(inner);
+    win.filtered = /(?:^|\s)filtered(?:\s|$)/.test(inner);
     win.roots = [];
     return win;
   }
@@ -338,7 +346,7 @@ const parseCompactTree = (function () {
         continue;
       }
 
-      if (trimmed.startsWith("... off-screen") || trimmed.startsWith("... truncated")) {
+      if (trimmed.startsWith("... truncated")) {
         continue;
       }
 
@@ -358,6 +366,7 @@ const parseCompactTree = (function () {
 
       const flags = Object.create(null);
       const clippedEdges = [];
+      let offscreenDirection;
       let inputType;
 
       if (remaining.length > 0) {
@@ -380,6 +389,9 @@ const parseCompactTree = (function () {
               for (let pi = 0; pi < parts.length; pi += 1) {
                 if (parts[pi]) clippedEdges.push(parts[pi]);
               }
+            } else if (key === "offscreen") {
+              flags["offscreen"] = true;
+              if (val) offscreenDirection = val;
             }
           }
         }
@@ -412,10 +424,18 @@ const parseCompactTree = (function () {
         node.focusable = Boolean(flags["focusable"]);
         node.longClickable = Boolean(flags["long-clickable"]);
       }
+      node.invisible = Boolean(flags["invisible"]);
+      node.offscreen = Boolean(flags["offscreen"]);
+      if (offscreenDirection !== undefined) node.offscreenDirection = offscreenDirection;
       node.clipped = Boolean(flags["clipped"]) || clippedEdges.length > 0;
       node.clippedEdges = clippedEdges;
       node.bounds = bounds;
-      node.visible = bounds !== null && bounds.width > 0 && bounds.height > 0;
+      node.visible =
+        bounds !== null &&
+        bounds.width > 0 &&
+        bounds.height > 0 &&
+        !node.invisible &&
+        !node.offscreen;
       node.children = [];
 
       // Keep parent and window non-enumerable so JSON.stringify / inspect() never recurse circularly.

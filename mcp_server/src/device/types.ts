@@ -336,6 +336,11 @@ export interface AccessibilityReadinessResult {
   detail?: string;
 }
 
+export interface TreeCaptureOptions {
+  includeInvisible?: boolean;
+  windows?: readonly string[];
+}
+
 export interface TreeCaptureResult {
   tree: string;
   /** Foreground page/app identifier captured atomically with `tree`, if supplied by the provider. */
@@ -363,7 +368,7 @@ export interface DeviceProvider {
     c: Connection,
     targetAppId?: string | null,
   ): Promise<AccessibilityReadinessResult>;
-  tree(c: Connection, system?: boolean): Promise<TreeCaptureResult>;
+  tree(c: Connection, system?: boolean, opts?: TreeCaptureOptions): Promise<TreeCaptureResult>;
   shot(c: Connection): Promise<Frame>;
   apps(c: Connection, includeSystemApps: boolean): Promise<AppInfo[]>;
   launch(c: Connection, appId: string, entry?: string): Promise<string>;

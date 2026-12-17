@@ -146,7 +146,7 @@ class CommandServer(
  * Helper HTTP module (plugins + routing), kept as an [Application] extension for `testApplication`.
  *
  *   GET  /ping                     -> health + clock + live display geometry (no auth)
- *   GET  /tree[?system=1]          -> compact accessibility hierarchy text
+ *   GET  /tree[?system=1][&invisible=1] -> compact accessibility hierarchy text
  *   GET  /screenshot[?quality=]    -> original-size JPEG (full display)
  *   GET  /apps                     -> all visible installed applications with labels
  *   GET  /state                    -> helper clock, keyboard visibility, and drained transient events
@@ -218,7 +218,16 @@ fun Application.helperApi(
             call.authed(onHostActivity) {
                 val system = call.request.queryParameters["system"]
                     ?.let { it == "1" || it.equals("true", true) } ?: false
-                call.respondResult(executor.execute(HelperCommand.DumpTree(includeSystem = system)))
+                val includeInvisible = call.request.queryParameters["invisible"]
+                    ?.let { it == "1" || it.equals("true", true) } ?: false
+                call.respondResult(
+                    executor.execute(
+                        HelperCommand.DumpTree(
+                            includeSystem = system,
+                            includeInvisible = includeInvisible,
+                        ),
+                    ),
+                )
             }
         }
 

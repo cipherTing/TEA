@@ -38,6 +38,11 @@ export type TimelineCallOp =
   | "waitTransient"
   | "fastFindByImage";
 
+export interface ReadinessTimingSummary {
+  elapsedMs: number;
+  remainingMs?: number;
+}
+
 export type RunTimelineEntry =
   | {
       kind: "action";
@@ -57,6 +62,7 @@ export type RunTimelineEntry =
       detail: string;
       durationMs?: number;
       collapsedCount?: number;
+      readinessTiming?: ReadinessTimingSummary;
     }
   | {
       kind: "inspect";
@@ -481,12 +487,18 @@ export function collapseRunTimelineEntries(
     } else {
       const last = sortedEntries[j - 1] as Extract<RunTimelineEntry, { kind: "call" }>;
       const spanMs = Math.max(0, last.epochMs + (last.durationMs ?? 0) - entry.epochMs);
+      const timing = last.readinessTiming;
+      const timingNote = timing
+        ? timing.remainingMs !== undefined
+          ? ` [elapsed ${formatDurationSec(timing.elapsedMs)}, ${formatDurationSec(timing.remainingMs)} remaining]`
+          : ` [elapsed ${formatDurationSec(timing.elapsedMs)}]`
+        : "";
       out.push({
         kind: "call",
         epochMs: entry.epochMs,
         orderSeq: entry.orderSeq,
         op: "isAccessibilityReady",
-        detail: `ready=false (${formatDurationSec(spanMs)})`,
+        detail: `ready=false (${formatDurationSec(spanMs)})${timingNote}`,
         durationMs: spanMs,
         collapsedCount: count,
       });

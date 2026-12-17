@@ -39,7 +39,7 @@ internal data class WindowMeta(
     val focused: Boolean,
 )
 
-/** Snapshot of a system-visible node (or a window root), with clipped screen coordinates. */
+/** Snapshot of a node (or a window root), with clipped screen coordinates and visibility state. */
 internal class UiNode(
     val packageName: String?,
     val fullClass: String,
@@ -60,7 +60,9 @@ internal class UiNode(
     val bounds: BoundsBox,
     val clipped: Boolean,
     val clippedEdges: List<String> = emptyList(),
+    val offscreen: Boolean = false,
     val offscreenDirection: String? = null,
+    val visibleToUser: Boolean = true,
     val windowMeta: WindowMeta? = null,
 ) {
     val children: MutableList<UiNode> = mutableListOf()
@@ -70,11 +72,13 @@ internal class UiNode(
 
     val isInteractive: Boolean
         get() = clickable || focusable || longClickable
+
+    val isEffectivelyOffscreen: Boolean
+        get() = offscreen || (bounds.isEmpty && offscreenDirection != null)
 }
 
 /** Compact indented hierarchy snapshots over the active accessibility windows. */
 object TreeDumper {
-    private const val MAX_OFFSCREEN_SAMPLES = 8
     private val WHITESPACE_REGEX = Regex("\\s+")
 
     private val screenshotExecutor: ScheduledExecutorService =
@@ -82,7 +86,11 @@ object TreeDumper {
             Thread(runnable, "tea-screenshot-worker").apply { isDaemon = true }
         }
 
-    fun dump(service: AccessibilityService, includeSystem: Boolean = false): String {
+    fun dump(
+        service: AccessibilityService,
+        includeSystem: Boolean = false,
+        includeInvisible: Boolean = false,
+    ): String {
         val geometry = displayGeometry(service)
         val allWindows = try {
             service.windows
@@ -103,7 +111,12 @@ object TreeDumper {
                     if (root.packageName == service.packageName) continue
                     val clip = windowClip(screen, window)
                     val meta = buildWindowMeta(window, BoundsBox.fromRect(clip))
-                    collected += collectNode(root, NodeViewport(root, clip), windowMeta = meta)
+                    collected += collectNode(
+                        node = root,
+                        viewport = NodeViewport(root, clip),
+                        includeInvisible = includeInvisible,
+                        windowMeta = meta,
+                    )
                 } finally {
                     root.recycleCompat()
                 }
@@ -120,7 +133,13 @@ object TreeDumper {
             } else {
                 try {
                     if (active.packageName != service.packageName) {
-                        mutableListOf(collectNode(active, NodeViewport(active, screen)))
+                        mutableListOf(
+                            collectNode(
+                                node = active,
+                                viewport = NodeViewport(active, screen),
+                                includeInvisible = includeInvisible,
+                            ),
+                        )
                     } else {
                         mutableListOf()
                     }
@@ -134,7 +153,7 @@ object TreeDumper {
             height = geometry.height,
             rotation = geometry.rotation,
             roots = roots,
-            collapseOffscreen = true,
+            includeInvisible = includeInvisible,
         )
     }
 
@@ -177,7 +196,7 @@ object TreeDumper {
                 depth = 0,
                 tags = tags,
                 parentPackage = null,
-                collapseOffscreen = false,
+                includeInvisible = true,
                 includeChildren = false,
             )
         }
@@ -189,7 +208,7 @@ object TreeDumper {
         height: Int,
         rotation: Int,
         roots: MutableList<UiNode>,
-        collapseOffscreen: Boolean,
+        includeInvisible: Boolean = false,
     ): String {
         for (root in roots) {
             hoistSemanticEmpty(root)
@@ -202,7 +221,7 @@ object TreeDumper {
             rotation = rotation,
             roots = roots,
             tags = tags,
-            collapseOffscreen = collapseOffscreen,
+            includeInvisible = includeInvisible,
         )
     }
 
@@ -211,11 +230,30 @@ object TreeDumper {
     private fun collectNode(
         node: AccessibilityNodeInfo,
         viewport: NodeViewport,
+        includeInvisible: Boolean,
+        parentVisibleToUser: Boolean = true,
         windowMeta: WindowMeta? = null,
     ): UiNode {
-        val ui = toUiNode(node, viewport, windowMeta)
-        node.forEachVisibleChild { child ->
-            ui.children.add(collectNode(child, NodeViewport(child, viewport.childClip)))
+        val effectiveVisibleToUser = parentVisibleToUser && node.isVisibleToUser
+        val ui = toUiNode(node, viewport, windowMeta, visibleToUser = effectiveVisibleToUser)
+        if (!includeInvisible && viewport.childInheritedOffscreen) {
+            return ui
+        }
+        node.forEachChild(includeInvisible = includeInvisible) { child ->
+            val childViewport = NodeViewport(
+                node = child,
+                clip = viewport.childClip,
+                inheritedOffscreen = viewport.childInheritedOffscreen,
+                inheritedOffscreenDirection = viewport.childInheritedOffscreenDirection,
+            )
+            ui.children.add(
+                collectNode(
+                    node = child,
+                    viewport = childViewport,
+                    includeInvisible = includeInvisible,
+                    parentVisibleToUser = effectiveVisibleToUser,
+                ),
+            )
         }
         return ui
     }
@@ -224,6 +262,7 @@ object TreeDumper {
         node: AccessibilityNodeInfo,
         viewport: NodeViewport,
         windowMeta: WindowMeta? = null,
+        visibleToUser: Boolean = node.isVisibleToUser,
     ): UiNode = UiNode(
         packageName = node.packageName?.toString(),
         fullClass = node.className?.toString().orEmpty().ifBlank { "android.view.View" },
@@ -244,7 +283,9 @@ object TreeDumper {
         bounds = BoundsBox.fromRect(viewport.bounds),
         clipped = viewport.clipped,
         clippedEdges = viewport.clippedEdges,
+        offscreen = viewport.offscreen,
         offscreenDirection = viewport.offscreenDirection,
+        visibleToUser = visibleToUser,
         windowMeta = windowMeta,
     )
 
@@ -366,7 +407,7 @@ object TreeDumper {
         rotation: Int,
         roots: List<UiNode>,
         tags: Map<String, String>,
-        collapseOffscreen: Boolean,
+        includeInvisible: Boolean = false,
     ): String {
         val out = StringBuilder(1024)
         out.append('[').append(width).append('x').append(height)
@@ -383,7 +424,7 @@ object TreeDumper {
                     depth = 0,
                     tags = tags,
                     parentPackage = null,
-                    collapseOffscreen = collapseOffscreen,
+                    includeInvisible = includeInvisible,
                 )
             }
         } else {
@@ -393,7 +434,7 @@ object TreeDumper {
                 depth = 0,
                 tags = tags,
                 parentPackage = null,
-                collapseOffscreen = collapseOffscreen,
+                includeInvisible = includeInvisible,
             )
         }
         return out.toString().trimEnd('\n')
@@ -407,37 +448,10 @@ object TreeDumper {
         out.append("]\n")
     }
 
-    private fun hasAnyVisibleBounds(node: UiNode): Boolean =
-        !node.bounds.isEmpty || node.children.any(::hasAnyVisibleBounds)
-
-    private fun inferOffscreenDirection(node: UiNode): String? {
-        if (node.offscreenDirection != null) return node.offscreenDirection
-        for (child in node.children) {
-            val found = inferOffscreenDirection(child)
-            if (found != null) return found
-        }
-        return null
-    }
-
-    private class OffscreenBucket(
-        var count: Int = 0,
-        val samples: LinkedHashSet<String> = LinkedHashSet(),
-    )
-
-    private fun collectOffscreenStats(
-        node: UiNode,
-        samples: LinkedHashSet<String>,
-    ): Int {
-        var count = 1
-        val caption = node.text?.trim()?.takeIf(String::isNotEmpty)
-            ?: node.contentDesc?.trim()?.takeIf(String::isNotEmpty)
-        if (caption != null && samples.size < MAX_OFFSCREEN_SAMPLES) {
-            samples.add(escapeQuoted(caption))
-        }
-        for (child in node.children) {
-            count += collectOffscreenStats(child, samples)
-        }
-        return count
+    private fun hasAnyVisibleBounds(node: UiNode): Boolean {
+        if (!node.visibleToUser) return false
+        if (!node.bounds.isEmpty && !node.isEffectivelyOffscreen) return true
+        return node.children.any(::hasAnyVisibleBounds)
     }
 
     private fun writeSiblingGroup(
@@ -446,32 +460,13 @@ object TreeDumper {
         depth: Int,
         tags: Map<String, String>,
         parentPackage: String?,
-        collapseOffscreen: Boolean,
+        includeInvisible: Boolean,
     ) {
-        val offscreenBuckets = LinkedHashMap<String?, OffscreenBucket>()
         for (node in nodes) {
-            if (collapseOffscreen && !hasAnyVisibleBounds(node)) {
-                val dir = inferOffscreenDirection(node)
-                val bucket = offscreenBuckets.getOrPut(dir) { OffscreenBucket() }
-                bucket.count += collectOffscreenStats(node, bucket.samples)
-            } else {
-                writeCompactNode(out, node, depth, tags, parentPackage, collapseOffscreen)
+            if (!includeInvisible && !hasAnyVisibleBounds(node)) {
+                continue
             }
-        }
-        for ((dir, bucket) in offscreenBuckets) {
-            if (bucket.count <= 0) continue
-            repeat(depth) { out.append("  ") }
-            out.append("... off-screen")
-            if (dir != null) out.append(' ').append(dir)
-            out.append(" (").append(bucket.count).append(')')
-            if (bucket.samples.isNotEmpty()) {
-                out.append(": ")
-                bucket.samples.forEachIndexed { idx, item ->
-                    if (idx > 0) out.append(", ")
-                    out.append('"').append(item).append('"')
-                }
-            }
-            out.append('\n')
+            writeCompactNode(out, node, depth, tags, parentPackage, includeInvisible)
         }
     }
 
@@ -481,7 +476,7 @@ object TreeDumper {
         depth: Int,
         tags: Map<String, String>,
         parentPackage: String?,
-        collapseOffscreen: Boolean,
+        includeInvisible: Boolean,
         includeChildren: Boolean = true,
     ) {
         repeat(depth) { out.append("  ") }
@@ -507,7 +502,16 @@ object TreeDumper {
         appendFlag(out, "long-clickable", node.longClickable)
         appendFlag(out, "password", node.password)
         appendFlag(out, "selected", node.selected)
-        if (node.clippedEdges.isNotEmpty()) {
+        appendFlag(out, "invisible", !node.visibleToUser)
+        val isOffscreen = node.isEffectivelyOffscreen
+        if (isOffscreen) {
+            val dir = node.offscreenDirection
+            if (!dir.isNullOrEmpty()) {
+                out.append(" offscreen=").append(dir)
+            } else {
+                out.append(" offscreen")
+            }
+        } else if (node.clippedEdges.isNotEmpty()) {
             out.append(" clipped=").append(node.clippedEdges.joinToString(","))
         } else {
             appendFlag(out, "clipped", node.clipped)
@@ -521,7 +525,7 @@ object TreeDumper {
                 depth = depth + 1,
                 tags = tags,
                 parentPackage = node.packageName ?: parentPackage,
-                collapseOffscreen = collapseOffscreen,
+                includeInvisible = includeInvisible,
             )
         }
     }

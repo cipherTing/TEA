@@ -41,6 +41,17 @@ public enum SnapshotPolicy {
         return min(100, max(1, parsed))
     }
 
+    /// Parses the comma-separated `windows` query parameter for `GET /tree`.
+    /// Trims whitespace and ignores empty items; returns `nil` when omitted or empty.
+    public static func parseWindowFilterQuery(_ raw: String?) -> Set<String>? {
+        guard let raw else { return nil }
+        let items = raw
+            .split(separator: ",", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        return items.isEmpty ? nil : Set(items)
+    }
+
     public static func screenshotHeaders(
         widthPx: Int,
         heightPx: Int,

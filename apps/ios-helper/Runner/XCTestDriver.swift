@@ -82,8 +82,13 @@ internal final class XCTestDriver {
 
         registerMain(on: server, "GET", "/tree") { req in
             let systemFlag = Self.isTruthyQueryParam(req.queryParams["system"])
+            let includeInvisible = Self.isTruthyQueryParam(req.queryParams["invisible"])
+            let windowFilter = SnapshotPolicy.parseWindowFilterQuery(req.queryParams["windows"])
             let (text, activeApp) = try self.withIssueCapture("tree") {
-                let ctx = try self.observer.captureSnapshotContext(includeSystem: systemFlag)
+                let ctx = try self.observer.captureSnapshotContext(
+                    includeSystem: systemFlag,
+                    windowFilter: windowFilter
+                )
                 self.recordObservations(from: ctx)
                 let selected = CompactTreeFormatter.selectWindows(ctx.windows, includeSystem: systemFlag)
                 let formatted = CompactTreeFormatter.formatWithRefs(
@@ -92,7 +97,7 @@ internal final class XCTestDriver {
                     screenHeightPt: ctx.metrics.heightPt,
                     scale: ctx.metrics.scale,
                     rotation: ctx.metrics.rotation,
-                    collapseOffscreen: true,
+                    includeInvisible: includeInvisible,
                     truncation: ctx.truncation
                 )
                 self.refRegistry.replace(with: formatted.refs, includeSystem: systemFlag)
@@ -506,7 +511,7 @@ internal final class XCTestDriver {
             }
         }
 
-        // Selector path: match in live snapshot, then verify same-window + cross-window visibility via single-element probe.
+        // Selector path: match in live snapshot, then verify liveness and cross-window/cross-process occlusion via single-element probe.
         guard var effectiveSelector = req.selector else {
             throw HelperCommandError(code: .invalidArgument, message: "Provide either 'selector' or 'ref'.")
         }

@@ -32,7 +32,6 @@ import {
   SetClipboardParamsSchema,
   SwipeDirection,
   SwipeDirectionSchema,
-  UiTreeOptionsSchema,
   assertAllowedKeys,
   describeCriteria,
   extractSelector,
@@ -47,6 +46,7 @@ import { TeaServer } from "./server.js";
 import { Session } from "./session.js";
 import { CompactBounds, parseCompactTreeDimensions } from "./text.js";
 import {
+  ReadinessTimingSummary,
   TimelineCallOp,
   TimelineEvent,
   formatDurationSec,
@@ -93,6 +93,7 @@ export type RunCallRecord =
       op: TimelineCallOp;
       detail: string;
       durationMs?: number;
+      readinessTiming?: ReadinessTimingSummary;
     };
 
 export class KernelRunScope {
@@ -104,6 +105,7 @@ export class KernelRunScope {
   uiTreeThrottleTotalMs = 0;
   uiTreeThrottleMinIntervalMs = 0;
   readonly runStartHostMs: number;
+  runDeadlineHostMs: number | null;
   readonly runCodeId: number | null;
   readonly session: Session | null;
   readonly externalCancelSignal: AbortSignal | undefined;
@@ -120,12 +122,14 @@ export class KernelRunScope {
 
   constructor(opts?: {
     runStartHostMs?: number;
+    runDeadlineHostMs?: number | null;
     startCursor?: number;
     runCodeId?: number | null;
     session?: Session | null;
     externalSignal?: AbortSignal;
   }) {
     this.runStartHostMs = opts?.runStartHostMs ?? Date.now();
+    this.runDeadlineHostMs = opts?.runDeadlineHostMs ?? null;
     this.startCursor = opts?.startCursor ?? 0;
     this.runCodeId = opts?.runCodeId ?? null;
     this.session = opts?.session ?? null;
@@ -429,6 +433,27 @@ interface TraceCallContext {
   actionLabel?: string;
   actionWarning?: string;
   callSummary?: string;
+  readinessTiming?: ReadinessTimingSummary;
+}
+
+function formatReadinessNotReadyDetail(opts: {
+  appId: string | null;
+  elapsedMs: number;
+  source: "launch" | "probe";
+  remainingMs?: number;
+  rawDetail?: string;
+}): string {
+  const subject = opts.appId ? `Target app '${opts.appId}'` : "Foreground app";
+  const sinceLabel = opts.source === "launch" ? "since launch" : "since first check";
+  const timingParts = [`elapsed ${formatDurationSec(opts.elapsedMs)} ${sinceLabel}`];
+  if (opts.remainingMs !== undefined) {
+    timingParts.push(`${formatDurationSec(opts.remainingMs)} remaining before run timeout`);
+  }
+  const cleanedReason = opts.rawDetail?.trim().replace(/\.+$/, "") ?? "";
+  const body = cleanedReason
+    ? `${timingParts.join(", ")}; ${cleanedReason}`
+    : timingParts.join(", ");
+  return `${subject} is still not ready (${body}).`;
 }
 
 export function sanitizeTraceValue(val: unknown, seen = new WeakSet<object>()): unknown {
@@ -575,12 +600,17 @@ export class TeaKernel {
     this.uiTreeMinIntervalMs = opts?.uiTreeMinIntervalMs ?? DEFAULT_UI_TREE_MIN_INTERVAL_MS;
   }
 
-  beginRun(runCodeId: number | null = null, externalSignal?: AbortSignal): KernelRunScope {
+  beginRun(
+    runCodeId: number | null = null,
+    externalSignal?: AbortSignal,
+    runDeadlineHostMs: number | null = null,
+  ): KernelRunScope {
     const active = this.server.sessions.getActive();
     const boundSession = active && !active.closed ? active : null;
     const resolvedRunCodeId = boundSession ? runCodeId : null;
     const scope = new KernelRunScope({
       runStartHostMs: Date.now(),
+      runDeadlineHostMs,
       startCursor: boundSession ? boundSession.timeline.latestSeq() : 0,
       runCodeId: resolvedRunCodeId,
       session: boundSession,
@@ -936,6 +966,9 @@ export class TeaKernel {
             ? (traceCtx.callSummary ?? "ok")
             : `error ${errorCode ?? "error"} ${formatDurationSec(durationMs)}${delaySuffix}`,
           durationMs,
+          ...(ok && traceCtx.readinessTiming !== undefined
+            ? { readinessTiming: traceCtx.readinessTiming }
+            : {}),
         });
       }
     }
@@ -1378,26 +1411,54 @@ export class TeaKernel {
       if (traceCtx) traceCtx.args = targetApp !== null ? { appId: targetApp } : {};
       return this.wrapDeviceCall("isAccessibilityReady", async () => {
         const result = await providerFn.call(session.provider, session.connection, targetApp);
-        if (result.ready && result.app !== null) {
-          session.observePage(result.app);
+        if (result.ready) {
+          if (targetApp !== null) session.clearReadinessWait(targetApp);
+          session.clearReadinessWait(result.app);
+          if (result.app !== null) {
+            session.observePage(result.app);
+          }
+          const out = {
+            ready: true as const,
+            app: result.app,
+            ...(result.detail !== undefined ? { detail: result.detail } : {}),
+          };
+          if (traceCtx) {
+            traceCtx.page = result.app ?? session.currentPage;
+            traceCtx.result = out;
+            traceCtx.callSummary = result.app ? `ready=true (${result.app})` : "ready=true";
+          }
+          return out;
         }
+
+        const nowMs = Date.now();
+        const subjectApp = targetApp ?? result.app;
+        const waitStart = session.resolveReadinessWaitStart(subjectApp, nowMs);
+        const elapsedMs = Math.max(0, Math.round(nowMs - waitStart.startedAtMs));
+        const deadlineHostMs = this.activeScope?.runDeadlineHostMs ?? null;
+        const remainingMs =
+          deadlineHostMs !== null ? Math.max(0, Math.round(deadlineHostMs - nowMs)) : undefined;
+        const detail = formatReadinessNotReadyDetail({
+          appId: subjectApp,
+          elapsedMs,
+          source: waitStart.source,
+          remainingMs,
+          rawDetail: result.detail,
+        });
         const out = {
-          ready: result.ready,
+          ready: false as const,
           app: result.app,
-          ...(result.detail !== undefined ? { detail: result.detail } : {}),
+          elapsedMs,
+          ...(remainingMs !== undefined ? { remainingMs } : {}),
+          detail,
         };
         if (traceCtx) {
           traceCtx.page = result.app ?? session.currentPage;
           traceCtx.result = out;
-          traceCtx.callSummary = result.ready
-            ? result.app
-              ? `ready=true (${result.app})`
-              : "ready=true"
-            : result.detail
-              ? `ready=false (${result.detail})`
-              : result.app
-                ? `ready=false (${result.app})`
-                : "ready=false";
+          traceCtx.callSummary = `ready=false (${detail})`;
+          traceCtx.readinessTiming = {
+            elapsedMs,
+            ...(remainingMs !== undefined ? { remainingMs } : {}),
+          };
         }
         return out;
       });
@@ -1407,9 +1468,58 @@ export class TeaKernel {
   async uiTree(rawOpts?: unknown, traceCtx?: TraceCallContext) {
     const session = this.requireSession();
     this.markTouched();
-    const parsed = this.parseObjectWithSchema(UiTreeOptionsSchema, rawOpts, "uiTree");
-    const includeSystemUi = parsed.includeSystemUi ?? false;
-    if (traceCtx) traceCtx.args = { includeSystemUi };
+    const obj = this.asObject(rawOpts, "uiTree");
+    const iosSession = isIosPlatform(session.platform);
+    if (!iosSession && obj.windows !== undefined) {
+      throw this.invalidArg("uiTree", "uiTree `windows` filtering is only supported on iOS platforms.");
+    }
+    this.validateAllowedKeys(
+      obj,
+      iosSession
+        ? ["includeSystemUi", "includeInvisible", "windows"]
+        : ["includeSystemUi", "includeInvisible"],
+      "uiTree",
+    );
+    const includeSystemUi = this.readOptionalBoolean(obj, "includeSystemUi", "uiTree") ?? false;
+    const includeInvisible = this.readOptionalBoolean(obj, "includeInvisible", "uiTree") ?? false;
+    let windows: string[] | undefined;
+    if (obj.windows !== undefined) {
+      if (!Array.isArray(obj.windows) || obj.windows.length === 0) {
+        throw this.invalidArg(
+          "uiTree",
+          'uiTree `windows` must be a non-empty array of window ID strings (e.g. ["w37384442"]); omit `windows` to capture all windows.',
+        );
+      }
+      const seen = new Set<string>();
+      const normalized: string[] = [];
+      for (const item of obj.windows) {
+        if (typeof item !== "string") {
+          throw this.invalidArg(
+            "uiTree",
+            "uiTree `windows` entries must be non-empty window ID strings.",
+          );
+        }
+        const trimmed = item.trim();
+        if (trimmed.length === 0 || /[\s,]/.test(trimmed)) {
+          throw this.invalidArg(
+            "uiTree",
+            'uiTree `windows` entries must be non-empty window ID strings without whitespace or commas (e.g. "w37384442").',
+          );
+        }
+        if (!seen.has(trimmed)) {
+          seen.add(trimmed);
+          normalized.push(trimmed);
+        }
+      }
+      windows = normalized;
+    }
+    if (traceCtx) {
+      traceCtx.args = {
+        includeSystemUi,
+        ...(includeInvisible ? { includeInvisible } : {}),
+        ...(windows !== undefined ? { windows } : {}),
+      };
+    }
 
     return this.serializeSession(session, () =>
       this.wrapDeviceCall("uiTree", async () => {
@@ -1424,7 +1534,17 @@ export class TeaKernel {
             this.activeScope?.recordUiTreeThrottle(delayedMs, this.uiTreeMinIntervalMs);
           }
         }
-        const treeCapture = await session.provider.tree(session.connection, includeSystemUi);
+        const treeOpts =
+          includeInvisible || windows !== undefined
+            ? {
+                ...(includeInvisible ? { includeInvisible: true } : {}),
+                ...(windows !== undefined ? { windows } : {}),
+              }
+            : undefined;
+        const treeCapture =
+          treeOpts !== undefined
+            ? await session.provider.tree(session.connection, includeSystemUi, treeOpts)
+            : await session.provider.tree(session.connection, includeSystemUi);
         const tree = treeCapture.tree;
         const page = session.observePage(
           treeCapture.page !== undefined
@@ -1440,8 +1560,10 @@ export class TeaKernel {
           traceCtx.page = page;
           traceCtx.tree = saved.runRelPath;
           traceCtx.result = { tree_lines: treeLines };
+          const invisibleSuffix = includeInvisible ? ", includeInvisible=true" : "";
+          const windowsSuffix = windows !== undefined ? `, windows=${windows.join(",")}` : "";
           const delaySuffix = delayedMs > 0 ? `, ${formatUiTreeThrottleDelay(delayedMs)}` : "";
-          traceCtx.callSummary = `${saved.relPath} (${treeLines} lines${delaySuffix})`;
+          traceCtx.callSummary = `${saved.relPath} (${treeLines} lines${invisibleSuffix}${windowsSuffix}${delaySuffix})`;
         }
         return {
           ...foregroundField(session.platform, page),
@@ -2572,13 +2694,20 @@ export class TeaKernel {
         } else if (action.kind === "press_key") {
           rawResult = await session.provider.pressKey(session.connection, action.key, action.count);
         } else if (action.kind === "launch") {
+          const launchStartedAtMs = Date.now();
           if (!isIosPlatform(session.platform)) {
             session.trackPackage(action.appId);
           }
           const started = await session.provider.launch(session.connection, action.appId, action.entry);
+          if (isIosPlatform(session.platform)) {
+            session.recordAppLaunch(started || action.appId, launchStartedAtMs);
+          }
           rawResult = `launched: ${started}`;
         } else if (action.kind === "stop") {
           await session.provider.stop(session.connection, action.appId);
+          if (isIosPlatform(session.platform)) {
+            session.clearReadinessWait(action.appId);
+          }
           rawResult = `stopped: ${action.appId}`;
         } else {
           const opened = await session.provider.openUrl(session.connection, action.url);

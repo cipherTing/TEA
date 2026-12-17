@@ -470,6 +470,10 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       expect(ref).toContain("await tea.typeText(\"<text>\");");
       expect(ref).toContain("ambiguous");
       expect(ref).toContain("Avoid tight-polling `uiTree()`");
+      expect(ref).toContain("includeInvisible?: boolean");
+      expect(ref).toContain("`.invisible`");
+      expect(ref).toContain("`.offscreen`");
+      expect(ref).toContain("`.offscreenDirection`");
       expect(ref).toContain("Compact trees omit `scrollable` attributes on all nodes");
       expect(ref).toContain("silent in timeline unless passed to inspect(res.report)");
       expect(ref).toContain("type ActionResult = { dispatched: true; detail?: string; warning?: string };");
@@ -517,6 +521,7 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
         "2500ms",
         "built-in waiting",
         "auto-waiting",
+        "... off-screen",
       ]) {
         expect(ref, `API reference leaked legacy term ${legacy}`).not.toContain(legacy);
       }
@@ -554,6 +559,11 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       expect(ref).toContain("currentPage");
       expect(ref).toContain("snap.page");
       expect(ref).toContain("[window type=<app|ime|system|...>");
+      expect(ref).not.toContain("windows?: string[]");
+      expect(ref).not.toContain("filtered");
+      expect(ref).not.toContain("elapsedMs?: number");
+      expect(ref).not.toContain("remainingMs?: number");
+      expect(ref).not.toContain("readyDeadline");
       expect(ref).not.toContain("UIWindow");
       expect(ref).not.toContain("hittable");
       expect(ref).not.toContain("SpringBoard");
@@ -593,10 +603,21 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       expect(ref).toContain("SpringBoard");
       expect(ref).not.toContain("ContactsUI.LimitedAccessPromptView");
       expect(ref).toContain("UIWindow");
-      expect(ref).toContain("[window type=<app|system|...>");
+      expect(ref).toContain("[window id=<windowId> type=<app|system|...>");
+      expect(ref).toContain("windows?: string[]");
+      expect(ref).toContain("OS-level windows only");
+      expect(ref).toContain("Blocking system alerts always auto-expand");
+      expect(ref).toContain("Lifetime-scoped IDs");
+      expect(ref).toContain("Filtered placeholders preserved");
+      expect(ref).toContain("elapsedMs?: number");
+      expect(ref).toContain("remainingMs?: number");
+      expect(ref).toContain("readyDeadline");
+      expect(ref).toContain("readyState.remainingMs");
+      expect(ref).not.toContain("for (let i = 0; i < 30");
       expect(ref).not.toContain("type=<app|ime|system");
       expect(ref).not.toContain("type=ime");
-      expect(ref).toContain("same-window modal/overlay");
+      expect(ref).not.toContain("same-window modal/overlay");
+      expect(ref).toContain("cross-process / cross-window obstruction");
       expect(ref).toContain("target_occluded");
       expect(ref).toContain("device_locked");
       expect(ref).toContain("| `device_locked` |");

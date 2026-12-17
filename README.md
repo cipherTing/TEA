@@ -268,7 +268,7 @@ unzip tea-skills-v0.1.2.zip -d ~/.claude/skills/
 </table>
 
 > [!NOTE]
-> 测试账号与密码统一存放在工作区根目录的 `credentials.yaml` 中；档案与报告里只写 `credentials.yaml#/...` 字段引用，常规截图原图复用（仅当画面暴露明文密码、密钥或 Token 时才遮盖对应区域），并由 `check_archive.py` 自动反查明文凭据防线。
+> 测试账号与密码统一存放在工作区根目录的 `credentials.yaml` 中；档案与报告里只写 `credentials.yaml#/...` 字段引用，截图原图复用，并由 `check_archive.py` 自动反查明文凭据防线。
 
 <details>
 <summary>速查手册：5 个 MCP 工具与 <code>tea.*</code> 脚本 API</summary>

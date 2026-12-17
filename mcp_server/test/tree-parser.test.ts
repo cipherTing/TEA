@@ -277,7 +277,49 @@ describe("parseCompactTree", () => {
     expect("hittable" in legacyNode).toBe(false);
   });
 
-  it("ignores unknown bracket headers and directional ... off-screen summaries without corrupting indentation stack", () => {
+  it("parses invisible, offscreen, and directional offscreen=<dir> flags and marks them visible=false", () => {
+    const tree = [
+      "[1080x2400 rotation=0]",
+      '- FrameLayout app-id="com.demo" [0,0][1080,2400]',
+      '  - TextView text="Visible" [20,100][400,200]',
+      '  - TextView text="Offscreen Below" offscreen=below [0,0][0,0]',
+      '  - TextView text="Offscreen Unknown" offscreen [0,0][0,0]',
+      '  - TextView text="Hidden In Bounds" invisible [20,300][400,400]',
+      '  - TextView text="Hidden Offscreen" invisible offscreen=right [0,0][0,0]',
+    ].join("\n");
+
+    const parsed = parseCompactTree(tree);
+    const root = parsed.roots[0]!;
+    expect(root.children).toHaveLength(5);
+
+    const [vis, offBelow, offBare, invInBounds, invOffRight] = root.children;
+    expect(vis!.visible).toBe(true);
+    expect(vis!.invisible).toBe(false);
+    expect(vis!.offscreen).toBe(false);
+    expect("offscreenDirection" in vis!).toBe(false);
+
+    expect(offBelow!.visible).toBe(false);
+    expect(offBelow!.invisible).toBe(false);
+    expect(offBelow!.offscreen).toBe(true);
+    expect(offBelow!.offscreenDirection).toBe("below");
+    expect(offBelow!.clipped).toBe(false);
+
+    expect(offBare!.visible).toBe(false);
+    expect(offBare!.offscreen).toBe(true);
+    expect("offscreenDirection" in offBare!).toBe(false);
+
+    expect(invInBounds!.visible).toBe(false);
+    expect(invInBounds!.invisible).toBe(true);
+    expect(invInBounds!.offscreen).toBe(false);
+    expect(invInBounds!.bounds?.width).toBe(380);
+
+    expect(invOffRight!.visible).toBe(false);
+    expect(invOffRight!.invisible).toBe(true);
+    expect(invOffRight!.offscreen).toBe(true);
+    expect(invOffRight!.offscreenDirection).toBe("right");
+  });
+
+  it("ignores unknown bracket headers and non-node footer lines without corrupting indentation stack", () => {
     const tree = [
       "[1080x2400 rotation=0]",
       '[transient: "Saved"]',
@@ -285,10 +327,10 @@ describe("parseCompactTree", () => {
       "- RecyclerView [0,100][1080,2200]",
       '  - LinearLayout [0,100][1080,500]',
       '    - TextView text="Visible Item" [20,120][300,200]',
-      '    ... off-screen below (4): "A", "B"',
+      '    ... truncated (reason=depth nodes=120)',
       '  - LinearLayout [0,500][1080,900]',
       '    - TextView text="Second Group" [20,520][300,600]',
-      '... off-screen right (2): "Footer"',
+      '... truncated (reason=nodes nodes=3000)',
       '- Button text="Outside" [0,2200][1080,2350]',
     ].join("\n");
 
@@ -1012,5 +1054,93 @@ describe("parseCompactTree", () => {
     expect(() => parsed.every(null as unknown as () => boolean)).toThrow(TypeError);
     expect(() => multiRootWin!.some(null as unknown as () => boolean)).toThrow(TypeError);
     expect(() => single.roots[0]!.every(null as unknown as () => boolean)).toThrow(TypeError);
+  });
+
+  it("parses iOS window id and filtered flags while preserving Android header backwards compatibility", () => {
+    // 1. iOS always-on single-window header with direct Window root (no Application wrapper)
+    const iosSingleWindow = [
+      "[1206x2622 rotation=0]",
+      "[window id=w37384442 type=app layer=1 bounds=[0,0][1206,2622] focused]",
+      '- @e1 Window app-id="com.apple.Preferences" [0,0][1206,2622]',
+      '  - @e2 StaticText text="Settings" [60,200][400,280]',
+    ].join("\n");
+    const singleParsed = parseCompactTree(
+      { app: "com.apple.Preferences", tree: iosSingleWindow },
+      { platform: "ios" },
+    );
+    expect(singleParsed.windows).toHaveLength(1);
+    const singleWin = singleParsed.windows[0]!;
+    expect(singleWin.id).toBe("w37384442");
+    expect(singleWin.type).toBe("app");
+    expect(singleWin.layer).toBe(1);
+    expect(singleWin.focused).toBe(true);
+    expect(singleWin.filtered).toBe(false);
+    expect(singleWin.roots).toHaveLength(1);
+    expect(singleWin.roots[0]!.tag).toBe("Window");
+    expect(singleWin.roots[0]!.ref).toBe("@e1");
+    expect(singleWin.roots[0]!.window).toBe(singleWin);
+    expect(singleWin.find((n) => n.text === "Settings")?.ref).toBe("@e2");
+
+    // 2. iOS filtered multi-window tree with expanded system alert, expanded target window, and filtered placeholders (including fallback suffix IDs)
+    const iosFiltered = [
+      "[1206x2622 rotation=0]",
+      "[window id=w9001 type=system layer=100 bounds=[0,0][1206,2622] focused]",
+      '- @e1 Window app-id="com.apple.springboard" [0,0][1206,2622]',
+      '  - @e2 Button text="Allow Once" [100,1500][1106,1620]',
+      "[window id=w37384442 type=app layer=3 bounds=[0,0][1206,2622] focused]",
+      '- @e3 Window app-id="com.example.demo" [0,0][1206,2622]',
+      '  - @e4 Button text="Gift" [900,2300][1050,2450]',
+      "[window id=w3534077207 type=app layer=1 bounds=[0,0][1206,2622] filtered]",
+      "[window id=w0_2 type=app layer=2 bounds=[0,1700][1206,2622] filtered]",
+    ].join("\n");
+    const filteredParsed = parseCompactTree(iosFiltered, { platform: "ios-simulator" });
+    expect(filteredParsed.windows).toHaveLength(4);
+    expect(
+      filteredParsed.windows.map((w) => ({
+        id: w.id,
+        type: w.type,
+        layer: w.layer,
+        focused: w.focused,
+        filtered: w.filtered,
+        rootCount: w.roots.length,
+      })),
+    ).toEqual([
+      { id: "w9001", type: "system", layer: 100, focused: true, filtered: false, rootCount: 1 },
+      { id: "w37384442", type: "app", layer: 3, focused: true, filtered: false, rootCount: 1 },
+      { id: "w3534077207", type: "app", layer: 1, focused: false, filtered: true, rootCount: 0 },
+      { id: "w0_2", type: "app", layer: 2, focused: false, filtered: true, rootCount: 0 },
+    ]);
+    expect(filteredParsed.windows[2]!.bounds).toEqual({
+      left: 0,
+      top: 0,
+      right: 1206,
+      bottom: 2622,
+      width: 1206,
+      height: 2622,
+      center: [603, 1311],
+    });
+    expect(filteredParsed.windows[2]!.find(() => true)).toBeNull();
+    expect(filteredParsed.windows[2]!.filter(() => true)).toEqual([]);
+    expect(filteredParsed.windows[2]!.some(() => true)).toBe(false);
+    expect(filteredParsed.windows[2]!.every(() => false)).toBe(true);
+    expect(filteredParsed.find((n) => n.text === "Gift")?.window?.id).toBe("w37384442");
+    expect(filteredParsed.find((n) => n.text === "Allow Once")?.window?.id).toBe("w9001");
+
+    // 3. Android backwards compatibility: headers without id= or filtered omit id and default filtered to false
+    const androidMulti = [
+      "[1080x2400 rotation=0]",
+      "[window type=app layer=5 bounds=[0,0][1080,2400] focused]",
+      '- FrameLayout app-id="com.demo" [0,0][1080,2400]',
+      '  - TextView text="Hello" clickable [20,100][300,180]',
+      "[window type=ime layer=50 bounds=[0,1600][1080,2400]]",
+      '- FrameLayout app-id="com.android.inputmethod" [0,1600][1080,2400]',
+    ].join("\n");
+    const androidParsed = parseCompactTree(androidMulti, { platform: "android" });
+    expect(androidParsed.windows).toHaveLength(2);
+    for (const win of androidParsed.windows) {
+      expect("id" in win).toBe(false);
+      expect(win.id).toBeUndefined();
+      expect(win.filtered).toBe(false);
+    }
   });
 });

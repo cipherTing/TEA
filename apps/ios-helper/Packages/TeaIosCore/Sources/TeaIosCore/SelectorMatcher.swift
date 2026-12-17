@@ -71,7 +71,9 @@ public struct MatchedNode: Equatable, Sendable {
     public let rawBoundsPx: PixelBounds
     public let clipped: Bool
     public let clippedEdges: [String]
+    public let offscreen: Bool
     public let offscreenDirection: String?
+    public let inheritedOffscreen: Bool
     public let path: [Int]
 
     public init(
@@ -91,7 +93,9 @@ public struct MatchedNode: Equatable, Sendable {
         rawBoundsPx: PixelBounds,
         clipped: Bool,
         clippedEdges: [String],
+        offscreen: Bool = false,
         offscreenDirection: String?,
+        inheritedOffscreen: Bool = false,
         path: [Int]
     ) {
         self.node = node
@@ -110,7 +114,9 @@ public struct MatchedNode: Equatable, Sendable {
         self.rawBoundsPx = rawBoundsPx
         self.clipped = clipped
         self.clippedEdges = clippedEdges
+        self.offscreen = offscreen
         self.offscreenDirection = offscreenDirection
+        self.inheritedOffscreen = inheritedOffscreen
         self.path = path
     }
 
@@ -183,8 +189,15 @@ public enum SelectorMatcher {
 
         var flatNodes: [FlatCandidate] = []
         for (winIdx, win) in selectedWindows.enumerated() {
+            if win.isFiltered { continue }
             let winClip = CompactTreeFormatter.windowBoundsPx(win, scale: scale, screenBounds: screenBounds)
-            let resolvedRoots = CompactTreeFormatter.resolveWindowRoots(win, winClip: winClip, scale: scale)
+            let resolvedRoots = CompactTreeFormatter.resolveWindowRoots(
+                win,
+                winClip: winClip,
+                scale: scale,
+                includeInvisible: false,
+                pruneOffscreenContainers: visibleOnly
+            )
             for root in resolvedRoots {
                 flatten(
                     resolved: root,
@@ -285,9 +298,14 @@ public enum SelectorMatcher {
         var kept: [MatchedNode] = []
         kept.reserveCapacity(matches.count)
         for match in matches {
-            let dedupBounds = visibleOnly
-                ? match.boundsPx
-                : (match.boundsPx.isEmpty ? match.rawBoundsPx : match.boundsPx)
+            let dedupBounds: PixelBounds
+            if visibleOnly {
+                dedupBounds = match.boundsPx
+            } else if match.boundsPx.isEmpty {
+                dedupBounds = match.inheritedOffscreen ? .empty : match.rawBoundsPx
+            } else {
+                dedupBounds = match.boundsPx
+            }
             let key = GhostNodeKey.make(
                 windowIndex: match.windowIndex,
                 normalizedType: match.normalizedType,
@@ -359,7 +377,9 @@ public enum SelectorMatcher {
                 rawBoundsPx: resolved.rawBoundsPx,
                 clipped: resolved.clipped,
                 clippedEdges: resolved.clippedEdges,
+                offscreen: resolved.offscreen,
                 offscreenDirection: resolved.offscreenDirection,
+                inheritedOffscreen: resolved.inheritedOffscreen,
                 path: resolved.path
             )
         }
@@ -375,8 +395,10 @@ public enum SelectorMatcher {
         into out: inout [FlatCandidate]
     ) {
         let idx = out.count
-        let hasGeometry = visibleOnly ? !resolved.boundsPx.isEmpty : !resolved.rawBoundsPx.isEmpty
-        let isVisible = resolved.raw.isVisible && hasGeometry
+        let hasGeometry = visibleOnly
+            ? (!resolved.boundsPx.isEmpty && !resolved.offscreen)
+            : (!resolved.rawBoundsPx.isEmpty || resolved.offscreen)
+        let isVisible = resolved.effectiveVisible && hasGeometry
         let rawLabel = CompactTreeFormatter.nonBlank(resolved.raw.label)
         let effectiveLabel = resolved.fields.label ?? rawLabel
         let isTarget = isVisible && compiled.matches(resolved: resolved, effectiveLabel: effectiveLabel)

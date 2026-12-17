@@ -15,17 +15,39 @@ final class OcclusionCheckerTests: XCTestCase {
         }
     }
 
-    func testResolveTapPointRejectsSameWindowAndCrossWindowOcclusionViaIsVisible() {
-        // Step 75 P0: Same-window modal/overlay covers target -> isVisible == false -> .targetOccluded.
+    func testResolveTapPointAllowsSameWindowIsVisibleFalseAndRejectsCrossProcessOrCrossWindowOcclusion() throws {
+        // Same-window isVisible == false (e.g. transparent enlarged hit-area button over visible icon/label):
+        // must NOT false-block with .targetOccluded, and must ignore bogus (0,0) visiblePointPt in favor of geometric center.
         let sameWindowProbe = ElementProbeResult(
             isValid: true,
             isVisible: false,
-            visiblePointPt: nil,
+            visiblePointPt: IosPointPt(x: 0, y: 0),
             framePt: IosRectPt(x: 100, y: 650, width: 100, height: 44),
             pid: 100,
             windowContextID: 1001
         )
         var occluderCalled = false
+        let allowed = try OcclusionChecker.resolveTapPoint(
+            probe: sameWindowProbe,
+            targetDescription: "Button text=\"Back\"",
+            targetOwnerPid: 100,
+            targetWindowContextID: 1001,
+            screenWidthPt: 393,
+            screenHeightPt: 852,
+            screenWidthPx: 1179,
+            screenHeightPx: 2556,
+            scale: 3.0,
+            isRef: true,
+            fetchOccluder: { _ in
+                occluderCalled = true
+                return HitTestObservation(pid: 100, windowContextID: 1001, bundleId: "com.example.app")
+            }
+        )
+        XCTAssertTrue(occluderCalled, "fetchOccluder must run to confirm whether occlusion is cross-window/cross-process")
+        XCTAssertEqual(allowed.tapPxX, 450, "Must tap geometric center instead of bogus (0,0) visiblePointPt")
+        XCTAssertEqual(allowed.tapPxY, 2016)
+
+        // Same-process upper UIWindow (e.g. floating overlay or in-process keyboard window) -> .targetOccluded.
         XCTAssertThrowsError(
             try OcclusionChecker.resolveTapPoint(
                 probe: sameWindowProbe,
@@ -39,19 +61,18 @@ final class OcclusionCheckerTests: XCTestCase {
                 scale: 3.0,
                 isRef: true,
                 fetchOccluder: { _ in
-                    occluderCalled = true
-                    return HitTestObservation(pid: 100, windowContextID: 1001, bundleId: "com.example.app")
+                    HitTestObservation(pid: 100, windowContextID: 1002, bundleId: "com.example.app")
                 }
             )
         ) { err in
             let cmdErr = err as? HelperCommandError
             XCTAssertEqual(cmdErr?.code, .targetOccluded)
-            XCTAssertTrue(cmdErr?.message.contains("overlapping view or overlay") ?? false)
+            XCTAssertTrue(cmdErr?.message.contains("windowContextID=1002") ?? false)
+            XCTAssertTrue(cmdErr?.message.contains("targetWindowContextID=1001") ?? false)
             assertPureFact(cmdErr?.message)
         }
-        XCTAssertTrue(occluderCalled, "fetchOccluder must run on error path")
 
-        // Cross-process SpringBoard alert occludes app target -> reports factual bundle/pid from error-path hitTest.
+        // Cross-process SpringBoard alert occludes app target -> reports factual bundle/pid from hitTest.
         XCTAssertThrowsError(
             try OcclusionChecker.resolveTapPoint(
                 probe: sameWindowProbe,
@@ -75,9 +96,26 @@ final class OcclusionCheckerTests: XCTestCase {
             XCTAssertTrue(cmdErr?.message.contains("pid=50") ?? false)
             assertPureFact(cmdErr?.message)
         }
+
+        // Indeterminate nil hitTest when isVisible == false fails open instead of false-blocking.
+        let allowedNilHit = try OcclusionChecker.resolveTapPoint(
+            probe: sameWindowProbe,
+            targetDescription: "Button text=\"Back\"",
+            targetOwnerPid: 100,
+            targetWindowContextID: 1001,
+            screenWidthPt: 393,
+            screenHeightPt: 852,
+            screenWidthPx: 1179,
+            screenHeightPx: 2556,
+            scale: 3.0,
+            isRef: true,
+            fetchOccluder: { _ in nil }
+        )
+        XCTAssertEqual(allowedNilHit.tapPxX, 450)
+        XCTAssertEqual(allowedNilHit.tapPxY, 2016)
     }
 
-    func testResolveTapPointPrefersVisiblePointForPartialOcclusionAndSkipsOccluderQueryWhenVisible() throws {
+    func testResolveTapPointPrefersVisiblePointAndGuardsCrossProcessEvenWhenInProcessIsVisibleTrue() throws {
         // Partially occluded button whose geometric center (150, 672) is covered, while Apple AX VisiblePoint is (110, 660).
         let probe = ElementProbeResult(
             isValid: true,
@@ -87,7 +125,7 @@ final class OcclusionCheckerTests: XCTestCase {
             pid: 100,
             windowContextID: 1001
         )
-        var occluderCalled = false
+        var hitTestedPt: IosPointPt?
         let resolved = try OcclusionChecker.resolveTapPoint(
             probe: probe,
             targetDescription: "Button text=\"Pay\"",
@@ -99,16 +137,42 @@ final class OcclusionCheckerTests: XCTestCase {
             screenHeightPx: 2556,
             scale: 3.0,
             isRef: true,
-            fetchOccluder: { _ in
-                occluderCalled = true
-                return nil
+            fetchOccluder: { pt in
+                hitTestedPt = pt
+                return HitTestObservation(pid: 100, windowContextID: 1001, bundleId: "com.example.app")
             }
         )
-        XCTAssertFalse(occluderCalled, "Visible element must NOT incur error-path hitTest IPC")
+        XCTAssertEqual(hitTestedPt, IosPointPt(x: 110, y: 660), "Must OS hit-test the final resolved tap point")
         XCTAssertEqual(resolved.tapPxX, 330)
         XCTAssertEqual(resolved.tapPxY, 1980)
         XCTAssertEqual(resolved.screenPt, IosPointPt(x: 110, y: 660))
         XCTAssertEqual(resolved.boundsPx, PixelBounds(left: 300, top: 1950, right: 600, bottom: 2082))
+
+        // Cross-process SpringBoard TCC alert over app target where in-process AX still reports isVisible == true:
+        // OS-wide hit-test must still catch com.apple.springboard and throw .targetOccluded!
+        XCTAssertThrowsError(
+            try OcclusionChecker.resolveTapPoint(
+                probe: probe,
+                targetDescription: "Button text=\"Dictate\"",
+                targetOwnerPid: 100,
+                targetWindowContextID: 1001,
+                screenWidthPt: 393,
+                screenHeightPt: 852,
+                screenWidthPx: 1179,
+                screenHeightPx: 2556,
+                scale: 3.0,
+                isRef: true,
+                fetchOccluder: { _ in
+                    HitTestObservation(pid: 50, windowContextID: 5001, bundleId: "com.apple.springboard")
+                }
+            )
+        ) { err in
+            let cmdErr = err as? HelperCommandError
+            XCTAssertEqual(cmdErr?.code, .targetOccluded)
+            XCTAssertTrue(cmdErr?.message.contains("com.apple.springboard") ?? false)
+            XCTAssertTrue(cmdErr?.message.contains("pid=50") ?? false)
+            assertPureFact(cmdErr?.message)
+        }
 
         // Out-of-bounds VisiblePoint falls back cleanly to clamped geometric center.
         let fallbackProbe = ElementProbeResult(
@@ -133,6 +197,30 @@ final class OcclusionCheckerTests: XCTestCase {
         )
         XCTAssertEqual(fallback.tapPxX, 450)
         XCTAssertEqual(fallback.tapPxY, 2016)
+
+        // In-screen VisiblePoint that falls outside the element's clipped boundsPx also falls back to center.
+        let outsideBoundsProbe = ElementProbeResult(
+            isValid: true,
+            isVisible: true,
+            visiblePointPt: IosPointPt(x: 20, y: 200),
+            framePt: IosRectPt(x: 100, y: 650, width: 100, height: 44),
+            pid: 100,
+            windowContextID: 1001
+        )
+        let outsideFallback = try OcclusionChecker.resolveTapPoint(
+            probe: outsideBoundsProbe,
+            targetDescription: "Button text=\"Pay\"",
+            targetOwnerPid: 100,
+            targetWindowContextID: 1001,
+            screenWidthPt: 393,
+            screenHeightPt: 852,
+            screenWidthPx: 1179,
+            screenHeightPx: 2556,
+            scale: 3.0,
+            isRef: true
+        )
+        XCTAssertEqual(outsideFallback.tapPxX, 450)
+        XCTAssertEqual(outsideFallback.tapPxY, 2016)
     }
 
     func testResolveTapPointRejectsInvalidOrOffscreenElementsWithRefVsSelectorErrorCodes() {

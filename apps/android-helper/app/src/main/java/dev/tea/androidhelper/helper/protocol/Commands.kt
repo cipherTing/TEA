@@ -96,7 +96,10 @@ sealed interface HelperCommand {
     @Serializable
     data class SetClipboard(val text: String) : HelperCommand
 
-    data class DumpTree(val includeSystem: Boolean = false) : HelperCommand
+    data class DumpTree(
+        val includeSystem: Boolean = false,
+        val includeInvisible: Boolean = false,
+    ) : HelperCommand
 
     data class Screenshot(val quality: Int = 82) : HelperCommand
 

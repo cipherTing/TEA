@@ -39,7 +39,13 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
         is HelperCommand.SetText -> setText(command)
         is HelperCommand.SetClipboard -> setClipboard(command)
         is HelperCommand.KeyPress -> key(command)
-        is HelperCommand.DumpTree -> TreeText(TreeDumper.dump(service, includeSystem = command.includeSystem))
+        is HelperCommand.DumpTree -> TreeText(
+            TreeDumper.dump(
+                service,
+                includeSystem = command.includeSystem,
+                includeInvisible = command.includeInvisible,
+            ),
+        )
         is HelperCommand.Screenshot -> screenshot(command)
         is HelperCommand.ListApps -> listApps()
         is HelperCommand.PollState -> service.pollState()

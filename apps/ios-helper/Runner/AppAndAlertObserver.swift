@@ -18,7 +18,7 @@ internal struct SnapshotContext {
     let metrics: ScreenMetrics
     let activeBundleId: String
     let windows: [IosWindowSnapshot]
-    let keyboardVisible: Bool
+    let keyboardVisible: Bool?
     let truncation: TreeTruncationInfo?
     let axElementsByUid: [String: AnyObject]
 }
@@ -125,9 +125,12 @@ internal final class AppAndAlertObserver {
         )
     }
 
-    // MARK: - Full Snapshot Capture & Multi-Window Merging
+    // MARK: - Full & Filtered Snapshot Capture & Multi-Window Merging
 
-    func captureSnapshotContext(includeSystem: Bool) throws -> SnapshotContext {
+    func captureSnapshotContext(
+        includeSystem: Bool,
+        windowFilter: Set<String>? = nil
+    ) throws -> SnapshotContext {
         if TEAWDABridge.isScreenLocked() {
             lastObservedKeyboardVisible = false
             throw HelperCommandError(code: .deviceLocked, message: "Device is locked.")
@@ -200,7 +203,12 @@ internal final class AppAndAlertObserver {
             let hasBlockingOverlay = !(initialSbPartition?.blockingOverlays.isEmpty ?? true)
             if hasBlockingOverlay, let underlying = resolution.fallbackRegularApp {
                 var detail: NSString? = nil
-                if TEAWDABridge.checkResponsive(forPid: underlying.pid, bundleId: underlying.bundleId, timeout: 0.5, detail: &detail) {
+                if TEAWDABridge.checkResponsive(
+                    forAxElement: underlying.axElement,
+                    pid: underlying.pid,
+                    bundleId: underlying.bundleId,
+                    detail: &detail
+                ) {
                     effectiveActive = underlying
                     if underlying.pid > 0 {
                         TEAWDABridge.recordForegroundBundleId(
@@ -234,45 +242,26 @@ internal final class AppAndAlertObserver {
                 )
             }
 
-            let appStart = Date()
-            let appSnap: any XCUIElementSnapshot
-            do {
-                appSnap = try TEAWDABridge.captureSnapshot(
-                    forAxElement: effectiveActive.axElement,
-                    bundleId: effectiveActive.bundleId
+            let appWindows: [IosWindowSnapshot]
+            if let windowFilter {
+                appWindows = try captureFilteredAppWindows(
+                    for: effectiveActive,
+                    hasBlockingAlert: !alertWindows.isEmpty,
+                    windowFilter: windowFilter,
+                    metrics: &metrics,
+                    screenRectPt: &screenRectPt,
+                    appState: &appState
                 )
-            } catch {
-                throw Self.mapSnapshotError(
-                    error,
-                    bundleId: effectiveActive.bundleId,
-                    role: .app,
-                    timeoutSec: 4.0,
-                    elapsedSec: Date().timeIntervalSince(appStart)
+            } else {
+                appWindows = try captureFullAppWindows(
+                    for: effectiveActive,
+                    hasBlockingAlert: !alertWindows.isEmpty,
+                    metrics: &metrics,
+                    screenRectPt: &screenRectPt,
+                    appState: &appState
                 )
             }
-
-            if metrics.rotation == nil {
-                metrics = try readScreenMetrics(knownSnapshotSize: appSnap.frame.size, activePid: effectiveActive.pid)
-                screenRectPt = IosRectPt(x: 0, y: 0, width: metrics.widthPt, height: metrics.heightPt)
-            }
-
-            let appOwnerPid: Int32? = effectiveActive.pid > 0 ? effectiveActive.pid : nil
-            if let converted = snapshotEngine.convertSnapshot(
-                appSnap,
-                depth: 0,
-                state: &appState,
-                deadline: Date().addingTimeInterval(SnapshotPolicy.activeAppBudgetSec),
-                parentOwnerPid: appOwnerPid
-            ) {
-                let splitWindows = WindowPartitioner.splitApplicationWindows(
-                    from: converted,
-                    appId: effectiveActive.bundleId,
-                    ownerPid: appOwnerPid,
-                    screenRectPt: screenRectPt,
-                    hasBlockingAlert: !alertWindows.isEmpty
-                )
-                allWindows.append(contentsOf: splitWindows)
-            }
+            allWindows.append(contentsOf: appWindows)
         } else {
             let sbPartition: SpringBoardPartition?
             if let existing = initialSbPartition, sbState.truncation == nil {
@@ -317,6 +306,7 @@ internal final class AppAndAlertObserver {
 
         allWindows.append(contentsOf: alertWindows)
         allWindows.append(contentsOf: systemChromeWindows)
+        allWindows = WindowPartitioner.applyWindowFilter(allWindows, filter: windowFilter)
 
         let truncation = appState.truncation ?? sbState.truncation
         // C7 guard: never return HTTP 200 empty tree (or wipe refRegistry) when conversion timed out with 0 windows.
@@ -330,12 +320,24 @@ internal final class AppAndAlertObserver {
             )
         }
 
-        let keyboardVisible = WindowPartitioner.hasVisibleKeyboard(
+        let observedKeyboardInCaptured = WindowPartitioner.hasVisibleKeyboard(
             in: allWindows,
             screenWidthPt: metrics.widthPt,
             screenHeightPt: metrics.heightPt
         )
-        lastObservedKeyboardVisible = keyboardVisible
+        let sampledKeyboardVisible: Bool?
+        if windowFilter != nil {
+            if observedKeyboardInCaptured {
+                lastObservedKeyboardVisible = true
+                sampledKeyboardVisible = true
+            } else {
+                // Never falsely reset keyboard visibility to false just because the keyboard window was filtered out.
+                sampledKeyboardVisible = nil
+            }
+        } else {
+            lastObservedKeyboardVisible = observedKeyboardInCaptured
+            sampledKeyboardVisible = observedKeyboardInCaptured
+        }
 
         var axElements = sbState.axElementsByUid
         for (uid, axEl) in appState.axElementsByUid {
@@ -346,10 +348,255 @@ internal final class AppAndAlertObserver {
             metrics: metrics,
             activeBundleId: effectiveActive.bundleId,
             windows: allWindows,
-            keyboardVisible: keyboardVisible,
+            keyboardVisible: sampledKeyboardVisible,
             truncation: truncation,
             axElementsByUid: axElements
         )
+    }
+
+    private func captureFullAppWindows(
+        for active: TEAWDAAxAppEntry,
+        hasBlockingAlert: Bool,
+        metrics: inout ScreenMetrics,
+        screenRectPt: inout IosRectPt,
+        appState: inout SnapshotEngine.ConversionState
+    ) throws -> [IosWindowSnapshot] {
+        let appStart = Date()
+        let appSnap: any XCUIElementSnapshot
+        do {
+            appSnap = try TEAWDABridge.captureSnapshot(
+                forAxElement: active.axElement,
+                bundleId: active.bundleId
+            )
+        } catch {
+            throw Self.mapSnapshotError(
+                error,
+                bundleId: active.bundleId,
+                role: .app,
+                timeoutSec: 4.0,
+                elapsedSec: Date().timeIntervalSince(appStart)
+            )
+        }
+
+        if metrics.rotation == nil {
+            metrics = try readScreenMetrics(knownSnapshotSize: appSnap.frame.size, activePid: active.pid)
+            screenRectPt = IosRectPt(x: 0, y: 0, width: metrics.widthPt, height: metrics.heightPt)
+        }
+
+        let appOwnerPid: Int32? = active.pid > 0 ? active.pid : nil
+        guard let converted = snapshotEngine.convertSnapshot(
+            appSnap,
+            depth: 0,
+            state: &appState,
+            deadline: Date().addingTimeInterval(SnapshotPolicy.activeAppBudgetSec),
+            parentOwnerPid: appOwnerPid
+        ) else {
+            return []
+        }
+        return WindowPartitioner.splitApplicationWindows(
+            from: converted,
+            appId: active.bundleId,
+            ownerPid: appOwnerPid,
+            screenRectPt: screenRectPt,
+            hasBlockingAlert: hasBlockingAlert
+        )
+    }
+
+    private func captureFilteredAppWindows(
+        for active: TEAWDAAxAppEntry,
+        hasBlockingAlert: Bool,
+        windowFilter: Set<String>,
+        metrics: inout ScreenMetrics,
+        screenRectPt: inout IosRectPt,
+        appState: inout SnapshotEngine.ConversionState
+    ) throws -> [IosWindowSnapshot] {
+        let shallowStart = Date()
+        let shallowSnap: any XCUIElementSnapshot
+        do {
+            shallowSnap = try TEAWDABridge.captureShallowSnapshot(
+                forAxElement: active.axElement,
+                bundleId: active.bundleId,
+                maxDepth: 2
+            )
+        } catch {
+            throw Self.mapSnapshotError(
+                error,
+                bundleId: active.bundleId,
+                role: .app,
+                timeoutSec: 4.0,
+                elapsedSec: Date().timeIntervalSince(shallowStart)
+            )
+        }
+
+        if metrics.rotation == nil {
+            metrics = try readScreenMetrics(knownSnapshotSize: shallowSnap.frame.size, activePid: active.pid)
+            screenRectPt = IosRectPt(x: 0, y: 0, width: metrics.widthPt, height: metrics.heightPt)
+        }
+
+        let rawChildren = shallowSnap.children
+        let allChildrenAreWindows = !rawChildren.isEmpty && rawChildren.allSatisfy { $0.elementType == .window }
+        guard allChildrenAreWindows else {
+            return try captureFullAppWindows(
+                for: active,
+                hasBlockingAlert: hasBlockingAlert,
+                metrics: &metrics,
+                screenRectPt: &screenRectPt,
+                appState: &appState
+            )
+        }
+
+        let viewport = screenRectPt.isEmpty ? nil : screenRectPt
+        let appOwnerPid: Int32? = active.pid > 0 ? active.pid : nil
+        let rawAppCtx = TEAWDABridge.windowContextIDForSnapshot(shallowSnap)
+        let appRootCtx: Int64? = rawAppCtx > 0 ? rawAppCtx : nil
+
+        var shallowState = SnapshotEngine.ConversionState()
+        let shallowDeadline = Date().addingTimeInterval(SnapshotPolicy.activeAppBudgetSec)
+
+        struct ShallowWindowCandidate {
+            let rawIdx: Int
+            let rawSnap: any XCUIElementSnapshot
+            let shallowNode: IosUiNode
+        }
+
+        var candidates: [ShallowWindowCandidate] = []
+        candidates.reserveCapacity(rawChildren.count)
+        for (rawIdx, rawWinSnap) in rawChildren.enumerated() {
+            guard let shallowNode = snapshotEngine.convertSnapshot(
+                rawWinSnap,
+                depth: 1,
+                state: &shallowState,
+                deadline: shallowDeadline,
+                parentWindowContextID: appRootCtx,
+                parentOwnerPid: appOwnerPid
+            ) else {
+                continue
+            }
+            if WindowPartitioner.hasShallowVisibleContent(in: shallowNode, viewport: viewport) {
+                candidates.append(ShallowWindowCandidate(rawIdx: rawIdx, rawSnap: rawWinSnap, shallowNode: shallowNode))
+            }
+        }
+
+        guard !candidates.isEmpty else {
+            return try captureFullAppWindows(
+                for: active,
+                hasBlockingAlert: hasBlockingAlert,
+                metrics: &metrics,
+                screenRectPt: &screenRectPt,
+                appState: &appState
+            )
+        }
+
+        let isSingleWindow = candidates.count == 1
+        let descriptors = WindowPartitioner.assignStableWindowIds(
+            candidates.map { candidate in
+                let win = candidate.shallowNode
+                let bounds = !win.frame.isEmpty ? win.frame : screenRectPt
+                let isFocused = isSingleWindow
+                    ? !hasBlockingAlert
+                    : (!hasBlockingAlert && win.isMainWindow)
+                return IosWindowSnapshot(
+                    appId: active.bundleId,
+                    type: .app,
+                    layer: 1 + candidate.rawIdx,
+                    boundsPt: bounds,
+                    focused: isFocused,
+                    ownerPid: win.ownerPid ?? appOwnerPid,
+                    windowContextID: win.windowContextID ?? appRootCtx,
+                    root: win
+                )
+            }
+        )
+
+        let conversionDeadline = Date().addingTimeInterval(SnapshotPolicy.activeAppBudgetSec)
+        var results: [IosWindowSnapshot] = []
+        results.reserveCapacity(candidates.count)
+
+        for idx in candidates.indices.reversed() {
+            let candidate = candidates[idx]
+            var descriptor = descriptors[idx]
+            guard let assignedId = descriptor.id, windowFilter.contains(assignedId) else {
+                descriptor.isFiltered = true
+                descriptor.root = IosUiNode(
+                    elementType: "Window",
+                    appId: active.bundleId,
+                    frame: descriptor.boundsPt ?? screenRectPt,
+                    ownerPid: descriptor.ownerPid,
+                    windowContextID: descriptor.windowContextID,
+                    isMainWindow: candidate.shallowNode.isMainWindow,
+                    children: []
+                )
+                results.append(descriptor)
+                continue
+            }
+
+            guard let winAx = TEAWDABridge.axElementForSnapshot(candidate.rawSnap) else {
+                var fallbackState = SnapshotEngine.ConversionState()
+                let fullWindows = try captureFullAppWindows(
+                    for: active,
+                    hasBlockingAlert: hasBlockingAlert,
+                    metrics: &metrics,
+                    screenRectPt: &screenRectPt,
+                    appState: &fallbackState
+                )
+                appState = fallbackState
+                return fullWindows
+            }
+
+            let winStart = Date()
+            let winSnap: any XCUIElementSnapshot
+            do {
+                winSnap = try TEAWDABridge.captureWindowSnapshot(
+                    forAxElement: winAx,
+                    bundleId: active.bundleId
+                )
+            } catch {
+                let kind = SnapshotPolicy.classifySnapshotError(from: error)
+                if kind == .timeout || kind == .appNotReady {
+                    throw Self.mapSnapshotError(
+                        error,
+                        bundleId: active.bundleId,
+                        role: .app,
+                        timeoutSec: 4.0,
+                        elapsedSec: Date().timeIntervalSince(winStart)
+                    )
+                }
+                // Window closed between shallow enumeration and single-window snapshot; omit disappeared window.
+                continue
+            }
+
+            if let convertedWin = snapshotEngine.convertSnapshot(
+                winSnap,
+                depth: 0,
+                state: &appState,
+                deadline: conversionDeadline,
+                parentWindowContextID: descriptor.windowContextID,
+                parentOwnerPid: descriptor.ownerPid ?? appOwnerPid
+            ) {
+                descriptor.isFiltered = false
+                descriptor.root = convertedWin
+                if !convertedWin.frame.isEmpty {
+                    descriptor.boundsPt = convertedWin.frame
+                }
+                results.append(descriptor)
+            }
+        }
+
+        if results.isEmpty {
+            var fallbackState = SnapshotEngine.ConversionState()
+            let fullWindows = try captureFullAppWindows(
+                for: active,
+                hasBlockingAlert: hasBlockingAlert,
+                metrics: &metrics,
+                screenRectPt: &screenRectPt,
+                appState: &fallbackState
+            )
+            appState = fallbackState
+            return fullWindows
+        }
+
+        results.reverse()
+        return results
     }
 
     // MARK: - Error Classification
@@ -401,6 +648,7 @@ internal final class AppAndAlertObserver {
             )
         }
         if includeSystemChrome, let chromeRoot = partition.chromeRoot {
+            let chromeCtx = chromeRoot.windowContextID ?? chromeRoot.children.compactMap(\.windowContextID).first
             systemChromeWindows.append(
                 IosWindowSnapshot(
                     appId: SnapshotPolicy.springboardBundleId,
@@ -409,7 +657,7 @@ internal final class AppAndAlertObserver {
                     boundsPt: screenRectPt,
                     focused: false,
                     ownerPid: chromeRoot.ownerPid ?? sbOwnerPid,
-                    windowContextID: chromeRoot.windowContextID,
+                    windowContextID: chromeCtx,
                     root: chromeRoot
                 )
             )

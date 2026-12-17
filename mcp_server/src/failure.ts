@@ -90,7 +90,7 @@ const CATALOG: Partial<Record<FailureCode, FailureCatalogEntry>> = {
   },
   element_not_found: {
     summary: "No matching UI element was found on the current screen.",
-    next: "Inspect `tea.uiTree()` (check `clipped=`/`off-screen` hints or multiple windows; pass `{ includeSystemUi: true }` only for unfocused system bars/overlays such as the status or navigation bar), refine the selector, swipe via `tea.swipe(...)` to reveal off-screen content, or locate visually via `tea.screenshot()` + `tea.fastFindByImage(shot, \"...\")`.",
+    next: "Inspect `tea.uiTree()` (check `clipped=` hints or multiple windows; pass `{ includeInvisible: true }` to inspect off-screen/non-visible nodes, or `{ includeSystemUi: true }` only for unfocused system bars/overlays such as the status or navigation bar), refine the selector, swipe via `tea.swipe(...)` to reveal off-screen content, or locate visually via `tea.screenshot()` + `tea.fastFindByImage(shot, \"...\")`.",
     referenceScope: "all",
   },
   element_index_out_of_range: {
@@ -225,7 +225,7 @@ const CATALOG: Partial<Record<FailureCode, FailureCatalogEntry>> = {
 
 const UNCONFIGURED_VISION_NEXT: Partial<Record<FailureCode, string>> = {
   element_not_found:
-    "Inspect `tea.uiTree()` (check `clipped=`/`off-screen` hints or multiple windows; pass `{ includeSystemUi: true }` only for unfocused system bars/overlays such as the status or navigation bar), refine the selector, swipe via `tea.swipe(...)` to reveal off-screen content, or inspect visually via `inspect(await tea.screenshot())` and tap coordinates with `tea.click([x, y])`.",
+    "Inspect `tea.uiTree()` (check `clipped=` hints or multiple windows; pass `{ includeInvisible: true }` to inspect off-screen/non-visible nodes, or `{ includeSystemUi: true }` only for unfocused system bars/overlays such as the status or navigation bar), refine the selector, swipe via `tea.swipe(...)` to reveal off-screen content, or inspect visually via `inspect(await tea.screenshot())` and tap coordinates with `tea.click([x, y])`.",
 };
 
 function matchesReferenceScope(

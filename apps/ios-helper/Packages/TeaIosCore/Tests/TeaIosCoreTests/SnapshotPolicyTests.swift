@@ -15,6 +15,18 @@ final class SnapshotPolicyTests: XCTestCase {
         XCTAssertEqual(SnapshotPolicy.treeHeaders(activeApp: "   "), [:])
     }
 
+    func testParseWindowFilterQueryTrimsAndIgnoresEmptyItems() {
+        XCTAssertNil(SnapshotPolicy.parseWindowFilterQuery(nil))
+        XCTAssertNil(SnapshotPolicy.parseWindowFilterQuery(""))
+        XCTAssertNil(SnapshotPolicy.parseWindowFilterQuery("   "))
+        XCTAssertNil(SnapshotPolicy.parseWindowFilterQuery(" , , \t "))
+        XCTAssertEqual(SnapshotPolicy.parseWindowFilterQuery("w37384442"), Set(["w37384442"]))
+        XCTAssertEqual(
+            SnapshotPolicy.parseWindowFilterQuery(" w37384442 , , w12345 \n, w37384442 "),
+            Set(["w37384442", "w12345"])
+        )
+    }
+
     func testFindElementsHeadersIncludeActiveAppAndPositiveDimensions() {
         XCTAssertEqual(
             SnapshotPolicy.findElementsHeaders(

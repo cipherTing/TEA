@@ -268,7 +268,7 @@ Audit and organize the App Map in this workspace: fix misplaced routes, reconcil
 </table>
 
 > [!NOTE]
-> Keep test accounts in workspace-root `credentials.yaml`. Archives and reports only cite field paths (`credentials.yaml#/...`), regular reference shots are kept as-is (mask only if plaintext passwords, API keys, or tokens appear on screen), and `check_archive.py` automatically scans for accidental plaintext leaks.
+> Keep test accounts in workspace-root `credentials.yaml`. Archives and reports only cite field paths (`credentials.yaml#/...`), reference shots are kept as-is, and `check_archive.py` automatically scans for accidental plaintext leaks.
 
 <details>
 <summary>Reference: 5 MCP tools &amp; <code>tea.*</code> script APIs</summary>

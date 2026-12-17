@@ -93,39 +93,69 @@ internal fun <T> deduplicateByGhostKey(
 }
 
 /** Geometry shared by the compact tree dump, selector matches, and tree gestures. */
-internal class NodeViewport(node: AccessibilityNodeInfo, clip: Rect) {
+internal class NodeViewport(
+    node: AccessibilityNodeInfo,
+    clip: Rect,
+    inheritedOffscreen: Boolean = false,
+    inheritedOffscreenDirection: String? = null,
+) {
     val rawBounds = Rect().also(node::getBoundsInScreen)
     val bounds = Rect(rawBounds)
     val clippedEdges: List<String>
+    val offscreen: Boolean
     val offscreenDirection: String?
     val clipped: Boolean
+    val childInheritedOffscreen: Boolean
+    val childInheritedOffscreenDirection: String?
+    val childClip: Rect
 
     init {
-        val intersects = !rawBounds.isEmpty && bounds.intersect(clip)
-        val (edges, offscreen) = computeClippedEdges(BoundsBox.fromRect(rawBounds), BoundsBox.fromRect(clip))
-        if (!intersects) {
+        if (inheritedOffscreen) {
             bounds.setEmpty()
             clippedEdges = emptyList()
-            offscreenDirection = offscreen
-            clipped = true
-        } else {
-            clippedEdges = edges
+            offscreen = true
+            offscreenDirection = inheritedOffscreenDirection
+            clipped = false
+        } else if (rawBounds.isEmpty) {
+            bounds.setEmpty()
+            clippedEdges = emptyList()
+            offscreen = false
             offscreenDirection = null
-            clipped = edges.isNotEmpty()
+            clipped = false
+        } else {
+            val intersects = bounds.intersect(clip)
+            val (edges, offDir) = computeClippedEdges(BoundsBox.fromRect(rawBounds), BoundsBox.fromRect(clip))
+            if (!intersects) {
+                bounds.setEmpty()
+                clippedEdges = emptyList()
+                offscreen = true
+                offscreenDirection = offDir
+                clipped = false
+            } else {
+                clippedEdges = edges
+                offscreen = false
+                offscreenDirection = null
+                clipped = edges.isNotEmpty()
+            }
+        }
+
+        val isOffscreenScrollableContainer = node.isScrollable && !rawBounds.isEmpty && bounds.isEmpty
+        childInheritedOffscreen = inheritedOffscreen || isOffscreenScrollableContainer
+        childInheritedOffscreenDirection = if (childInheritedOffscreen) {
+            inheritedOffscreenDirection ?: offscreenDirection
+        } else {
+            null
+        }
+        childClip = when {
+            childInheritedOffscreen -> Rect()
+            node.isScrollable && !bounds.isEmpty -> bounds
+            else -> clip
         }
     }
 
-    val childClip = if (node.isScrollable && !bounds.isEmpty) bounds else clip
-
     fun hasMatchableGeometry(visibleOnly: Boolean): Boolean =
-        if (visibleOnly) !bounds.isEmpty else !rawBounds.isEmpty
+        if (visibleOnly) !bounds.isEmpty && !offscreen else (!rawBounds.isEmpty || offscreen)
 }
-
-internal fun hasMatchableGeometry(
-    bounds: BoundsBox,
-    rawBounds: BoundsBox,
-    visibleOnly: Boolean,
-): Boolean = if (visibleOnly) !bounds.isEmpty else !rawBounds.isEmpty
 
 internal fun computeClippedEdges(raw: BoundsBox, clip: BoundsBox): Pair<List<String>, String?> {
     if (raw.isEmpty || clip.isEmpty) return emptyList<String>() to null
@@ -220,13 +250,19 @@ internal fun AccessibilityNodeInfo.copyCompat(): AccessibilityNodeInfo =
 @Suppress("DEPRECATION")
 internal fun AccessibilityNodeInfo.isCheckedCompat(): Boolean = isChecked
 
-internal inline fun AccessibilityNodeInfo.forEachVisibleChild(visit: (AccessibilityNodeInfo) -> Unit) {
+internal inline fun AccessibilityNodeInfo.forEachChild(
+    includeInvisible: Boolean,
+    visit: (AccessibilityNodeInfo) -> Unit,
+) {
     for (index in 0 until childCount) {
         val child = runCatching { getChild(index) }.getOrNull() ?: continue
         try {
-            if (child.isVisibleToUser) visit(child)
+            if (includeInvisible || child.isVisibleToUser) visit(child)
         } finally {
             child.recycleCompat()
         }
     }
 }
+
+internal inline fun AccessibilityNodeInfo.forEachVisibleChild(visit: (AccessibilityNodeInfo) -> Unit) =
+    forEachChild(includeInvisible = false, visit = visit)

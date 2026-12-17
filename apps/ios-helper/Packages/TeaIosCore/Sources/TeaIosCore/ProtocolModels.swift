@@ -685,30 +685,36 @@ public struct TreeTruncationInfo: Equatable, Sendable {
 }
 
 public struct IosWindowSnapshot: Equatable, Sendable {
+    public var id: String?
     public var appId: String?
     public var type: IosWindowType
     public var layer: Int
     public var boundsPt: IosRectPt?
     public var focused: Bool
+    public var isFiltered: Bool
     public var ownerPid: Int32?
     public var windowContextID: Int64?
     public var root: IosUiNode
 
     public init(
+        id: String? = nil,
         appId: String? = nil,
         type: IosWindowType,
         layer: Int,
         boundsPt: IosRectPt? = nil,
         focused: Bool = false,
+        isFiltered: Bool = false,
         ownerPid: Int32? = nil,
         windowContextID: Int64? = nil,
         root: IosUiNode
     ) {
+        self.id = id
         self.appId = appId
         self.type = type
         self.layer = layer
         self.boundsPt = boundsPt
         self.focused = focused
+        self.isFiltered = isFiltered
         self.ownerPid = ownerPid
         self.windowContextID = windowContextID
         self.root = root

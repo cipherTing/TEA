@@ -361,7 +361,7 @@ source_run: runs/2026-11-30-a3f27c91bd
 
 # 快捷工具悬浮层
 
-所属页面：视频播放页（底部图标栏可横向滑动，左滑容器可展开右侧隐藏按钮，留意 `clipped=right` / `... off-screen right` 注解）。
+所属页面：视频播放页（底部图标栏可横向滑动，左滑容器可展开右侧隐藏按钮，留意 `clipped=right` 注解或 `uiTree({ includeInvisible: true })` 的 `offscreen=right` 标记）。
 
 ## UI Layout
 
