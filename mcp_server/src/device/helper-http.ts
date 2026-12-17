@@ -1,9 +1,35 @@
 import { combineAbortSignals, currentAbortSignal, isAbortLikeError } from "../abort.js";
 import { failureSummary } from "../failure.js";
 import { parseJsonObject } from "./process.js";
-import { DeviceError, DeviceOp, DisplayMetrics, Frame, TransientWaitResult } from "./types.js";
+import { DeviceError, DeviceOp, DisplayMetrics, Frame, TransientWaitResult, TreeCaptureOptions } from "./types.js";
 
 const BEST_EFFORT_LANDING_TIMEOUT_MS = 2_000;
+
+export function buildTreeEndpoint(
+  system: boolean,
+  opts?: TreeCaptureOptions,
+): string {
+  const queryParts: string[] = [];
+  if (system) {
+    queryParts.push("system=1");
+  }
+  if (opts?.includeInvisible) {
+    queryParts.push("invisible=1");
+  }
+  const windows = opts?.windows
+    ? [
+        ...new Set(
+          opts.windows
+            .map((w) => w.trim())
+            .filter((w) => w.length > 0),
+        ),
+      ]
+    : undefined;
+  if (windows && windows.length > 0) {
+    queryParts.push(`windows=${windows.map((id) => encodeURIComponent(id)).join(",")}`);
+  }
+  return queryParts.length > 0 ? `/tree?${queryParts.join("&")}` : "/tree";
+}
 
 export function opPath(op: DeviceOp): string {
   switch (op) {

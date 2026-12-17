@@ -224,6 +224,14 @@ class HelperProtocolWireTest {
         assertEquals(540f, cmd.x2, 0f)
         assertEquals(720f, cmd.y2, 0f)
         assertEquals(400L, cmd.duration)
+        assertFalse(cmd.holdEnd)
+
+        val scrollCmd = HelperJson.decodeFromString(
+            HelperCommand.Swipe.serializer(),
+            """{"x1":540,"y1":1680,"x2":540,"y2":720,"duration":550,"hold_end":true}""",
+        )
+        assertTrue(scrollCmd.holdEnd)
+        assertEquals(550L, scrollCmd.duration)
 
         try {
             HelperJson.decodeFromString(
@@ -257,17 +265,37 @@ class HelperProtocolWireTest {
     }
 
     @Test
-    fun `click_element and long_press_element omit default timeout_ms`() {
+    fun `click_element and long_press_element decode optional offset_x and offset_y and omit default timeout_ms`() {
         val click = HelperJson.decodeFromString(
             HelperCommand.ClickElement.serializer(),
             """{"selector":{"text":"OK"}}""",
         )
         assertNull(click.timeoutMs)
+        assertNull(click.offsetX)
+        assertNull(click.offsetY)
+
+        val clickOffset = HelperJson.decodeFromString(
+            HelperCommand.ClickElement.serializer(),
+            """{"selector":{"text":"OK"},"offset_x":12.5,"offset_y":-40}""",
+        )
+        assertEquals(12.5f, clickOffset.offsetX)
+        assertEquals(-40f, clickOffset.offsetY)
+
         val longPress = HelperJson.decodeFromString(
             HelperCommand.LongPressElement.serializer(),
             """{"selector":{"text":"OK"}}""",
         )
         assertNull(longPress.timeoutMs)
+        assertNull(longPress.offsetX)
+        assertNull(longPress.offsetY)
+
+        val longPressOffset = HelperJson.decodeFromString(
+            HelperCommand.LongPressElement.serializer(),
+            """{"selector":{"text":"OK"},"duration_ms":900,"offset_x":-8,"offset_y":16.25}""",
+        )
+        assertEquals(900L, longPressOffset.durationMs)
+        assertEquals(-8f, longPressOffset.offsetX)
+        assertEquals(16.25f, longPressOffset.offsetY)
     }
 
     @Test

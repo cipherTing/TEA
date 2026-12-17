@@ -30,10 +30,10 @@ PY
       return 0
     fi
   fi
-  /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${RUNNER_PLIST}" 2>/dev/null || echo "0.1.2"
+  /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${RUNNER_PLIST}" 2>/dev/null || echo "0.1.3"
 }
 
-HELPER_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${RUNNER_PLIST}" 2>/dev/null || echo "0.1.2")"
+HELPER_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${RUNNER_PLIST}" 2>/dev/null || echo "0.1.3")"
 HOST_ARCH="$(uname -m)"
 XCODE_RAW="$(xcodebuild -version | awk 'NR==1{ver=$2} NR==2{bld=$NF} END{printf "%s-%s", ver, bld}')"
 XCODE_TAG="$(printf '%s' "${XCODE_RAW}" | tr -cs 'A-Za-z0-9._-' '-' | sed 's/^-//; s/-$//')"
@@ -55,7 +55,7 @@ tracked_files = [
     os.path.join(root, "scripts", "ensure-wda.sh"),
     os.path.join(root, "scripts", "localize-runner.sh"),
 ]
-exts = (".swift", ".h", ".m", ".plist", ".pbxproj", ".strings")
+exts = (".swift", ".h", ".m", ".plist", ".pbxproj", ".strings", ".png", ".json")
 
 paths = []
 for d in tracked_dirs:
@@ -335,6 +335,7 @@ if [[ -n "${PACKAGE_OUT_DIR}" ]]; then
   for req_file in \
     "${RUNNER_BIN}" \
     "${RUNNER_OUTER_PLIST}" \
+    "${RUNNER_APP}/Assets.car" \
     "${RUNNER_APP}/en.lproj/InfoPlist.strings" \
     "${RUNNER_APP}/zh-Hans.lproj/InfoPlist.strings" \
     "${RUNNER_APP}/zh-Hant.lproj/InfoPlist.strings" \
@@ -346,6 +347,11 @@ if [[ -n "${PACKAGE_OUT_DIR}" ]]; then
       exit 1
     fi
   done
+
+  if ! /usr/libexec/PlistBuddy -c 'Print :CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconName' "${RUNNER_OUTER_PLIST}" >/dev/null 2>&1; then
+    echo "error: missing CFBundleIcons in ${RUNNER_OUTER_PLIST}" >&2
+    exit 1
+  fi
 
   for bin in "${RUNNER_BIN}" "${XCTEST_BIN}" "${WDA_BIN}"; do
     lipo_archs="$(lipo -archs "${bin}")"
@@ -432,6 +438,15 @@ patch_xctestrun "${built_xctestrun}" "local"
 
 RUNNER_APP="${PRODUCTS_DIR}/Release-iphonesimulator/TeaHelperUITests-Runner.app"
 "${SCRIPT_DIR}/localize-runner.sh" "${RUNNER_APP}"
+
+if [[ ! -f "${RUNNER_APP}/Assets.car" ]]; then
+  echo "error: missing compiled Assets.car at ${RUNNER_APP}/Assets.car" >&2
+  exit 1
+fi
+if ! /usr/libexec/PlistBuddy -c 'Print :CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconName' "${RUNNER_APP}/Info.plist" >/dev/null 2>&1; then
+  echo "error: missing CFBundleIcons in ${RUNNER_APP}/Info.plist" >&2
+  exit 1
+fi
 
 WDA_FW="${RUNNER_APP}/PlugIns/TeaHelperUITests.xctest/Frameworks/WebDriverAgentLib.framework"
 XCTEST_BIN="${RUNNER_APP}/PlugIns/TeaHelperUITests.xctest/TeaHelperUITests"

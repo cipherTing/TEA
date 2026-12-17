@@ -33,11 +33,13 @@ sealed interface HelperCommand {
 
     data object Landing : HelperCommand
 
-    /** Resolve a selector in the live accessibility hierarchy, then tap its bounds center. */
+    /** Resolve a selector in the live accessibility hierarchy, then tap its center (plus optional pixel offset). */
     @Serializable
     data class ClickElement(
         val selector: ElementSelector,
         @SerialName("timeout_ms") val timeoutMs: Long? = null,
+        @SerialName("offset_x") val offsetX: Float? = null,
+        @SerialName("offset_y") val offsetY: Float? = null,
     ) : HelperCommand
 
     /** Explicit whole-screen coordinate click or long press. */
@@ -58,6 +60,8 @@ sealed interface HelperCommand {
         val selector: ElementSelector,
         @SerialName("duration_ms") val durationMs: Long? = null,
         @SerialName("timeout_ms") val timeoutMs: Long? = null,
+        @SerialName("offset_x") val offsetX: Float? = null,
+        @SerialName("offset_y") val offsetY: Float? = null,
     ) : HelperCommand
 
     /** Read-only selector query, returning compact tree snippets without handles. */
@@ -69,7 +73,7 @@ sealed interface HelperCommand {
         @SerialName("visible_only") val visibleOnly: Boolean = false,
     ) : HelperCommand
 
-    /** Explicit two-point swipe in physical screen pixels. */
+    /** Explicit two-point swipe or scroll (when [holdEnd] is true) in physical screen pixels. */
     @Serializable
     data class Swipe(
         val x1: Float,
@@ -77,6 +81,7 @@ sealed interface HelperCommand {
         val x2: Float,
         val y2: Float,
         val duration: Long? = null,
+        @SerialName("hold_end") val holdEnd: Boolean = false,
     ) : HelperCommand
 
     /** Set (or append) text on the currently focused editable field. */
@@ -99,6 +104,7 @@ sealed interface HelperCommand {
     data class DumpTree(
         val includeSystem: Boolean = false,
         val includeInvisible: Boolean = false,
+        val windowFilter: Set<String>? = null,
     ) : HelperCommand
 
     data class Screenshot(val quality: Int = 82) : HelperCommand

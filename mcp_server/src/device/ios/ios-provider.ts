@@ -9,6 +9,7 @@ import type { AppInfo } from "../../reply.js";
 import { parseCompactTreeDimensions } from "../../text.js";
 import type { TimelineEvent } from "../../timeline.js";
 import {
+  buildTreeEndpoint,
   computePerformBudgetMs,
   opPath,
   parseDisplayMetricsHeaders,
@@ -441,26 +442,7 @@ export class IosProvider<TConn extends IosHostConnection = IosHostConnection>
     system = false,
     opts?: TreeCaptureOptions,
   ): Promise<TreeCaptureResult> {
-    const queryParts: string[] = [];
-    if (system) {
-      queryParts.push("system=1");
-    }
-    if (opts?.includeInvisible) {
-      queryParts.push("invisible=1");
-    }
-    const windows = opts?.windows
-      ? [
-          ...new Set(
-            opts.windows
-              .map((w) => w.trim())
-              .filter((w) => w.length > 0),
-          ),
-        ]
-      : undefined;
-    if (windows && windows.length > 0) {
-      queryParts.push(`windows=${windows.map((id) => encodeURIComponent(id)).join(",")}`);
-    }
-    const endpoint = queryParts.length > 0 ? `/tree?${queryParts.join("&")}` : "/tree";
+    const endpoint = buildTreeEndpoint(system, opts);
     const { text, response } = await this.requestTextWithResponse(
       c,
       endpoint,

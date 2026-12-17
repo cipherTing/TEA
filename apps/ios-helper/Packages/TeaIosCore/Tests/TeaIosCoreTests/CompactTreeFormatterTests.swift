@@ -56,10 +56,10 @@ final class CompactTreeFormatterTests: XCTestCase {
         let lines = tree.split(separator: "\n").map(String.init)
         XCTAssertEqual(lines[0], "[1179x2556 rotation=0]")
         XCTAssertEqual(lines[1], "[window id=w0_app_1 type=app layer=1 bounds=[0,0][1179,2556] focused]")
-        XCTAssertEqual(lines[2], "- Application app-id=\"com.demo.app\" [0,0][1179,2556]")
+        XCTAssertEqual(lines[2], "d0 Application app-id=\"com.demo.app\" [0,0][1179,2556]")
         XCTAssertEqual(
             lines[3],
-            "  - Button text=\"Continue\" id=\"btn_continue\" [60,2100][1119,2250]"
+            "d1 Button text=\"Continue\" id=\"btn_continue\" [60,2100][1119,2250]"
         )
     }
 
@@ -177,12 +177,12 @@ final class CompactTreeFormatterTests: XCTestCase {
         )
         let lines = tree.split(separator: "\n").map(String.init)
 
-        XCTAssertTrue(lines[3].contains("- Switch text=\"Wi-Fi\" value=\"1\" checked"))
+        XCTAssertTrue(lines[3].contains("d1 Switch text=\"Wi-Fi\" value=\"1\" checked"))
         XCTAssertFalse(lines[3].contains("hittable"))
-        XCTAssertTrue(lines[4].contains("- Switch text=\"Bluetooth\" value=\"0\""))
+        XCTAssertTrue(lines[4].contains("d1 Switch text=\"Bluetooth\" value=\"0\""))
         XCTAssertFalse(lines[4].contains("checked"))
-        XCTAssertTrue(lines[5].contains("- Slider text=\"Brightness\" value=\"50%\""))
-        XCTAssertTrue(lines[6].contains("- Button text=\"X\" label=\"Close dialog\""))
+        XCTAssertTrue(lines[5].contains("d1 Slider text=\"Brightness\" value=\"50%\""))
+        XCTAssertTrue(lines[6].contains("d1 Button text=\"X\" label=\"Close dialog\""))
     }
 
     func testMultiWindowDescendingZOrderAndCrossProcessOffset() {
@@ -237,10 +237,10 @@ final class CompactTreeFormatterTests: XCTestCase {
 
         XCTAssertEqual(lines[0], "[1179x2556 rotation=0]")
         XCTAssertEqual(lines[1], "[window id=w0_system_100 type=system layer=100 bounds=[120,900][1059,1500] focused]")
-        XCTAssertEqual(lines[2], "- Alert app-id=\"com.apple.springboard\" text=\"Allow Notifications\" [120,900][1059,1500]")
-        XCTAssertEqual(lines[3], "  - Button text=\"Allow\" [600,1320][1020,1452]")
+        XCTAssertEqual(lines[2], "d0 Alert app-id=\"com.apple.springboard\" text=\"Allow Notifications\" [120,900][1059,1500]")
+        XCTAssertEqual(lines[3], "d1 Button text=\"Allow\" [600,1320][1020,1452]")
         XCTAssertEqual(lines[4], "[window id=w0_app_1 type=app layer=1 bounds=[0,0][1179,2556]]")
-        XCTAssertEqual(lines[5], "- Application app-id=\"com.example.app\" [0,0][1179,2556]")
+        XCTAssertEqual(lines[5], "d0 Application app-id=\"com.example.app\" [0,0][1179,2556]")
     }
 
     func testDirectionalClippingAndOffscreenFolding() {
@@ -364,7 +364,7 @@ final class CompactTreeFormatterTests: XCTestCase {
             rotation: 0,
             includeInvisible: false
         )
-        XCTAssertTrue(tree.contains("- Button text=\"Line1\\nLine2 \\\"Quote\\\"\\\\Slash\\tEnd\" id=\"btn_esc\" disabled selected [20,40][220,120]"))
+        XCTAssertTrue(tree.contains("d1 Button text=\"Line1\\nLine2 \\\"Quote\\\"\\\\Slash\\tEnd\" id=\"btn_esc\" disabled selected [20,40][220,120]"))
 
         let outcome = SelectorMatcher.match(
             selector: ElementSelector(id: "btn_esc"),
@@ -382,7 +382,7 @@ final class CompactTreeFormatterTests: XCTestCase {
             screenHeightPx: 1704,
             rotation: 0
         )
-        XCTAssertTrue(matchesText.hasPrefix("[786x1704 rotation=0]\n- Button app-id=\"com.demo.esc\""))
+        XCTAssertTrue(matchesText.hasPrefix("[786x1704 rotation=0]\nd0 Button app-id=\"com.demo.esc\""))
     }
 
     func testNonFiniteGeometryAndInvisibleNodesAreSafe() {
@@ -524,8 +524,8 @@ final class CompactTreeFormatterTests: XCTestCase {
         let lines = tree.split(separator: "\n").map(String.init)
         XCTAssertEqual(lines.count, 4, "Expected screen header + window header + Application + hoisted Button only, got:\n\(tree)")
         XCTAssertEqual(lines[1], "[window id=w0_app_1 type=app layer=1 bounds=[0,0][786,1704] focused]")
-        XCTAssertEqual(lines[2], "- Application app-id=\"com.demo.shop\" [0,0][786,1704]")
-        XCTAssertEqual(lines[3], "  - Button text=\"Pay Now\" [40,800][746,896]")
+        XCTAssertEqual(lines[2], "d0 Application app-id=\"com.demo.shop\" [0,0][786,1704]")
+        XCTAssertEqual(lines[3], "d1 Button text=\"Pay Now\" [40,800][746,896]")
     }
 
     func testHoistSemanticEmptyPreservesOtherWithIdentifier() {
@@ -564,8 +564,8 @@ final class CompactTreeFormatterTests: XCTestCase {
         )
         let lines = tree.split(separator: "\n").map(String.init)
         XCTAssertEqual(lines.count, 5, "Other with non-empty id must be preserved:\n\(tree)")
-        XCTAssertEqual(lines[3], "  - Other id=\"rn_pay_btn\" [40,800][746,896]")
-        XCTAssertEqual(lines[4], "    - StaticText text=\"Pay $9.99\" [80,820][480,876]")
+        XCTAssertEqual(lines[3], "d1 Other id=\"rn_pay_btn\" [40,800][746,896]")
+        XCTAssertEqual(lines[4], "d2 StaticText text=\"Pay $9.99\" [80,820][480,876]")
     }
 
     func testFormatOmitsHittableFlagAndEmitsTruncationFooter() {
@@ -852,9 +852,9 @@ final class CompactTreeFormatterTests: XCTestCase {
         XCTAssertEqual(windowLines.count, 2, "Both full-screen UIWindows must be preserved:\n\(tree)")
         let unlabeledButtons = lines.filter { $0.contains(" Button [0,0][1179,2556]") }
         XCTAssertEqual(unlabeledButtons.count, 2, "Unlabeled same-bounds Buttons without semantic text/label/id/value must not collapse:\n\(tree)")
-        // Ensure children of second Window stay indented at depth 2 (under Window), not hoisted to depth 1 under Application.
+        // Ensure children of second Window stay nested at depth 2 (under Window), not hoisted to depth 1 under Application.
         XCTAssertTrue(
-            lines.contains(where: { $0.hasPrefix("    - ") && $0.contains("StaticText text=\"Voice Room\"") }),
+            lines.contains(where: { $0.hasPrefix("d2 ") && $0.contains("StaticText text=\"Voice Room\"") }),
             "Second UIWindow children must remain nested under their Window:\n\(tree)"
         )
     }
@@ -1101,10 +1101,10 @@ final class CompactTreeFormatterTests: XCTestCase {
             rotation: 0,
             includeInvisible: true
         )
-        XCTAssertTrue(invisibleResult.tree.contains("- Cell offscreen=below [0,0][0,0]"), invisibleResult.tree)
-        XCTAssertTrue(invisibleResult.tree.contains("- StaticText text=\"Birthday Reminder Friends\" offscreen=below [0,0][0,0]"), invisibleResult.tree)
-        XCTAssertTrue(invisibleResult.tree.contains("- Table offscreen=left [0,0][0,0]"), invisibleResult.tree)
-        XCTAssertTrue(invisibleResult.tree.contains("- StaticText text=\"Adjacent Tab Leak\" offscreen=left [0,0][0,0]"), invisibleResult.tree)
+        XCTAssertTrue(invisibleResult.tree.contains("d2 Cell offscreen=below [0,0][0,0]"), invisibleResult.tree)
+        XCTAssertTrue(invisibleResult.tree.contains("d3 StaticText text=\"Birthday Reminder Friends\" offscreen=below [0,0][0,0]"), invisibleResult.tree)
+        XCTAssertTrue(invisibleResult.tree.contains("d1 Table offscreen=left [0,0][0,0]"), invisibleResult.tree)
+        XCTAssertTrue(invisibleResult.tree.contains("d2 StaticText text=\"Adjacent Tab Leak\" offscreen=left [0,0][0,0]"), invisibleResult.tree)
         XCTAssertFalse(invisibleResult.refs.values.contains(where: { $0.uid == "uid-offscreen-cell" || $0.uid == "uid-bogus-child" || $0.uid == "uid-tab-leak" }))
         // Visible refs must remain identical in count to default mode.
         XCTAssertEqual(invisibleResult.refs.count, defaultResult.refs.count)
@@ -1157,9 +1157,9 @@ final class CompactTreeFormatterTests: XCTestCase {
             rotation: 0,
             includeInvisible: false
         )
-        XCTAssertTrue(tree.contains("  - @e1 Other [40,600][280,696]"), "Interactive Other with Button trait must NOT be hoisted:\n\(tree)")
-        XCTAssertTrue(tree.contains("    - StaticText text=\"Gift\""), "Child of interactive Other must stay nested:\n\(tree)")
-        XCTAssertTrue(tree.contains("  - StaticText text=\"Plain\""), "Plain Other with traits=0 must still be hoisted:\n\(tree)")
+        XCTAssertTrue(tree.contains("d1 @e1 Other [40,600][280,696]"), "Interactive Other with Button trait must NOT be hoisted:\n\(tree)")
+        XCTAssertTrue(tree.contains("d2 StaticText text=\"Gift\""), "Child of interactive Other must stay nested:\n\(tree)")
+        XCTAssertTrue(tree.contains("d1 StaticText text=\"Plain\""), "Plain Other with traits=0 must still be hoisted:\n\(tree)")
     }
 
     func testAlwaysEmitsWindowHeaderWithStableIdAndFilteredPlaceholdersAllocateZeroRefs() {
@@ -1234,8 +1234,8 @@ final class CompactTreeFormatterTests: XCTestCase {
         XCTAssertEqual(lines, [
             "[1206x2622 rotation=0]",
             "[window id=w37384442 type=app layer=3 bounds=[0,0][1206,2622] focused]",
-            "- @e1 Window app-id=\"com.example.demo\" [0,0][1206,2622]",
-            "  - @e2 Button text=\"Send Gift\" [900,2340][1140,2472]",
+            "d0 @e1 Window app-id=\"com.example.demo\" [0,0][1206,2622]",
+            "d1 @e2 Button text=\"Send Gift\" [900,2340][1140,2472]",
             "[window id=w3534077207 type=app layer=1 bounds=[0,0][1206,2622] filtered]",
         ])
         XCTAssertEqual(formatted.refs.count, 2)
@@ -1257,8 +1257,8 @@ final class CompactTreeFormatterTests: XCTestCase {
             includeInvisible: false
         )
         XCTAssertTrue(flipped.tree.contains("[window id=w37384442 type=app layer=3 bounds=[0,0][1206,2622] focused filtered]"))
-        XCTAssertTrue(flipped.tree.contains("- @e1 Window app-id=\"com.example.demo\" [0,0][1206,2622]"))
-        XCTAssertTrue(flipped.tree.contains("  - @e2 Button text=\"Should Not Appear\""))
+        XCTAssertTrue(flipped.tree.contains("d0 @e1 Window app-id=\"com.example.demo\" [0,0][1206,2622]"))
+        XCTAssertTrue(flipped.tree.contains("d1 @e2 Button text=\"Should Not Appear\""))
         XCTAssertEqual(flipped.refs.count, 2)
         XCTAssertEqual(flipped.refs["@e1"]?.uid, "uid-home-win")
     }

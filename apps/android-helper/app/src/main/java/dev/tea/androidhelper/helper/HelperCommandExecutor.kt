@@ -44,6 +44,7 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
                 service,
                 includeSystem = command.includeSystem,
                 includeInvisible = command.includeInvisible,
+                windowFilter = command.windowFilter,
             ),
         )
         is HelperCommand.Screenshot -> screenshot(command)
@@ -70,8 +71,13 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
             resolveClickTimeoutMs(command.timeoutMs),
         )
         return try {
-            service.markActionBoundary()
-            val (x, y) = AccessibilityActions.click(service, selected)
+            val (x, y) = AccessibilityActions.click(
+                service = service,
+                selected = selected,
+                offsetX = command.offsetX ?: 0f,
+                offsetY = command.offsetY ?: 0f,
+                onBeforeDispatch = { service.markActionBoundary() },
+            )
             SimpleResponse(
                 detail = "clicked ${AccessibilityActions.describe(selected.match)} at ${x.toInt()},${y.toInt()}",
                 warning = selected.warning,
@@ -82,7 +88,6 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
     }
 
     private suspend fun clickScreen(command: HelperCommand.ClickScreen): CommandResult {
-        service.markActionBoundary()
         val (x, y) = AccessibilityActions.clickScreen(
             service,
             command.x,
@@ -92,6 +97,7 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
             command.durationMs,
             command.expectedWidth,
             command.expectedHeight,
+            onBeforeDispatch = { service.markActionBoundary() },
         )
         return SimpleResponse(detail = "clicked ${command.description} at ${x.toInt()},${y.toInt()}")
     }
@@ -104,8 +110,14 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
         )
         val duration = (command.durationMs ?: 700L).coerceIn(200L, 10_000L)
         return try {
-            service.markActionBoundary()
-            val (x, y) = AccessibilityActions.click(service, selected, duration)
+            val (x, y) = AccessibilityActions.click(
+                service = service,
+                selected = selected,
+                durationMs = duration,
+                offsetX = command.offsetX ?: 0f,
+                offsetY = command.offsetY ?: 0f,
+                onBeforeDispatch = { service.markActionBoundary() },
+            )
             SimpleResponse(
                 detail = "long-pressed ${AccessibilityActions.describe(selected.match)} at ${x.toInt()},${y.toInt()} for ${duration}ms",
                 warning = selected.warning,
@@ -143,17 +155,42 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
     }
 
     private suspend fun swipe(command: HelperCommand.Swipe): CommandResult {
-        val duration = (command.duration ?: 400L).coerceIn(50L, 5000L)
-        val label = "swipe ${command.x1.toInt()},${command.y1.toInt()} -> ${command.x2.toInt()},${command.y2.toInt()}"
-        val path = Path().apply {
-            moveTo(command.x1, command.y1)
-            lineTo(command.x2, command.y2)
-        }
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0L, duration))
-            .build()
+        validateSwipeCoordinates(command.x1, command.y1, command.x2, command.y2)
+        val duration = resolveDragDurationMs(command.duration, command.holdEnd)
+        val verb = if (command.holdEnd) "scroll" else "swipe"
+        val label = "$verb ${command.x1.toInt()},${command.y1.toInt()} -> ${command.x2.toInt()},${command.y2.toInt()}"
         service.markActionBoundary()
-        AccessibilityActions.dispatchGestureAndAwait(service, gesture, duration, label)
+        val segmentHoldEnd = computeScrollHoldEndPoint(command.x1, command.y1, command.x2, command.y2)
+        val movePath = Path().apply {
+            moveTo(command.x1, command.y1)
+            if (segmentHoldEnd != null) {
+                lineTo(command.x2, command.y2)
+            }
+        }
+        val holdEnd = if (command.holdEnd) segmentHoldEnd else null
+        if (holdEnd == null) {
+            val gesture = GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(movePath, 0L, duration, false))
+                .build()
+            AccessibilityActions.dispatchGestureAndAwait(service, gesture, duration, label)
+        } else {
+            val moveStroke = GestureDescription.StrokeDescription(movePath, 0L, duration, true)
+            val moveGesture = GestureDescription.Builder()
+                .addStroke(moveStroke)
+                .build()
+            AccessibilityActions.dispatchGestureAndAwait(service, moveGesture, duration, label)
+
+            val (holdX, holdY) = holdEnd
+            val holdPath = Path().apply {
+                moveTo(command.x2, command.y2)
+                lineTo(holdX, holdY)
+            }
+            val holdStroke = moveStroke.continueStroke(holdPath, 0L, SCROLL_END_HOLD_MS, false)
+            val holdGesture = GestureDescription.Builder()
+                .addStroke(holdStroke)
+                .build()
+            AccessibilityActions.dispatchGestureAndAwait(service, holdGesture, SCROLL_END_HOLD_MS, "$label (hold)")
+        }
         return SimpleResponse(detail = label)
     }
 
@@ -252,9 +289,60 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
     }
 
     companion object {
+        internal const val MIN_DRAG_DURATION_MS = 50L
+        internal const val MAX_SWIPE_DURATION_MS = 1_000L
+        internal const val DEFAULT_SWIPE_DURATION_MS = 250L
+        internal const val MAX_SCROLL_DURATION_MS = 2_000L
+        internal const val DEFAULT_SCROLL_DURATION_MS = 400L
+        internal const val SCROLL_END_HOLD_MS = 250L
+        internal const val SCROLL_END_HOLD_EPSILON_PX = 1f
         internal const val DEFAULT_WAIT_TRANSIENT_TIMEOUT_MS = 3_000L
         internal const val MIN_WAIT_TRANSIENT_TIMEOUT_MS = 100L
         internal const val MAX_WAIT_TRANSIENT_TIMEOUT_MS = 5_000L
+
+        internal fun validateSwipeCoordinates(x1: Float, y1: Float, x2: Float, y2: Float) {
+            if (!x1.isFinite() || !y1.isFinite() || !x2.isFinite() || !y2.isFinite()) {
+                throw HelperCommandException(
+                    ErrorCode.BAD_REQUEST,
+                    "Swipe coordinates must be finite numbers.",
+                )
+            }
+            if (x1 < 0f || y1 < 0f || x2 < 0f || y2 < 0f) {
+                throw HelperCommandException(
+                    ErrorCode.BAD_REQUEST,
+                    "Swipe coordinates must be non-negative pixels (got ($x1,$y1) -> ($x2,$y2)).",
+                )
+            }
+        }
+
+        internal fun resolveDragDurationMs(rawDuration: Long?, holdEnd: Boolean): Long {
+            val defaultMs = if (holdEnd) DEFAULT_SCROLL_DURATION_MS else DEFAULT_SWIPE_DURATION_MS
+            val maxMs = if (holdEnd) MAX_SCROLL_DURATION_MS else MAX_SWIPE_DURATION_MS
+            return (rawDuration ?: defaultMs).coerceIn(MIN_DRAG_DURATION_MS, maxMs)
+        }
+
+        /**
+         * Returns the endpoint for the post-scroll anti-fling hold stroke, nudged by at most 1px
+         * back along the drag segment so [GestureDescription] emits real `ACTION_MOVE` samples
+         * across the 250ms hold (flushing `VelocityTracker`'s 100ms horizon even on `ScrollView` /
+         * `NestedScrollView`, which compute fling velocity before adding `ACTION_UP`), while
+         * staying strictly within the original segment bounds. Returns `null` for zero-length drags.
+         */
+        internal fun computeScrollHoldEndPoint(
+            x1: Float,
+            y1: Float,
+            x2: Float,
+            y2: Float,
+        ): Pair<Float, Float>? {
+            val dx = (x2 - x1).toDouble()
+            val dy = (y2 - y1).toDouble()
+            val dist = kotlin.math.hypot(dx, dy)
+            if (dist <= 0.0 || !dist.isFinite()) return null
+            val step = minOf(SCROLL_END_HOLD_EPSILON_PX.toDouble(), dist)
+            val ux = dx / dist
+            val uy = dy / dist
+            return (x2 - (ux * step).toFloat()) to (y2 - (uy * step).toFloat())
+        }
 
         internal fun resolveClickTimeoutMs(timeoutMs: Long?): Long =
             (timeoutMs ?: AccessibilityActions.DEFAULT_CLICK_TIMEOUT_MS)

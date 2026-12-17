@@ -433,4 +433,38 @@ class HelperCommandExecutorTest {
             )
         }
     }
+
+    @Test
+    fun `scroll end-hold and drag duration bounds distinguish scroll from swipe`() {
+        assertEquals(250L, HelperCommandExecutor.SCROLL_END_HOLD_MS)
+        assertEquals(250L, HelperCommandExecutor.resolveDragDurationMs(null, holdEnd = false))
+        assertEquals(1_000L, HelperCommandExecutor.resolveDragDurationMs(5_000L, holdEnd = false))
+        assertEquals(50L, HelperCommandExecutor.resolveDragDurationMs(10L, holdEnd = false))
+        assertEquals(400L, HelperCommandExecutor.resolveDragDurationMs(null, holdEnd = true))
+        assertEquals(2_000L, HelperCommandExecutor.resolveDragDurationMs(5_000L, holdEnd = true))
+        assertEquals(1_200L, HelperCommandExecutor.resolveDragDurationMs(1_200L, holdEnd = true))
+
+        assertNull(HelperCommandExecutor.computeScrollHoldEndPoint(500f, 1200f, 500f, 1200f))
+
+        // Vertical upward scroll (y1=1998 -> y2=758): nudges +1px back toward y1 -> (761, 759).
+        val upHold = HelperCommandExecutor.computeScrollHoldEndPoint(761f, 1998f, 761f, 758f)!!
+        assertEquals(761f, upHold.first, 0.001f)
+        assertEquals(759f, upHold.second, 0.001f)
+
+        // Sub-pixel scroll (0.5px): clamps step to distance so endpoint never overshoots start.
+        val tinyHold = HelperCommandExecutor.computeScrollHoldEndPoint(200f, 800f, 200.5f, 800f)!!
+        assertEquals(200f, tinyHold.first, 0.001f)
+        assertEquals(800f, tinyHold.second, 0.001f)
+
+        // Non-finite inputs return null safely; validateSwipeCoordinates rejects negative and non-finite coords.
+        assertNull(HelperCommandExecutor.computeScrollHoldEndPoint(Float.NaN, 0f, 100f, 100f))
+        assertNull(HelperCommandExecutor.computeScrollHoldEndPoint(0f, 0f, Float.POSITIVE_INFINITY, 100f))
+        HelperCommandExecutor.validateSwipeCoordinates(0f, 0f, 100f, 200f)
+        expectError(ErrorCode.BAD_REQUEST) {
+            HelperCommandExecutor.validateSwipeCoordinates(-1f, 0f, 100f, 200f)
+        }
+        expectError(ErrorCode.BAD_REQUEST) {
+            HelperCommandExecutor.validateSwipeCoordinates(0f, 0f, 100f, Float.NaN)
+        }
+    }
 }

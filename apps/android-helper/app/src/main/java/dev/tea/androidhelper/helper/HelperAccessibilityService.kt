@@ -279,7 +279,7 @@ internal class HelperLifecycleController(
 
 /**
  * TEA Android Helper — deliberately native and small:
- *  - headless accessibility service (no launcher activity, no foreground notification)
+ *  - background accessibility service (no foreground notification; paired with a lightweight launcher MainActivity)
  *  - command surface: see [CommandServer] / [HelperCommandExecutor]
  *  - passive zero-polling lifecycle: unsubscribes AMS events when unauthenticated/idle and calls
  *    [disableSelf] after `/landing` or [IDLE_TIMEOUT_MS] of host inactivity

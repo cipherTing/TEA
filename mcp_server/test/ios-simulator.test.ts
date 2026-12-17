@@ -2050,6 +2050,21 @@ describe("IosSimulatorProvider helpers and provider", () => {
       fs.writeFileSync(path.join(helperRoot, "scripts/localize-runner.sh"), "#!/usr/bin/env bash\n");
       const cacheDir7 = await resolveSimulatorCacheDir(makeBuildDeps(), helperRoot);
       expect(cacheDir7).not.toBe(cacheDir6);
+
+      // Edit Runner/Assets.xcassets (.json + binary .png) -> source hash changes
+      const iconDir = path.join(helperRoot, "Runner/Assets.xcassets/AppIcon.appiconset");
+      fs.mkdirSync(iconDir, { recursive: true });
+      fs.writeFileSync(path.join(iconDir, "Contents.json"), '{"info":{"version":1}}\n');
+      const cacheDir8 = await resolveSimulatorCacheDir(makeBuildDeps(), helperRoot);
+      expect(cacheDir8).not.toBe(cacheDir7);
+
+      fs.writeFileSync(path.join(iconDir, "AppIcon-1024.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x01]));
+      const cacheDir9 = await resolveSimulatorCacheDir(makeBuildDeps(), helperRoot);
+      expect(cacheDir9).not.toBe(cacheDir8);
+
+      fs.writeFileSync(path.join(iconDir, "AppIcon-1024.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x02]));
+      const cacheDir10 = await resolveSimulatorCacheDir(makeBuildDeps(), helperRoot);
+      expect(cacheDir10).not.toBe(cacheDir9);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

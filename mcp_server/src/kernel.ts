@@ -96,6 +96,52 @@ export type RunCallRecord =
       readinessTiming?: ReadinessTimingSummary;
     };
 
+const MULTI_WINDOW_REMINDER_MIN_DURATION_MS = 800;
+const MULTI_WINDOW_REMINDER_MIN_LINES = 120;
+
+export interface ExpandedWindowSummary {
+  id: string;
+  focused: boolean;
+  type: string;
+}
+
+export interface MultiWindowNotice {
+  windowIds: string[];
+  primaryWindowId: string;
+  treeLines: number;
+  durationMs: number;
+}
+
+export function extractExpandedWindows(tree: string): ExpandedWindowSummary[] {
+  if (!tree) return [];
+  const results: ExpandedWindowSummary[] = [];
+  let current: { id: string; focused: boolean; type: string; filtered: boolean; hasNode: boolean } | null = null;
+  const flush = () => {
+    if (current && current.id && !current.filtered && current.hasNode) {
+      results.push({ id: current.id, focused: current.focused, type: current.type });
+    }
+  };
+  for (const rawLine of tree.split(/\r?\n/)) {
+    const line = rawLine.trimEnd();
+    const headerMatch = /^\[window\s+(.+)\]$/.exec(line);
+    if (headerMatch) {
+      flush();
+      const body = headerMatch[1] ?? "";
+      const id = /\bid=([^\s\]]+)/.exec(body)?.[1] ?? "";
+      const type = /\btype=([^\s\]]+)/.exec(body)?.[1] ?? "app";
+      const filtered = /\bfiltered\b/.test(body);
+      const focused = /\bfocused\b/.test(body);
+      current = { id, focused, type, filtered, hasNode: false };
+      continue;
+    }
+    if (current && !current.hasNode && /^(?:d\d+\s|\s*-\s)/.test(line)) {
+      current.hasNode = true;
+    }
+  }
+  flush();
+  return results;
+}
+
 export class KernelRunScope {
   readonly crashes: string[] = [];
   readonly anrs: string[] = [];
@@ -104,6 +150,7 @@ export class KernelRunScope {
   uiTreeThrottleCount = 0;
   uiTreeThrottleTotalMs = 0;
   uiTreeThrottleMinIntervalMs = 0;
+  readonly multiWindowNotices: MultiWindowNotice[] = [];
   readonly runStartHostMs: number;
   runDeadlineHostMs: number | null;
   readonly runCodeId: number | null;
@@ -161,6 +208,10 @@ export class KernelRunScope {
     this.uiTreeThrottleMinIntervalMs = minIntervalMs;
   }
 
+  recordMultiWindowNotice(notice: MultiWindowNotice): void {
+    this.multiWindowNotices.push(notice);
+  }
+
   collectCriticalFrom(events: readonly TimelineEvent[]): void {
     for (const ev of events) {
       if (ev.kind === "crash") {
@@ -188,6 +239,7 @@ export const TEA_METHOD_NAMES: readonly string[] = [
   "click",
   "typeText",
   "setClipboard",
+  "scroll",
   "swipe",
   "pressKey",
   "fastFindByImage",
@@ -212,6 +264,7 @@ const ACTION_METHODS = new Set([
   "click",
   "typeText",
   "setClipboard",
+  "scroll",
   "swipe",
   "pressKey",
 ]);
@@ -256,6 +309,14 @@ function describeRawSelectorFallback(rec: Record<string, unknown>): string {
   return parts.join(", ");
 }
 
+function formatFallbackOffset(rawOffset: unknown): string | null {
+  if (rawOffset === undefined) return null;
+  if (Array.isArray(rawOffset) && rawOffset.length === 2) {
+    return `offset=[${String(rawOffset[0])},${String(rawOffset[1])}]`;
+  }
+  return `offset=${String(rawOffset)}`;
+}
+
 function buildFallbackActionLabel(method: string, args: readonly unknown[]): string {
   const first = args[0];
   if (method === "click") {
@@ -272,7 +333,8 @@ function buildFallbackActionLabel(method: string, args: readonly unknown[]): str
       const hasRef = rec.ref !== undefined;
       const hasCoords = rec.x !== undefined || rec.y !== undefined;
       const selectorDesc = describeRawSelectorFallback(rec);
-      if (hasCoords && !hasRef && !selectorDesc) {
+      const offsetDesc = formatFallbackOffset(rec.offset);
+      if (hasCoords && !hasRef && !selectorDesc && !offsetDesc) {
         return `${actionName}(${String(rec.x)}, ${String(rec.y)})`;
       }
       const parts: string[] = [];
@@ -284,33 +346,79 @@ function buildFallbackActionLabel(method: string, args: readonly unknown[]): str
         if (rec.y !== undefined) parts.push(`y=${String(rec.y)}`);
       }
       if (selectorDesc) parts.push(selectorDesc);
+      if (offsetDesc) parts.push(offsetDesc);
       if (parts.length > 0) return `${actionName}(${parts.join(", ")})`;
     }
     return `${actionName}()`;
   }
-  if (typeof first === "string") return `${method}(${first})`;
-  if (Array.isArray(first) && first.length === 2) {
-    return `${method}(${String(first[0])},${String(first[1])})`;
-  }
-  if (first && typeof first === "object") {
-    const rec = first as Record<string, unknown>;
-    const selectorDesc = describeRawSelectorFallback(rec);
-    if (selectorDesc) return `${method}(${selectorDesc})`;
-    if (typeof rec.ref === "string") return `${method}(ref=${JSON.stringify(rec.ref)})`;
-    if (typeof rec.direction === "string") {
-      if (rec.within && typeof rec.within === "object" && !Array.isArray(rec.within)) {
-        const w = rec.within as Record<string, unknown>;
-        if (w.ref !== undefined) {
-          const refPart = typeof w.ref === "string" ? JSON.stringify(w.ref) : String(w.ref);
-          return `${method}(${rec.direction}, within=ref=${refPart})`;
-        }
-      }
-      return `${method}(${rec.direction})`;
+  if (method === "typeText" || method === "setClipboard") {
+    if (typeof first === "string") return `${method}(${JSON.stringify(first)})`;
+    if (first && typeof first === "object" && !Array.isArray(first)) {
+      const rec = first as Record<string, unknown>;
+      if (typeof rec.text === "string") return `${method}(${JSON.stringify(rec.text)})`;
     }
-    if (typeof rec.appId === "string") return `${method}(${rec.appId})`;
-    if (typeof rec.url === "string") return `${method}(${JSON.stringify(rec.url)})`;
-    if (typeof rec.text === "string") return `${method}(${JSON.stringify(rec.text)})`;
-    if (typeof rec.key === "string") return `${method}(${rec.key})`;
+    return `${method}()`;
+  }
+  if (method === "openApp" || method === "closeApp") {
+    if (typeof first === "string") return `${method}(${first})`;
+    if (first && typeof first === "object" && !Array.isArray(first)) {
+      const rec = first as Record<string, unknown>;
+      if (typeof rec.appId === "string") return `${method}(${rec.appId})`;
+    }
+    return `${method}()`;
+  }
+  if (method === "openUrl") {
+    if (typeof first === "string") return `${method}(${JSON.stringify(first)})`;
+    if (first && typeof first === "object" && !Array.isArray(first)) {
+      const rec = first as Record<string, unknown>;
+      if (typeof rec.url === "string") return `${method}(${JSON.stringify(rec.url)})`;
+    }
+    return `${method}()`;
+  }
+  if (method === "pressKey") {
+    const formatCount = (raw: unknown): string =>
+      typeof raw === "number" && Number.isInteger(raw) && raw > 1 ? `, count=${raw}` : "";
+    if (typeof first === "string") {
+      const second = args[1];
+      const count =
+        second && typeof second === "object" && !Array.isArray(second)
+          ? formatCount((second as Record<string, unknown>).count)
+          : "";
+      return `${method}(${first}${count})`;
+    }
+    if (first && typeof first === "object" && !Array.isArray(first)) {
+      const rec = first as Record<string, unknown>;
+      if (typeof rec.key === "string") {
+        return `${method}(${rec.key}${formatCount(rec.count)})`;
+      }
+    }
+    return `${method}()`;
+  }
+  if (method === "swipe" || method === "scroll") {
+    if (first && typeof first === "object" && !Array.isArray(first)) {
+      const rec = first as Record<string, unknown>;
+      if (typeof rec.direction === "string") {
+        if (rec.within && typeof rec.within === "object" && !Array.isArray(rec.within)) {
+          const w = rec.within as Record<string, unknown>;
+          if (w.ref !== undefined) {
+            const refPart = typeof w.ref === "string" ? JSON.stringify(w.ref) : String(w.ref);
+            return `${method}(${rec.direction}, within=ref=${refPart})`;
+          }
+          const withinSelector = describeRawSelectorFallback(w);
+          if (withinSelector) return `${method}(${rec.direction}, within=${withinSelector})`;
+        }
+        return `${method}(${rec.direction})`;
+      }
+      if (
+        Array.isArray(rec.from) &&
+        rec.from.length === 2 &&
+        Array.isArray(rec.to) &&
+        rec.to.length === 2
+      ) {
+        return `${method}(${String(rec.from[0])},${String(rec.from[1])}->${String(rec.to[0])},${String(rec.to[1])})`;
+      }
+    }
+    return `${method}()`;
   }
   return `${method}()`;
 }
@@ -338,7 +446,11 @@ function summarizeFastFindForTimeline(output: unknown, mode: string): string {
   return summarizeSingleLocateResult(output);
 }
 
-function adaptiveSwipeDurationMs(pixelDistance: number): number {
+const DEFAULT_SWIPE_DURATION_MS = 250;
+const MAX_SWIPE_DURATION_MS = 1000;
+const MAX_SCROLL_DURATION_MS = 2000;
+
+function adaptiveScrollDurationMs(pixelDistance: number): number {
   if (pixelDistance <= 300) return 350;
   if (pixelDistance <= 600) return 550;
   if (pixelDistance <= 1000) return 800;
@@ -354,7 +466,7 @@ function isFiniteNumber(v: unknown): v is number {
 }
 
 const ELEMENT_REF_PATTERN = /^@e[1-9]\d*$/;
-const REF_CLICK_OPT_KEYS = ["ref", "longPress", "timeoutMs"] as const;
+const REF_CLICK_OPT_KEYS = ["ref", "longPress", "timeoutMs", "offset"] as const;
 const COORD_OPT_KEYS = [
   "unit",
   "description",
@@ -623,10 +735,16 @@ export class TeaKernel {
     return scope;
   }
 
-  private kernelError(devErr: DeviceError, opName: string, selectorNote?: string): Error {
+  private kernelError(
+    devErr: DeviceError,
+    opName: string,
+    selectorNote?: string,
+    opts?: { includeInvisible?: boolean },
+  ): Error {
     const err = new Error(
       errorDetail(devErr, opName, selectorNote, {
         visionConfigured: this.server.hasJevService(),
+        ...(opts?.includeInvisible !== undefined ? { includeInvisible: opts.includeInvisible } : {}),
       }),
     ) as Error & { code?: string };
     err.code = devErr.code ?? devErr.kind;
@@ -813,11 +931,34 @@ export class TeaKernel {
     return { explicit: true, timeoutMs: rawTimeout };
   }
 
+  private readOptionalPixelOffset(
+    obj: Record<string, unknown>,
+    opName: string,
+  ): [number, number] | undefined {
+    const raw = obj.offset;
+    if (raw === undefined) return undefined;
+    if (!Array.isArray(raw) || raw.length !== 2) {
+      throw this.invalidArg(
+        opName,
+        `${opName} \`offset\` must be a [dx, dy] tuple of finite numbers in physical pixels (e.g. [0, -70]).`,
+      );
+    }
+    const [dx, dy] = raw as [unknown, unknown];
+    if (!isFiniteNumber(dx) || !isFiniteNumber(dy)) {
+      throw this.invalidArg(
+        opName,
+        `${opName} \`offset\` must be a [dx, dy] tuple of finite numbers in physical pixels (e.g. [0, -70]).`,
+      );
+    }
+    return [dx, dy];
+  }
+
   private async wrapDeviceCall<T>(
     opName: string,
     fn: () => Promise<T>,
     opts?: {
       selectorNote?: string;
+      includeInvisible?: boolean;
       defaultError?: (msg: string) => DeviceError;
       onError?: (devErr: DeviceError) => void;
     },
@@ -832,7 +973,9 @@ export class TeaKernel {
               err instanceof Error ? err.message : String(err),
             );
       opts?.onError?.(devErr);
-      throw this.kernelError(devErr, opName, opts?.selectorNote);
+      throw this.kernelError(devErr, opName, opts?.selectorNote, {
+        ...(opts?.includeInvisible !== undefined ? { includeInvisible: opts.includeInvisible } : {}),
+      });
     }
   }
 
@@ -1133,6 +1276,8 @@ export class TeaKernel {
         return this.typeText(args[0], args[1], traceCtx);
       case "setClipboard":
         return this.setClipboard(args[0], traceCtx);
+      case "scroll":
+        return this.scroll(args[0], traceCtx);
       case "swipe":
         return this.swipe(args[0], traceCtx);
       case "pressKey":
@@ -1469,15 +1614,9 @@ export class TeaKernel {
     const session = this.requireSession();
     this.markTouched();
     const obj = this.asObject(rawOpts, "uiTree");
-    const iosSession = isIosPlatform(session.platform);
-    if (!iosSession && obj.windows !== undefined) {
-      throw this.invalidArg("uiTree", "uiTree `windows` filtering is only supported on iOS platforms.");
-    }
     this.validateAllowedKeys(
       obj,
-      iosSession
-        ? ["includeSystemUi", "includeInvisible", "windows"]
-        : ["includeSystemUi", "includeInvisible"],
+      ["includeSystemUi", "includeInvisible", "windows"],
       "uiTree",
     );
     const includeSystemUi = this.readOptionalBoolean(obj, "includeSystemUi", "uiTree") ?? false;
@@ -1522,55 +1661,91 @@ export class TeaKernel {
     }
 
     return this.serializeSession(session, () =>
-      this.wrapDeviceCall("uiTree", async () => {
-        let delayedMs = 0;
-        if (this.uiTreeMinIntervalMs > 0 && session.lastUiTreeFinishedAtMs !== null) {
-          const remaining = this.uiTreeMinIntervalMs - (Date.now() - session.lastUiTreeFinishedAtMs);
-          if (remaining > 0) {
-            const waitStart = Date.now();
-            await sleep(remaining, this.activeScope?.signal);
-            delayedMs = Math.max(1, Date.now() - waitStart);
-            if (traceCtx) traceCtx.delayedMs = delayedMs;
-            this.activeScope?.recordUiTreeThrottle(delayedMs, this.uiTreeMinIntervalMs);
+      this.wrapDeviceCall(
+        "uiTree",
+        async () => {
+          let delayedMs = 0;
+          if (this.uiTreeMinIntervalMs > 0 && session.lastUiTreeFinishedAtMs !== null) {
+            const remaining = this.uiTreeMinIntervalMs - (Date.now() - session.lastUiTreeFinishedAtMs);
+            if (remaining > 0) {
+              const waitStart = Date.now();
+              await sleep(remaining, this.activeScope?.signal);
+              delayedMs = Math.max(1, Date.now() - waitStart);
+              if (traceCtx) traceCtx.delayedMs = delayedMs;
+              this.activeScope?.recordUiTreeThrottle(delayedMs, this.uiTreeMinIntervalMs);
+            }
           }
-        }
-        const treeOpts =
-          includeInvisible || windows !== undefined
-            ? {
-                ...(includeInvisible ? { includeInvisible: true } : {}),
-                ...(windows !== undefined ? { windows } : {}),
+          const treeOpts =
+            includeInvisible || windows !== undefined
+              ? {
+                  ...(includeInvisible ? { includeInvisible: true } : {}),
+                  ...(windows !== undefined ? { windows } : {}),
+                }
+              : undefined;
+          const captureStartMs = Date.now();
+          const treeCapture =
+            treeOpts !== undefined
+              ? await session.provider.tree(session.connection, includeSystemUi, treeOpts)
+              : await session.provider.tree(session.connection, includeSystemUi);
+          const captureDurationMs = Date.now() - captureStartMs;
+          const tree = treeCapture.tree;
+          const page = session.observePage(
+            treeCapture.page !== undefined
+              ? treeCapture.page
+              : await session.provider.page(session.connection),
+          );
+          const dims = parseCompactTreeDimensions(tree);
+          if (dims) session.recordGeometry(dims.width, dims.height);
+          const saved = session.runDir.saveTree(tree, "uitree");
+          session.lastUiTreeFinishedAtMs = Date.now();
+          const treeLines = tree ? tree.split(/\r?\n/).length : 0;
+          if (windows === undefined) {
+            const expanded = extractExpandedWindows(tree);
+            // Focused blocking system alerts always auto-expand even when `windows` is passed,
+            // so exclude them when checking whether filtering can skip extra layers or choosing primaryWindowId.
+            const filterable = expanded.filter((w) => !(w.type === "system" && w.focused));
+            const scope = this.activeScope;
+            if (
+              scope &&
+              !scope.ended &&
+              filterable.length >= 2 &&
+              (captureDurationMs >= MULTI_WINDOW_REMINDER_MIN_DURATION_MS ||
+                treeLines >= MULTI_WINDOW_REMINDER_MIN_LINES)
+            ) {
+              const ids = expanded.map((w) => w.id);
+              const dedupeKey = [...ids].sort().join(",");
+              if (session.markMultiWindowReminded(dedupeKey)) {
+                const primary =
+                  filterable.find((w) => w.type === "app" && w.focused) ??
+                  filterable.find((w) => w.type === "app") ??
+                  filterable.find((w) => w.focused) ??
+                  filterable[0]!;
+                scope.recordMultiWindowNotice({
+                  windowIds: ids,
+                  primaryWindowId: primary.id,
+                  treeLines,
+                  durationMs: captureDurationMs,
+                });
               }
-            : undefined;
-        const treeCapture =
-          treeOpts !== undefined
-            ? await session.provider.tree(session.connection, includeSystemUi, treeOpts)
-            : await session.provider.tree(session.connection, includeSystemUi);
-        const tree = treeCapture.tree;
-        const page = session.observePage(
-          treeCapture.page !== undefined
-            ? treeCapture.page
-            : await session.provider.page(session.connection),
-        );
-        const dims = parseCompactTreeDimensions(tree);
-        if (dims) session.recordGeometry(dims.width, dims.height);
-        const saved = session.runDir.saveTree(tree, "uitree");
-        session.lastUiTreeFinishedAtMs = Date.now();
-        const treeLines = tree ? tree.split(/\r?\n/).length : 0;
-        if (traceCtx) {
-          traceCtx.page = page;
-          traceCtx.tree = saved.runRelPath;
-          traceCtx.result = { tree_lines: treeLines };
-          const invisibleSuffix = includeInvisible ? ", includeInvisible=true" : "";
-          const windowsSuffix = windows !== undefined ? `, windows=${windows.join(",")}` : "";
-          const delaySuffix = delayedMs > 0 ? `, ${formatUiTreeThrottleDelay(delayedMs)}` : "";
-          traceCtx.callSummary = `${saved.relPath} (${treeLines} lines${invisibleSuffix}${windowsSuffix}${delaySuffix})`;
-        }
-        return {
-          ...foregroundField(session.platform, page),
-          tree,
-          savedPath: saved.relPath,
-        };
-      }),
+            }
+          }
+          if (traceCtx) {
+            traceCtx.page = page;
+            traceCtx.tree = saved.runRelPath;
+            traceCtx.result = { tree_lines: treeLines };
+            const invisibleSuffix = includeInvisible ? ", includeInvisible=true" : "";
+            const windowsSuffix = windows !== undefined ? `, windows=${windows.join(",")}` : "";
+            const delaySuffix = delayedMs > 0 ? `, ${formatUiTreeThrottleDelay(delayedMs)}` : "";
+            traceCtx.callSummary = `${saved.relPath} (${treeLines} lines${invisibleSuffix}${windowsSuffix}${delaySuffix})`;
+          }
+          return {
+            ...foregroundField(session.platform, page),
+            tree,
+            savedPath: saved.relPath,
+          };
+        },
+        { includeInvisible },
+      ),
     );
   }
 
@@ -1741,7 +1916,7 @@ export class TeaKernel {
       if (rawOpts !== undefined) {
         throw this.invalidArg(
           "click",
-          "Element ref click options (longPress, timeoutMs) belong on the target object; the second argument is only for coordinate/located clicks.",
+          "Element ref click options (longPress, timeoutMs, offset) belong on the target object; the second argument is only for coordinate/located clicks.",
         );
       }
       this.validateAllowedKeys(obj, REF_CLICK_OPT_KEYS, "click");
@@ -1753,10 +1928,18 @@ export class TeaKernel {
       );
       const longPress = this.readOptionalBoolean(obj, "longPress", "click") ?? false;
       const { explicit: explicitTimeout, timeoutMs } = this.readStrictClickTimeoutMs(obj);
+      const offset = this.readOptionalPixelOffset(obj, "click");
+      const hasNonZeroOffset = offset !== undefined && (offset[0] !== 0 || offset[1] !== 0);
       const op = longPress ? "long_press" : "click_element";
-      const label = `${longPress ? "longPress" : "click"}(ref=${JSON.stringify(ref)})`;
+      const offsetPart = hasNonZeroOffset ? `, offset=[${offset[0]},${offset[1]}]` : "";
+      const label = `${longPress ? "longPress" : "click"}(ref=${JSON.stringify(ref)}${offsetPart})`;
       if (traceCtx) {
-        traceCtx.args = { ref, longPress, ...(explicitTimeout ? { timeoutMs } : {}) };
+        traceCtx.args = {
+          ref,
+          longPress,
+          ...(explicitTimeout ? { timeoutMs } : {}),
+          ...(offset !== undefined ? { offset } : {}),
+        };
       }
 
       return this.serializeSession(session, async () => {
@@ -1767,7 +1950,12 @@ export class TeaKernel {
           {
             kind: "device",
             op,
-            body: { ref, timeout_ms: timeoutMs, ...(longPress ? { duration_ms: HOLD_MS } : {}) },
+            body: {
+              ref,
+              timeout_ms: timeoutMs,
+              ...(longPress ? { duration_ms: HOLD_MS } : {}),
+              ...(hasNonZeroOffset ? { offset_x: offset[0], offset_y: offset[1] } : {}),
+            },
           },
           ref,
           traceCtx,
@@ -1796,10 +1984,10 @@ export class TeaKernel {
     if (rawOpts !== undefined) {
       throw this.invalidArg(
         "click",
-        "Selector click options (includeSystemUi, longPress, timeoutMs) belong on the selector object; the second argument is only for coordinate/located clicks.",
+        "Selector click options (includeSystemUi, longPress, timeoutMs, offset) belong on the selector object; the second argument is only for coordinate/located clicks.",
       );
     }
-    this.validateAllowedKeys(obj, [...SELECTOR_KEYS, "includeSystemUi", "longPress", "timeoutMs"], "click");
+    this.validateAllowedKeys(obj, [...SELECTOR_KEYS, "includeSystemUi", "longPress", "timeoutMs", "offset"], "click");
     const { criteria, wired, desc } = this.parseAndWireSelector(
       obj,
       "click",
@@ -1809,14 +1997,18 @@ export class TeaKernel {
     const includeSystemUi = this.readOptionalBoolean(obj, "includeSystemUi", "click") ?? false;
     const longPress = this.readOptionalBoolean(obj, "longPress", "click") ?? false;
     const { explicit: explicitTimeout, timeoutMs } = this.readStrictClickTimeoutMs(obj);
+    const offset = this.readOptionalPixelOffset(obj, "click");
+    const hasNonZeroOffset = offset !== undefined && (offset[0] !== 0 || offset[1] !== 0);
     const op = longPress ? "long_press" : "click_element";
-    const label = `${longPress ? "longPress" : "click"}(${desc})`;
+    const offsetPart = hasNonZeroOffset ? `, offset=[${offset[0]},${offset[1]}]` : "";
+    const label = `${longPress ? "longPress" : "click"}(${desc}${offsetPart})`;
     if (traceCtx) {
       traceCtx.args = {
         selector: sanitizeTraceValue(criteria),
         includeSystemUi,
         longPress,
         ...(explicitTimeout ? { timeoutMs } : {}),
+        ...(offset !== undefined ? { offset } : {}),
       };
     }
 
@@ -1832,6 +2024,7 @@ export class TeaKernel {
             selector: { ...wired, include_system_ui: includeSystemUi },
             timeout_ms: timeoutMs,
             ...(longPress ? { duration_ms: HOLD_MS } : {}),
+            ...(hasNonZeroOffset ? { offset_x: offset[0], offset_y: offset[1] } : {}),
           },
         },
         desc,
@@ -2039,17 +2232,34 @@ export class TeaKernel {
     );
   }
 
+  async scroll(rawOpts: unknown, traceCtx?: TraceCallContext) {
+    return this.executeDragGesture("scroll", rawOpts, traceCtx);
+  }
+
   async swipe(rawOpts: unknown, traceCtx?: TraceCallContext) {
+    return this.executeDragGesture("swipe", rawOpts, traceCtx);
+  }
+
+  private async executeDragGesture(
+    opName: "scroll" | "swipe",
+    rawOpts: unknown,
+    traceCtx?: TraceCallContext,
+  ) {
     const session = this.requireSession();
     this.markTouched();
-    const obj = this.asObject(rawOpts, "swipe");
-    this.validateAllowedKeys(obj, ALL_SWIPE_KEYS, "swipe");
+    const holdEnd = opName === "scroll";
+    const maxDurationMs = holdEnd ? MAX_SCROLL_DURATION_MS : MAX_SWIPE_DURATION_MS;
+    const defaultDurationForDistance = (pixelDistance: number): number =>
+      holdEnd ? adaptiveScrollDurationMs(pixelDistance) : DEFAULT_SWIPE_DURATION_MS;
 
-    const rawDuration = this.readOptionalNumber(obj, "durationMs", "swipe");
+    const obj = this.asObject(rawOpts, opName);
+    this.validateAllowedKeys(obj, ALL_SWIPE_KEYS, opName);
+
+    const rawDuration = this.readOptionalNumber(obj, "durationMs", opName);
     let explicitDurationMs: number | undefined;
     if (rawDuration !== undefined) {
-      if (rawDuration < 50 || rawDuration > 5000) {
-        throw this.invalidArg("swipe", "swipe durationMs must be between 50 and 5000.");
+      if (rawDuration < 50 || rawDuration > maxDurationMs) {
+        throw this.invalidArg(opName, `${opName} durationMs must be between 50 and ${maxDurationMs}.`);
       }
       explicitDurationMs = Math.round(rawDuration);
     }
@@ -2060,14 +2270,14 @@ export class TeaKernel {
 
     if (hasDirection && (hasFrom || hasTo)) {
       throw this.invalidArg(
-        "swipe",
-        "Provide either `direction` (directional swipe) OR `from` and `to` (explicit drag), not both.",
+        opName,
+        `Provide either \`direction\` (directional ${opName}) OR \`from\` and \`to\` (explicit drag), not both.`,
       );
     }
     if (!hasDirection && !hasFrom && !hasTo) {
       throw this.invalidArg(
-        "swipe",
-        'swipe requires either `direction` ("up" | "down" | "left" | "right") or `from: [x1, y1]` and `to: [x2, y2]`.',
+        opName,
+        `${opName} requires either \`direction\` ("up" | "down" | "left" | "right") or \`from: [x1, y1]\` and \`to: [x2, y2]\`.`,
       );
     }
 
@@ -2075,26 +2285,26 @@ export class TeaKernel {
     if (hasFrom || hasTo) {
       if (obj.within !== undefined || obj.distance !== undefined) {
         throw this.invalidArg(
-          "swipe",
-          "`within` and `distance` only apply to directional `swipe({ direction, ... })`.",
+          opName,
+          `\`within\` and \`distance\` only apply to directional \`${opName}({ direction, ... })\`.`,
         );
       }
-      this.validateAllowedKeys(obj, SWIPE_DRAG_KEYS, "swipe", "swipe (explicit drag)");
+      this.validateAllowedKeys(obj, SWIPE_DRAG_KEYS, opName, `${opName} (explicit drag)`);
       if (!Array.isArray(obj.from) || obj.from.length !== 2 || !Array.isArray(obj.to) || obj.to.length !== 2) {
-        throw this.invalidArg("swipe", "swipe `from` and `to` must both be [x, y] coordinate tuples.");
+        throw this.invalidArg(opName, `${opName} \`from\` and \`to\` must both be [x, y] coordinate tuples.`);
       }
       const [fx, fy] = obj.from as [unknown, unknown];
       const [tx, ty] = obj.to as [unknown, unknown];
       if (!isFiniteNumber(fx) || !isFiniteNumber(fy) || !isFiniteNumber(tx) || !isFiniteNumber(ty)) {
-        throw this.invalidArg("swipe", "swipe `from` and `to` coordinates must be finite numbers.");
+        throw this.invalidArg(opName, `${opName} \`from\` and \`to\` coordinates must be finite numbers.`);
       }
-      const unit = this.parseCoordUnit(obj, "swipe", 'swipe `unit` must be "px" or "percent".') ?? "px";
+      const unit = this.parseCoordUnit(obj, opName, `${opName} \`unit\` must be "px" or "percent".`) ?? "px";
       this.assertCoordRange(
         [fx, fy, tx, ty],
         unit,
-        "swipe",
-        "Percent swipe coordinates must be within 0..100.",
-        "Pixel swipe coordinates must be non-negative.",
+        opName,
+        `Percent ${opName} coordinates must be within 0..100.`,
+        `Pixel ${opName} coordinates must be non-negative.`,
       );
       if (traceCtx) {
         traceCtx.args = {
@@ -2107,7 +2317,7 @@ export class TeaKernel {
 
       const signal = this.activeScope?.signal;
       return this.serializeSession(session, async () => {
-        const coords = await this.wrapDeviceCall("swipe", async () => {
+        const coords = await this.wrapDeviceCall(opName, async () => {
           throwIfCancelled(signal, session);
           let [x1, y1, x2, y2] = [fx, fy, tx, ty];
           if (unit === "percent") {
@@ -2121,14 +2331,14 @@ export class TeaKernel {
           const ry1 = Math.round(y1);
           const rx2 = Math.round(x2);
           const ry2 = Math.round(y2);
-          const duration = explicitDurationMs ?? adaptiveSwipeDurationMs(Math.hypot(rx2 - rx1, ry2 - ry1));
+          const duration = explicitDurationMs ?? defaultDurationForDistance(Math.hypot(rx2 - rx1, ry2 - ry1));
           throwIfCancelled(signal, session);
           return { rx1, ry1, rx2, ry2, duration };
         });
         const out = await this.runAction(
           session,
-          "swipe",
-          `swipe(${coords.rx1},${coords.ry1}->${coords.rx2},${coords.ry2})`,
+          opName,
+          `${opName}(${coords.rx1},${coords.ry1}->${coords.rx2},${coords.ry2})`,
           {
             kind: "device",
             op: "swipe",
@@ -2138,6 +2348,7 @@ export class TeaKernel {
               x2: coords.rx2,
               y2: coords.ry2,
               duration: coords.duration,
+              hold_end: holdEnd,
             },
           },
           undefined,
@@ -2148,26 +2359,26 @@ export class TeaKernel {
       });
     }
 
-    // Mode 1: directional swipe ({ direction, within?, distance?, durationMs?, includeSystemUi? })
-    this.validateAllowedKeys(obj, SWIPE_DIRECTION_KEYS, "swipe", "swipe (directional)");
+    // Mode 1: directional gesture ({ direction, within?, distance?, durationMs?, includeSystemUi? })
+    this.validateAllowedKeys(obj, SWIPE_DIRECTION_KEYS, opName, `${opName} (directional)`);
     let direction: SwipeDirection;
     try {
       direction = SwipeDirectionSchema.parse(obj.direction);
     } catch {
-      throw this.invalidArg("swipe", 'swipe `direction` must be "up", "down", "left", or "right".');
+      throw this.invalidArg(opName, `${opName} \`direction\` must be "up", "down", "left", or "right".`);
     }
 
-    const rawDistance = this.readOptionalNumber(obj, "distance", "swipe");
+    const rawDistance = this.readOptionalNumber(obj, "distance", opName);
     let distance = 50;
     if (rawDistance !== undefined) {
       if (rawDistance < 10 || rawDistance > 90) {
-        throw this.invalidArg("swipe", "swipe `distance` must be a percentage between 10 and 90.");
+        throw this.invalidArg(opName, `${opName} \`distance\` must be a percentage between 10 and 90.`);
       }
       distance = rawDistance;
     }
 
     const includeSystemUiExplicit = obj.includeSystemUi !== undefined;
-    const includeSystemUi = this.readOptionalBoolean(obj, "includeSystemUi", "swipe") ?? false;
+    const includeSystemUi = this.readOptionalBoolean(obj, "includeSystemUi", opName) ?? false;
 
     type ParsedWithin =
       | { kind: "fullscreen" }
@@ -2177,7 +2388,7 @@ export class TeaKernel {
 
     let parsedWithin: ParsedWithin = { kind: "fullscreen" };
     if (obj.within !== undefined) {
-      const withinObj = this.asObject(obj.within, "swipe", "swipe.within");
+      const withinObj = this.asObject(obj.within, opName, `${opName}.within`);
       const hasRefKey = withinObj.ref !== undefined;
       const hasRectKeys =
         withinObj.left !== undefined ||
@@ -2188,69 +2399,70 @@ export class TeaKernel {
 
       if (hasRefKey) {
         if (!session.provider.capabilities().supportsElementRef) {
-          throw this.invalidArg("swipe", "ref targeting is only supported on iOS platforms.");
+          throw this.invalidArg(opName, "ref targeting is only supported on iOS platforms.");
         }
         if (hasRectKeys || hasSelectorKeys) {
           throw this.invalidArg(
-            "swipe",
-            "swipe `within` ref cannot be combined with selector fields or rect coordinates.",
+            opName,
+            `${opName} \`within\` ref cannot be combined with selector fields or rect coordinates.`,
           );
         }
         if (includeSystemUiExplicit) {
           throw this.invalidArg(
-            "swipe",
-            "includeSystemUi is not supported with swipe `within.ref`; ref uses the window scope of the latest uiTree snapshot.",
+            opName,
+            `includeSystemUi is not supported with ${opName} \`within.ref\`; ref uses the window scope of the latest uiTree snapshot.`,
           );
         }
-        this.validateAllowedKeys(withinObj, ["ref"], "swipe", "swipe.within (ref)");
+        this.validateAllowedKeys(withinObj, ["ref"], opName, `${opName}.within (ref)`);
         const ref = this.parseElementRef(
           session,
           withinObj.ref,
-          "swipe",
-          'swipe `within.ref` must be a string matching "@e<positive-int>" (e.g. "@e31").',
+          opName,
+          `${opName} \`within.ref\` must be a string matching "@e<positive-int>" (e.g. "@e31").`,
         );
         parsedWithin = { kind: "ref", ref };
       } else if (hasRectKeys && hasSelectorKeys) {
+        const refOption = session.provider.capabilities().supportsElementRef ? ", { ref }," : "";
         throw this.invalidArg(
-          "swipe",
-          "swipe `within` must be either a container Selector, { ref }, or a { left, top, right, bottom, unit? } rect, not a mix.",
+          opName,
+          `${opName} \`within\` must be either a container Selector${refOption} or a { left, top, right, bottom, unit? } rect, not a mix.`,
         );
       } else if (hasRectKeys) {
         this.validateAllowedKeys(
           withinObj,
           ["left", "top", "right", "bottom", "unit"],
-          "swipe",
-          "swipe.within (rect)",
+          opName,
+          `${opName}.within (rect)`,
         );
         const { left, top, right, bottom } = withinObj;
         if (!isFiniteNumber(left) || !isFiniteNumber(top) || !isFiniteNumber(right) || !isFiniteNumber(bottom)) {
           throw this.invalidArg(
-            "swipe",
-            "swipe `within` rect requires finite numeric left, top, right, and bottom.",
+            opName,
+            `${opName} \`within\` rect requires finite numeric left, top, right, and bottom.`,
           );
         }
         const unit =
-          this.parseCoordUnit(withinObj, "swipe", 'swipe `within.unit` must be "px" or "percent".') ?? "px";
+          this.parseCoordUnit(withinObj, opName, `${opName} \`within.unit\` must be "px" or "percent".`) ?? "px";
         if (left >= right || top >= bottom) {
           throw this.invalidArg(
-            "swipe",
-            "swipe `within` rect must satisfy left < right and top < bottom.",
+            opName,
+            `${opName} \`within\` rect must satisfy left < right and top < bottom.`,
           );
         }
         this.assertCoordRange(
           [left, top, right, bottom],
           unit,
-          "swipe",
-          "swipe `within` percent rect must be within 0..100.",
-          "swipe `within` pixel rect must be non-negative.",
+          opName,
+          `${opName} \`within\` percent rect must be within 0..100.`,
+          `${opName} \`within\` pixel rect must be non-negative.`,
         );
         parsedWithin = { kind: "rect", rect: { left, top, right, bottom }, unit };
       } else {
-        this.validateAllowedKeys(withinObj, SELECTOR_KEYS, "swipe", "swipe.within (selector)");
+        this.validateAllowedKeys(withinObj, SELECTOR_KEYS, opName, `${opName}.within (selector)`);
         const { criteria, wired, desc } = this.parseAndWireSelector(
           withinObj,
-          "swipe",
-          "swipe `within` selector requires at least one matchText, matchLabel, matchType, or matchId field.",
+          opName,
+          `${opName} \`within\` selector requires at least one matchText, matchLabel, matchType, or matchId field.`,
         );
         parsedWithin = {
           kind: "selector",
@@ -2286,7 +2498,7 @@ export class TeaKernel {
 
     return this.serializeSession(session, async () => {
       const plan = await this.wrapDeviceCall(
-        "swipe",
+        opName,
         async () => {
           throwIfCancelled(signal, session);
           let box: CompactBounds;
@@ -2342,7 +2554,7 @@ export class TeaKernel {
             if (!resolved) {
               throw DeviceError.failure(
                 "element_not_found",
-                `swipe within selector (${parsedWithin.desc}) matched no visible container bounds.`,
+                `${opName} within selector (${parsedWithin.desc}) matched no visible container bounds.`,
               );
             }
             if (!parsedWithin.hasExplicitIndex && resolved.totalMatches > 1) {
@@ -2359,7 +2571,7 @@ export class TeaKernel {
           if (w < 2 || h < 2) {
             throw DeviceError.failure(
               "invalid_argument",
-              `swipe container is too small to swipe (${Math.round(w)}x${Math.round(h)}px).`,
+              `${opName} container is too small to ${opName} (${Math.round(w)}x${Math.round(h)}px).`,
             );
           }
 
@@ -2393,16 +2605,16 @@ export class TeaKernel {
             x2 = clampCoord(direction === "left" ? cx - halfSpan : cx + halfSpan, minX, maxX);
           }
 
-          const duration = explicitDurationMs ?? adaptiveSwipeDurationMs(Math.hypot(x2 - x1, y2 - y1));
+          const duration = explicitDurationMs ?? defaultDurationForDistance(Math.hypot(x2 - x1, y2 - y1));
           throwIfCancelled(signal, session);
           const label =
             parsedWithin.kind === "ref"
-              ? `swipe(${direction}, within=ref=${JSON.stringify(parsedWithin.ref)})`
+              ? `${opName}(${direction}, within=ref=${JSON.stringify(parsedWithin.ref)})`
               : parsedWithin.kind === "selector"
-                ? `swipe(${direction}, within=${parsedWithin.desc})`
+                ? `${opName}(${direction}, within=${parsedWithin.desc})`
                 : parsedWithin.kind === "rect"
-                  ? `swipe(${direction}, ${x1},${y1}->${x2},${y2})`
-                  : `swipe(${direction})`;
+                  ? `${opName}(${direction}, ${x1},${y1}->${x2},${y2})`
+                  : `${opName}(${direction})`;
           return { x1, y1, x2, y2, duration, label, withinWarning };
         },
         { selectorNote },
@@ -2410,12 +2622,19 @@ export class TeaKernel {
 
       const out = await this.runAction(
         session,
-        "swipe",
+        opName,
         plan.label,
         {
           kind: "device",
           op: "swipe",
-          body: { x1: plan.x1, y1: plan.y1, x2: plan.x2, y2: plan.y2, duration: plan.duration },
+          body: {
+            x1: plan.x1,
+            y1: plan.y1,
+            x2: plan.x2,
+            y2: plan.y2,
+            duration: plan.duration,
+            hold_end: holdEnd,
+          },
         },
         parsedWithin.kind === "selector" ? parsedWithin.desc : undefined,
         traceCtx,

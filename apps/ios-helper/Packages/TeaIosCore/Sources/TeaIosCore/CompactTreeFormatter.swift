@@ -96,6 +96,11 @@ public struct FormattedTreeResult: Equatable, Sendable {
 
 /// Serializes merged iOS UI hierarchies into TEA's platform-neutral compact tree text grammar.
 public enum CompactTreeFormatter {
+    /// Tree line prefix format switch (A/B evaluation toggle; keep both branches until finalized):
+    /// - `true` (active): depth-number prefix (`d0 `, `d1 `, ...) with zero leading indentation spaces.
+    /// - `false` (legacy): 2-space indentation + `- ` (`- `, `  - `, ...).
+    public static let useDepthPrefixFormat: Bool = true
+
     private static let inputTypes: Set<String> = ["TextField", "SecureTextField", "SearchField", "TextView"]
     private static let imageTypes: Set<String> = ["Image", "Icon"]
     internal static let scrollContainerTypes: Set<String> = ["ScrollView", "Table", "CollectionView", "WebView"]
@@ -671,8 +676,14 @@ public enum CompactTreeFormatter {
         ref: String?
     ) -> String {
         var parts: [String] = []
-        let indent = String(repeating: "  ", count: depth)
-        parts.append(ref.map { "\(indent)- \($0) \(node.fields.normalizedType)" } ?? "\(indent)- \(node.fields.normalizedType)")
+        let prefix: String
+        if useDepthPrefixFormat {
+            prefix = "d\(depth) "
+        } else {
+            // Legacy 2-space indented `- ` format (retained behind useDepthPrefixFormat).
+            prefix = String(repeating: "  ", count: depth) + "- "
+        }
+        parts.append(ref.map { "\(prefix)\($0) \(node.fields.normalizedType)" } ?? "\(prefix)\(node.fields.normalizedType)")
 
         if let appId = node.effectiveAppId, !appId.isEmpty, appId != parentAppId {
             parts.append("app-id=\"\(escapeQuoted(appId))\"")

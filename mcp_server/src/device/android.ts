@@ -29,6 +29,7 @@ import {
   parseExitInfo,
 } from "./android-logcat.js";
 import {
+  buildTreeEndpoint,
   computePerformBudgetMs,
   opPath,
   parseDisplayMetricsHeaders,
@@ -425,11 +426,9 @@ export class AndroidProvider implements DeviceProvider {
     system = false,
     opts?: TreeCaptureOptions,
   ): Promise<TreeCaptureResult> {
-    const queryParts: string[] = [];
-    if (system) queryParts.push("system=1");
-    if (opts?.includeInvisible) queryParts.push("invisible=1");
-    const endpoint = queryParts.length > 0 ? `/tree?${queryParts.join("&")}` : "/tree";
-    return { tree: await this.getText(c, endpoint) };
+    const endpoint = buildTreeEndpoint(system, opts);
+    const budgetMs = opts?.includeInvisible ? 10_000 : 6000;
+    return { tree: await this.requestText(c, endpoint, null, budgetMs) };
   }
 
   async shot(c: Connection | AndroidConnection): Promise<Frame> {

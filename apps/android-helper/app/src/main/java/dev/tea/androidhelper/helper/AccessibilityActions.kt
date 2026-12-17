@@ -425,13 +425,16 @@ internal object AccessibilityActions {
         service: AccessibilityService,
         selected: SelectedElement,
         durationMs: Long = 60L,
+        offsetX: Float = 0f,
+        offsetY: Float = 0f,
+        onBeforeDispatch: () -> Unit = {},
     ): Pair<Float, Float> {
         val match = selected.match
         val bounds = match.bounds
         if (bounds.isEmpty) {
             throw HelperCommandException(
                 ErrorCode.ELEMENT_NOT_FOUND,
-                "The matched element has no visible area. Scroll it into view before interacting.",
+                "The matched element has no visible area.",
             )
         }
         val (x, y) = resolveSafeTapAndCheckOcclusion(
@@ -440,7 +443,10 @@ internal object AccessibilityActions {
             snapshots = selected.windowSnapshots,
             screenWidth = selected.screenWidth,
             screenHeight = selected.screenHeight,
+            offsetX = offsetX,
+            offsetY = offsetY,
         )
+        onBeforeDispatch()
         dispatchTap(service, x, y, durationMs)
         return x to y
     }
@@ -451,11 +457,20 @@ internal object AccessibilityActions {
         snapshots: List<WindowSnapshot>,
         screenWidth: Int,
         screenHeight: Int,
+        offsetX: Float = 0f,
+        offsetY: Float = 0f,
     ): Pair<Float, Float> {
         val bounds = match.bounds
         val targetBox = BoundsBox(bounds.left, bounds.top, bounds.right, bounds.bottom)
-        if (snapshots.isEmpty()) {
-            return ((bounds.left + bounds.right) / 2f) to ((bounds.top + bounds.bottom) / 2f)
+        val resolvedWidth: Int
+        val resolvedHeight: Int
+        if (screenWidth > 0 && screenHeight > 0) {
+            resolvedWidth = screenWidth
+            resolvedHeight = screenHeight
+        } else {
+            val size = runCatching { TreeDumper.physicalDisplaySize(service) }.getOrNull()
+            resolvedWidth = size?.x ?: screenWidth
+            resolvedHeight = size?.y ?: screenHeight
         }
         return when (
             val res = ClickOcclusionGuard.resolveTapTarget(
@@ -465,24 +480,29 @@ internal object AccessibilityActions {
                 targetIsInputMethod = match.windowIsInputMethod,
                 windows = snapshots,
                 helperPackage = service.packageName,
-                screenWidth = screenWidth,
-                screenHeight = screenHeight,
+                screenWidth = resolvedWidth,
+                screenHeight = resolvedHeight,
+                offsetX = offsetX,
+                offsetY = offsetY,
             )
         ) {
             is TargetTapResolution.TapPoint -> res.x to res.y
+            is TargetTapResolution.InvalidPoint -> throw HelperCommandException(ErrorCode.BAD_REQUEST, res.reason)
             is TargetTapResolution.Occluded -> throwOccludedException(match, res.finding)
         }
     }
 
-    private fun throwOccludedException(match: ElementMatch, finding: OcclusionFinding): Nothing {
+    internal fun formatOccludedDetail(targetDesc: String, finding: OcclusionFinding): String {
         val b = finding.occluderBounds
-        val targetDesc = describe(match)
-        val reason = if (finding.isKeyboard) {
-            "Target [$targetDesc] is covered by the active soft keyboard ([${b.left},${b.top}][${b.right},${b.bottom}]). Dismiss the keyboard or scroll the target into view before tapping."
+        return if (finding.isKeyboard) {
+            "Target [$targetDesc] is covered by the active soft keyboard ([${b.left},${b.top}][${b.right},${b.bottom}])."
         } else {
-            "Target [$targetDesc] is covered by upper window ${finding.occluderLabel} ([${b.left},${b.top}][${b.right},${b.bottom}]). Handle, dismiss the overlay, or scroll the target clear of it before tapping."
+            "Target [$targetDesc] is covered by upper window ${finding.occluderLabel} ([${b.left},${b.top}][${b.right},${b.bottom}])."
         }
-        throw HelperCommandException(ErrorCode.TARGET_OCCLUDED, reason)
+    }
+
+    private fun throwOccludedException(match: ElementMatch, finding: OcclusionFinding): Nothing {
+        throw HelperCommandException(ErrorCode.TARGET_OCCLUDED, formatOccludedDetail(describe(match), finding))
     }
 
     suspend fun clickScreen(
@@ -494,6 +514,7 @@ internal object AccessibilityActions {
         durationMs: Long? = null,
         expectedWidth: Int? = null,
         expectedHeight: Int? = null,
+        onBeforeDispatch: () -> Unit = {},
     ): Pair<Float, Float> {
         if (description.isBlank()) {
             throw HelperCommandException(ErrorCode.BAD_REQUEST, "Describe what is at the screen point.")
@@ -534,6 +555,7 @@ internal object AccessibilityActions {
                 "Screen point (${px.toInt()},${py.toInt()}) is outside ${dimensions.x}x${dimensions.y} pixels.",
             )
         }
+        onBeforeDispatch()
         dispatchTap(service, px, py, (durationMs ?: 60L).coerceIn(40L, 10_000L))
         return px to py
     }

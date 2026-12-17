@@ -155,6 +155,7 @@ function makeTeaNamespace() {
     "click",
     "typeText",
     "setClipboard",
+    "scroll",
     "swipe",
     "pressKey",
     "fastFindByImage",

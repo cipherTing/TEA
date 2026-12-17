@@ -309,9 +309,11 @@ internal final class AppAndAlertObserver {
         allWindows = WindowPartitioner.applyWindowFilter(allWindows, filter: windowFilter)
 
         let truncation = appState.truncation ?? sbState.truncation
-        // C7 guard: never return HTTP 200 empty tree (or wipe refRegistry) when conversion timed out with 0 windows.
-        if allWindows.isEmpty {
-            let timedOut = truncation?.reason == "timeout"
+        // C7 guard: never return HTTP 200 empty or all-filtered tree when app conversion timed out without producing any expanded window.
+        // Only treat an all-filtered tree as timed out when the active app conversion itself timed out (not a background SpringBoard chrome timeout).
+        let appTimedOut = appState.truncation?.reason == "timeout"
+        if allWindows.isEmpty || (appTimedOut && allWindows.allSatisfy(\.isFiltered)) {
+            let timedOut = allWindows.isEmpty ? (truncation?.reason == "timeout") : appTimedOut
             throw HelperCommandError(
                 code: timedOut ? .timeout : .internalError,
                 message: timedOut
@@ -508,7 +510,7 @@ internal final class AppAndAlertObserver {
             }
         )
 
-        let conversionDeadline = Date().addingTimeInterval(SnapshotPolicy.activeAppBudgetSec)
+        var remainingConversionBudgetSec = SnapshotPolicy.activeAppBudgetSec
         var results: [IosWindowSnapshot] = []
         results.reserveCapacity(candidates.count)
 
@@ -527,6 +529,17 @@ internal final class AppAndAlertObserver {
                     children: []
                 )
                 results.append(descriptor)
+                continue
+            }
+
+            // Respect global node and conversion budgets before issuing another per-window AX IPC,
+            // while using `continue` so subsequent non-matching windows still emit filtered placeholders.
+            if appState.nodeCount >= SnapshotPolicy.maxTreeNodes {
+                appState.recordTruncation(reason: "nodes")
+                continue
+            }
+            if remainingConversionBudgetSec <= 0 {
+                appState.recordTruncation(reason: "timeout")
                 continue
             }
 
@@ -565,14 +578,19 @@ internal final class AppAndAlertObserver {
                 continue
             }
 
-            if let convertedWin = snapshotEngine.convertSnapshot(
+            let convertStartUptime = ProcessInfo.processInfo.systemUptime
+            let winDeadline = Date().addingTimeInterval(max(0.0, remainingConversionBudgetSec))
+            let convertedWin = snapshotEngine.convertSnapshot(
                 winSnap,
                 depth: 0,
                 state: &appState,
-                deadline: conversionDeadline,
+                deadline: winDeadline,
                 parentWindowContextID: descriptor.windowContextID,
                 parentOwnerPid: descriptor.ownerPid ?? appOwnerPid
-            ) {
+            )
+            let convertElapsedSec = max(0.0, ProcessInfo.processInfo.systemUptime - convertStartUptime)
+            remainingConversionBudgetSec = max(0.0, remainingConversionBudgetSec - convertElapsedSec)
+            if let convertedWin {
                 descriptor.isFiltered = false
                 descriptor.root = convertedWin
                 if !convertedWin.frame.isEmpty {
@@ -583,6 +601,9 @@ internal final class AppAndAlertObserver {
         }
 
         if results.isEmpty {
+            if appState.truncation?.reason == "timeout" {
+                return []
+            }
             var fallbackState = SnapshotEngine.ConversionState()
             let fullWindows = try captureFullAppWindows(
                 for: active,

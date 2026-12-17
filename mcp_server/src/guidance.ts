@@ -21,7 +21,7 @@ function buildCoreSection(platform: TargetPlatform, visionConfigured: boolean): 
     ? "(`uiTree`, `findElements`, `waitTransient`, `screenshot`, `fastFindByImage`, `map.*`)"
     : "(`uiTree`, `findElements`, `waitTransient`, `screenshot`, `map.*`)";
   const clickRefBranch = isIos
-    ? "\n    | { ref: string; longPress?: boolean; timeoutMs?: number }"
+    ? "\n    | { ref: string; longPress?: boolean; timeoutMs?: number; offset?: [dx: number, dy: number] }"
     : "";
   const swipeWithinRefBranch = isIos ? " | { ref: string }" : "";
   const parseTreePreferTarget = isIos
@@ -30,43 +30,41 @@ function buildCoreSection(platform: TargetPlatform, visionConfigured: boolean): 
   const clickTargetTail = visionConfigured
     ? "\n    | FastFindResult,"
     : ",";
-  const windowFields = isIos
-    ? "{ id?, type, layer, bounds, focused, filtered, roots, find(pred), filter(pred), some(pred), every(pred) }"
-    : "{ type, layer, bounds, focused, roots, find(pred), filter(pred), some(pred), every(pred) }";
+  const windowFields =
+    "{ id?, type, layer, bounds, focused, filtered, roots, find(pred), filter(pred), some(pred), every(pred) }";
   const nodeWindowNote = isIos
     ? "(owning window, or `null` if a tree has no `[window ...]` header)"
-    : "(owning window or `null` in single-window trees)";
+    : "(owning window or `null` in single-window unfiltered trees)";
   const windowHeaderBullet = isIos
     ? "- `uiTree()` always emits `[window id=<windowId> type=<app|system|...> layer=N bounds=[x1,y1][x2,y2] focused? filtered?]` headers in descending Z-order (for both single-window and multi-window trees, with `Window` as the direct root node under each expanded window)."
-    : "- When multiple windows exist, `uiTree()` emits `[window type=<app|ime|system|...> layer=N bounds=[x1,y1][x2,y2] focused]` headers in descending Z-order.";
+    : "- Single-window unfiltered `uiTree()` dumps omit `[window ...]` headers; when multiple windows exist or `windows` is passed, `uiTree()` emits `[window id=<windowId> type=<app|ime|system|...> layer=N bounds=[x1,y1][x2,y2] focused? filtered?]` headers in descending Z-order.";
   const offscreenBoundsNote = isIos
     ? "(off-screen nodes report `[0,0][0,0]` and receive no `@eN` refs)"
     : "(off-screen nodes report `[0,0][0,0]`)";
-  const uiTreeSignatureLine = isIos
-    ? `tea.uiTree(opts?: { includeSystemUi?: boolean; includeInvisible?: boolean; windows?: string[] }): Promise<{ ${fgField}: string | null; tree: string; savedPath: string }> // saved to runs/<id>/trees/; consecutive reads without an intervening UI-mutating action are spaced >= 500ms apart (auto-delayed); default omits invisible/off-screen nodes; see iOS section for \`windows\` filtering`
-    : `tea.uiTree(opts?: { includeSystemUi?: boolean; includeInvisible?: boolean }): Promise<{ ${fgField}: string | null; tree: string; savedPath: string }> // saved to runs/<id>/trees/; consecutive reads without an intervening UI-mutating action are spaced >= 500ms apart (auto-delayed); default omits invisible/off-screen nodes`;
+  const uiTreeSignatureLine = `tea.uiTree(opts?: { includeSystemUi?: boolean; includeInvisible?: boolean; windows?: string[] }): Promise<{ ${fgField}: string | null; tree: string; savedPath: string }> // saved to runs/<id>/trees/; omits invisible/off-screen nodes by default; pass windows to capture specific window IDs`;
   const transientScope = isIos
     ? "OS-level transient system notification banners"
     : "OS-level transient system toasts and notifications";
-  const selectorAutoWaitNote =
-    "Selector actions (`tea.click(selector)` defaults to `0ms` with no retry, extendable up to `500ms` via `timeoutMs`; out-of-range values fail with `invalid_argument`; `swipe({ within })` resolves the container before dispatching) and `openApp` / `openUrl` / `typeText` wait for dispatch completion (`typeText` never polls for focus).";
   return `# TEA Runtime API Reference
 
 ## Runtime Invariants
-1. **Single-route execution, zero implicit fallback**: Selector actions, coordinate/located clicks, text input (\`typeText\`), clipboard write (\`setClipboard\`), key presses (\`pressKey\`), swipe gestures (\`swipe\`), and screenshots each stay on one explicit mechanism without implicit cross-channel fallback or hidden multi-step macros. \`tea.typeText\` operates **only** on the currently focused input field, with zero implicit element lookup, click, focus polling, or clipboard fallback; focus the input explicitly via \`tea.click(...)\`, and call \`tea.setClipboard(text)\` or \`tea.pressKey(...)\` explicitly when needed (see platform rules below).
-2. **Pure observations, no auto-retry, no rollback**: Observation calls ${observationCalls} and local \`parseTree(...)\` never mutate UI state and never poll device events. All \`tea.*\` methods are async and never auto-retry. Earlier device actions are **not** rolled back on mid-script error or timeout; inspect current state before retrying.
-3. **Dispatched != Completed (wait >= 200ms before \`uiTree()\` or \`typeText()\`)**: Actions (\`openApp\`, \`openUrl\`, \`closeApp\`, \`click\`, \`typeText\`, \`setClipboard\`, \`swipe\`, \`pressKey\`) return \`{ dispatched: true, detail?, warning? }\` before UI updates and transition animations finish. Wait at least \`200ms\` (\`await new Promise((r) => setTimeout(r, 200))\`, or define a local \`settle\` helper as shown in the patterns below—\`settle\` is not a built-in global) after any action before calling \`uiTree()\` so you do not capture stale or mid-transition frames—and likewise wait \`>= 200ms\` after \`tea.click(...)\` on an input field before calling \`tea.typeText(...)\` so focus and keyboard state settle; if the tree still shows a heavily \`clipped\` root or an incomplete transition frame, wait briefly and re-read. Each \`tea_run_code\` call returns \`status\` (plus \`error\` on failure), a chronological \`timeline:\` merging device calls, \`inspect\` output, and device events, and a trailing \`<system-reminder>\` only on critical runtime events (see platform notes below), \`uiTree()\` throttling, or REPL reset.
-4. **Maximize safe multi-step execution & disciplined waits**: Inside a single \`tea_run_code\` call, batch as many consecutive actions, local branches, and observations as current information safely permits—return to the model only on unknown branches, unexpected state, errors, or confirmation gates. ${selectorAutoWaitNote} \`uiTree()\` reads the full hierarchy from the device and is expensive. Consecutive \`uiTree()\` calls without an intervening UI-mutating action are spaced at least 500ms apart, measured from the previous \`uiTree()\` call's return; an earlier call waits automatically before reading, \`timeline:\` labels the throttle delay, and a \`<system-reminder>\` notes the throttle event. Any successful UI-mutating action (every action except \`setClipboard\`) resets this timer so a post-action \`200ms\` \`setTimeout\` pause followed by \`uiTree()\` runs without penalty. Treat the 500ms throttle as a safety guardrail—never treat it as an implicit \`sleep\`. Avoid tight-polling \`uiTree()\`: after an action, wait \`>= 200ms\` for UI settle, then read the tree once to confirm the result; selector \`timeoutMs\` defaults to \`0ms\` and caps at \`500ms\` for brief micro-settle only. Keep waiting mechanisms strictly separated: use \`waitTransient(...)\` **only** for ${transientScope} (returns \`{ matched, timedOut, ... }\` without throwing on timeout so scripts can branch cleanly); for in-app async loading, transitions, or state convergence, use a deadline-based bounded conditional poll (e.g. \`5–15s\` total budget with explicit \`500–800ms\` \`setTimeout\` pauses between \`uiTree()\` checks), breaking immediately once the expected target, an error/empty state, or a blocking dialog appears. App windows, dialogs, permission prompts, the on-screen keyboard, and focused system panels are always included; pass \`{ includeSystemUi: true }\` only when you also need unfocused system bars/overlays (such as the status bar or navigation bar).
+1. **Single-route execution, zero implicit fallback**: Every action stays on one explicit mechanism with no hidden cross-channel fallback or multi-step macro. \`tea.typeText\` operates **only** on the currently focused input field (no element lookup, click, focus polling, or clipboard fallback); focus via \`tea.click(...)\`, and use \`tea.setClipboard(...)\` / \`tea.pressKey(...)\` explicitly when needed.
+2. **Pure observations, no auto-retry, no rollback**: Observation calls ${observationCalls} and \`parseTree(...)\` never mutate UI state or poll device events. All \`tea.*\` methods are async and never auto-retry; earlier actions are **not** rolled back on mid-script error or timeout—inspect current state before retrying.
+3. **Dispatched != Completed (wait \`>= 200ms\` before \`uiTree()\` or \`typeText()\`)**: Actions return \`{ dispatched: true, detail?, warning? }\` before UI updates/animations finish. Pause \`>= 200ms\` (\`await new Promise((r) => setTimeout(r, 200))\`, or define a local helper—\`settle\` is not a built-in global) after any action before \`uiTree()\` or \`typeText()\` (and \`500–800ms\` after inertial \`tea.swipe(...)\` on scrollable feeds, or use zero-inertia \`tea.scroll(...)\`). If the tree still shows a mid-transition/clipped frame, wait briefly and re-read. Each \`tea_run_code\` call returns \`status\` (plus \`error\` on failure), a chronological \`timeline:\`, and a trailing \`<system-reminder>\` only on critical runtime events, \`uiTree()\` throttling, multi-window hints, or REPL reset.
+4. **Batch safely & avoid rapid consecutive \`uiTree()\` calls**:
+   - Inside one \`tea_run_code\`, batch consecutive actions, local branches, and observations; return to the model only on unknown branches, unexpected state, errors, or confirmation gates.
+   - **Avoid tight-polling \`uiTree()\` (and rapid consecutive reads)**: Consecutive \`uiTree()\` calls with no UI-mutating action in between are spaced at least \`500ms apart\` (measured from the previous call's return; auto-delayed with a \`<system-reminder>\`) to avoid stalling the device accessibility service and flooding logs with duplicate snapshots. Reuse the last \`snap\` / \`parseTree(snap)\` instead of re-reading before each lookup (or call \`tea.click(selector)\` directly); every UI-mutating action (every action except \`setClipboard\`) resets this timer so post-action \`>= 200ms\` settle + \`uiTree()\` runs without penalty. Treat the 500ms guard as a safety guardrail, not an implicit sleep.
+   - **Keep waiting mechanisms separated**: Selector \`timeoutMs\` defaults to \`0ms\` with no retry, extendable up to \`500ms\` via \`timeoutMs\` for brief micro-settle only (out-of-range fails with \`invalid_argument\`). Use \`waitTransient(...)\` **only** for ${transientScope} (returns \`{ matched, timedOut, ... }\` without throwing). For in-app async loading or state convergence, run a deadline-based bounded conditional poll (\`5–15s\` budget, \`500–800ms\` \`setTimeout\` pauses between \`uiTree()\` checks), breaking on target, error/empty state, or blocker.
+   - **Window scope**: App windows, dialogs, permission prompts, on-screen keyboard, and focused system panels are included by default; pass \`{ includeSystemUi: true }\` only when you also need unfocused system bars/overlays (e.g. status bar, navigation bar).
 
 ## Worker Globals & Output (\`tea_run_code\`)
-- Top-level TS types are erased and top-level \`const\` / \`let\` / \`function\` / \`class\` bindings persist across calls (safe to re-declare; variables assigned before a mid-script error remain preserved). \`eval\`, \`new Function\`, \`import\`, \`export\`, \`enum\`, \`namespace\`, and top-level \`return\` are rejected. \`setTimeout\` / \`clearTimeout\` are available for bounded pauses when genuinely needed (active timers are cleared when a run ends).
-- Observation methods (\`uiTree\`, \`findElements\`, \`screenshot\`, ...) return results to the program only. Call \`inspect(...values)\` to display selected values; each call appears in \`timeline:\` at the moment it runs. \`inspect\` dispatches by runtime value type: \`string\` displays as-is (e.g. \`inspect(snap.tree)\` prints the compact tree directly); \`ScreenshotHandle\` objects (passed directly or nested in arrays, objects, Maps, or Sets) attach inline as images (handles work across turns in the same session) — passing \`shot.savedPath\` prints only a plain path string and does **not** attach an image; other JS values display as formatted data. Both \`uiTree()\` and \`screenshot()\` automatically save to \`runs/<id>/trees/\` and \`runs/<id>/shots/\` and log their paths in \`timeline:\` (zero pixel context cost for screenshots until inspected), so do not redundantly pass \`.savedPath\` to \`inspect\`. Use \`inspect(snap.tree)\` when you want to read the hierarchy, or \`parseTree(snap)\` when extracting specific fields. \`console.*\` output is shown the same way as text passed to \`inspect\`.
-- Synchronous \`parseTree(treeOrResult)\` parses a compact tree string or \`{ tree }\` into structured nested nodes (**\`.parent\`/\`.children\`/\`.depth\`/\`.window\` preserved**, \`.parent\` and \`.window\` non-enumerable): exposes \`.width\`, \`.height\`, \`.rotation\` (omitted when unknown), \`.windows\` (\`${windowFields}\`, empty when no \`[window ...]\` headers exist), \`.roots\`, node \`.window\` ${nodeWindowNote}, \`.bounds\` (\`.left/.top/.right/.bottom/.width/.height\` and tuple \`.center: [x, y]\`), \`.visible\`, \`.invisible\`, \`.offscreen\`, \`.offscreenDirection\` (omitted when absent), \`.clipped\`, \`.clippedEdges\`, common booleans (\`.disabled\`, \`.checked\`, \`.focused\`, \`.selected\`, \`.password\`), common metadata (\`.tag\`, \`.appId\`, \`.label\`, \`.text\`, \`.id\`, \`.hint\`), and \`.find(pred)\` / \`.filter(pred)\` / \`.some(pred)\` / \`.every(pred)\` on the tree, each window, and each node (plus platform-specific node fields documented below). \`.find()\` and \`.filter()\` traverse in **pre-order DFS**, so text-bearing document or wrapper containers match before inner controls; raw \`tea.click(node.bounds.center)\` also bypasses \`tea.click(selector)\`'s \`ambiguous\` multi-match warning and cross-window \`target_occluded\` guard—prefer ${parseTreePreferTarget}, or constrain \`tag\`/\`bounds\` (or inspect \`.filter(...)\`) before tapping raw coordinates.
+- Top-level TS types are erased and top-level \`const\` / \`let\` / \`function\` / \`class\` bindings persist across calls (safe to re-declare; bindings set before an error survive). \`eval\`, \`new Function\`, \`import\`, \`export\`, \`enum\`, \`namespace\`, and top-level \`return\` are rejected. \`setTimeout\` / \`clearTimeout\` are available (cleared when a run ends).
+- Observation methods return values to your script only; call \`inspect(...values)\` (or \`console.*\`) to print selected data into \`timeline:\`. \`inspect\` displays strings as-is (e.g. \`inspect(snap.tree)\`), attaches \`ScreenshotHandle\` objects inline as images (works nested in arrays/objects/Maps/Sets and across turns; passing \`shot.savedPath\` prints only text, not an image), and formats other JS values. Both \`uiTree()\` and \`screenshot()\` auto-save to \`runs/<id>/trees/\` and \`runs/<id>/shots/\` and log paths in \`timeline:\`—do not redundantly pass \`.savedPath\` to \`inspect\`.
+- Synchronous \`parseTree(treeOrResult)\` parses a compact tree string or \`{ tree }\` into nested nodes (\`.parent\`/\`.children\`/\`.depth\`/\`.window\` preserved; \`.parent\` and \`.window\` non-enumerable): \`.width\`, \`.height\`, \`.rotation\` (omitted when unknown), \`.windows\` (\`${windowFields}\`), \`.roots\`, node \`.window\` ${nodeWindowNote}, \`.bounds\` (\`.left/.top/.right/.bottom/.width/.height\`, \`.center: [x, y]\`), \`.visible\`, \`.invisible\`, \`.offscreen\`, \`.offscreenDirection\`, \`.clipped\`, \`.clippedEdges\`, booleans (\`.disabled\`, \`.checked\`, \`.focused\`, \`.selected\`, \`.password\`), metadata (\`.tag\`, \`.appId\`, \`.label\`, \`.text\`, \`.id\`, \`.hint\`), and \`.find(pred)\` / \`.filter(pred)\` / \`.some(pred)\` / \`.every(pred)\` on tree, windows, and nodes. Traversal is **pre-order DFS** (outer wrappers match before inner controls); prefer ${parseTreePreferTarget} over raw \`tea.click(node.bounds.center)\` (which bypasses \`ambiguous\` warnings and cross-window occlusion checks), or constrain \`tag\`/\`bounds\` first.
 
 ## UI Tree Annotations & Windows
-- \`uiTree()\` lines begin with \`[WxH rotation=R]\` (or \`[WxH]\` when orientation is unknown) in physical pixels (1:1 with \`screenshot()\` dimensions; \`R\` is clockwise rotation in degrees: \`0\` / \`90\` / \`180\` / \`270\`). By default, invisible and off-screen nodes are omitted cleanly; pass \`{ includeInvisible: true }\` to include them tagged \`invisible\` and/or \`offscreen\` / \`offscreen=<dir>\` ${offscreenBoundsNote}. Partially cropped on-screen controls carry directional \`clipped=bottom\` (or \`clipped=bottom,right\`, etc.). Compact trees omit \`scrollable\` attributes on all nodes; test with \`tea.swipe(...)\` when content is clipped or may extend past the viewport.
-${windowHeaderBullet}
-- Pass \`snap.tree\` directly to \`inspect(snap.tree)\` when reading the full hierarchy, or use \`parseTree(snap)\` when extracting specific fields (avoid text-only filters that strip unlabeled interactive icons). Every \`uiTree()\` snapshot is also saved to the file path logged in \`timeline:\`.
+- \`uiTree()\` starts with \`[WxH rotation=R]\` (or \`[WxH]\` when rotation is unknown) in physical pixels (1:1 with \`screenshot()\`; \`R\` = \`0\`/\`90\`/\`180\`/\`270\`). Each node line starts with a 0-indexed depth prefix \`d<N>\` and zero leading spaces (\`d0\` = window root, \`dN\` = child of nearest preceding \`d(N-1)\`; \`findElements()\` emits flat \`d0\` lines). Default omits invisible/off-screen nodes; pass \`{ includeInvisible: true }\` to include them tagged \`invisible\` / \`offscreen\` / \`offscreen=<dir>\` ${offscreenBoundsNote}. Cropped on-screen nodes carry directional \`clipped=bottom\` (etc.). Compact trees omit \`scrollable\` attributes on all nodes; test with \`tea.scroll(...)\` when content may extend past the viewport.
+${windowHeaderBullet} When multiple expanded layers exist, pass \`windows: ["w..."]\` to capture only the target window(s) and cut snapshot latency/size.
 
 ## Core \`tea.*\` Signatures (All \`tea.*\` methods are async)
 \`\`\`ts
@@ -74,71 +72,78 @@ ${windowHeaderBullet}
 type ActionResult = { dispatched: true; detail?: string; warning?: string };
 type ScreenshotHandle = { width: number; height: number; format: string; savedPath: string; };
 
-// Introspection (works before preflight without an active device session)
+// Introspection (works before preflight)
 tea.getCapabilities(): Promise<{
   platform: string | null; activeSession: boolean; ${currentFgField}: string | null;
   runDir: string | null; visionConfigured: boolean; supportedKeys: string[];
   supportsAppEntry: boolean; supportsInputAppend: boolean; supportsElementRef: boolean; methods: string[];
 }>
 
-// Applications & Navigation (common methods; see platform section for listApps/openApp)
-tea.openUrl(url: string | { url: string }): Promise<ActionResult> // wait >= 200ms before uiTree() so UI updates settle
-tea.closeApp(appId: string | { appId: string }): Promise<ActionResult> // wait >= 200ms before uiTree() so UI updates settle
+// Applications & Navigation (see platform section for listApps/openApp)
+tea.openUrl(url: string | { url: string }): Promise<ActionResult>
+tea.closeApp(appId: string | { appId: string }): Promise<ActionResult>
 
 // Observation (pure reads; see platform section for waitTransient)
 ${uiTreeSignatureLine}
 tea.findElements(selector: Selector & { includeSystemUi?: boolean; limit?: number }): Promise<{
   ${fgField}: string | null; matches: string; count: number;
-}> // returns { ${fgField}, matches: "", count: 0 } when 0 elements match without throwing element_not_found (still throws invalid_selector or element_index_out_of_range)
-tea.screenshot(): Promise<ScreenshotHandle> // saved to runs/<id>/shots/ (path auto-logged in timeline); pass the handle itself to inspect(shot) to attach the image, never shot.savedPath
+}> // returns { ${fgField}, matches: "", count: 0 } on 0 matches (still throws invalid_selector / element_index_out_of_range)
+tea.screenshot(): Promise<ScreenshotHandle> // pass handle itself to inspect(shot) to view image
 
-// Actions (see platform section for typeText and pressKey; wait >= 200ms after any action before uiTree())
+// Actions (wait >= 200ms before uiTree(); see platform section for typeText and pressKey)
 tea.click(
   target:
-    | (Selector & { includeSystemUi?: boolean; longPress?: boolean; timeoutMs?: number })${clickRefBranch}
+    | (Selector & { includeSystemUi?: boolean; longPress?: boolean; timeoutMs?: number; offset?: [dx: number, dy: number] })${clickRefBranch}
     | [x: number, y: number]
     | { x: number; y: number; unit?: "px" | "percent"; description?: string; longPress?: boolean; durationMs?: number; expectedWidth?: number; expectedHeight?: number }${clickTargetTail}
-  coordOpts?: { unit?: "px" | "percent"; description?: string; longPress?: boolean; durationMs?: number; expectedWidth?: number; expectedHeight?: number },
-): Promise<ActionResult> // wait >= 200ms before uiTree() so UI updates settle
-tea.setClipboard(textOrOpts: string | { text: string }): Promise<ActionResult> // writes text to the device clipboard only (no UI interaction); see platform section for pasting
+  coordOpts?: { unit?: "px" | "percent"; description?: string; longPress?: boolean; durationMs?: number; expectedWidth?: number; expectedHeight?: number }, // unit default "px" ("percent" is 0..100)
+): Promise<ActionResult>
+tea.setClipboard(textOrOpts: string | { text: string }): Promise<ActionResult> // clipboard write only (no UI interaction)
+tea.scroll(
+  opts:
+    | {
+        direction: "up" | "down" | "left" | "right"; // finger movement ("up" reveals below)
+        within?: Selector${swipeWithinRefBranch} | { left: number; top: number; right: number; bottom: number; unit?: "px" | "percent" };
+        distance?: number;   // 10..90 (% of container span, default 50)
+        durationMs?: number; // 50..2000 (default adaptive 350/550/800/900ms)
+        includeSystemUi?: boolean;
+      }
+    | { from: [number, number]; to: [number, number]; unit?: "px" | "percent"; durationMs?: number }, // unit default "px" ("percent" is 0..100); durationMs 50..2000
+): Promise<ActionResult> // steady zero-inertia scroll (holds briefly before lifting); default for lists/pages
 tea.swipe(
   opts:
     | {
-        direction: "up" | "down" | "left" | "right"; // finger movement direction ("up" reveals content below)
+        direction: "up" | "down" | "left" | "right"; // finger movement
         within?: Selector${swipeWithinRefBranch} | { left: number; top: number; right: number; bottom: number; unit?: "px" | "percent" };
-        distance?: number;   // 10..90 (% of container span, default 50)
-        durationMs?: number; // 50..5000 (default adaptive 350/550/800/900ms by pixel distance)
+        distance?: number;   // 10..90 (default 50)
+        durationMs?: number; // 50..1000 (default 250ms)
         includeSystemUi?: boolean;
       }
-    | {
-        from: [number, number];
-        to: [number, number];
-        unit?: "px" | "percent"; // default "px" ("percent" is 0..100)
-        durationMs?: number;     // 50..5000 (default adaptive by pixel distance)
-      },
-): Promise<ActionResult> // wait >= 200ms before uiTree() so UI updates settle
+    | { from: [number, number]; to: [number, number]; unit?: "px" | "percent"; durationMs?: number }, // unit default "px" ("percent" is 0..100); durationMs 50..1000
+): Promise<ActionResult> // fast natural-inertia flick (lifts immediately); use for carousels, dismiss/reveal, pull-to-refresh, or flings
 
 // App Map Queries (work before preflight; silent in timeline unless passed to inspect(res.report))
 tea.map.overview(opts?: { workspaceRoot?: string; project?: string; root?: string; maxDepth?: number; includeAudit?: boolean }): Promise<{ initialized: boolean; multiple?: boolean; projects?: Array<{ project: string; project_dir: string; app_id?: string }>; report: string; project?: string; project_dir?: string; page_count?: number; feature_count?: number; domain_count?: number; audit_errors?: number; audit_warnings?: number }>
-// map.inspect requires at least one of node | query | route | kind (\`node\` excludes query/route/kind; \`route\` excludes kind)
+// map.inspect requires >= 1 of node | query | route | kind (node excludes query/route/kind; route excludes kind)
 tea.map.inspect(opts: { workspaceRoot?: string; project?: string; node?: string; query?: string; route?: "page" | "layout" | "branch" | "modal" | "external"; kind?: "panel" | "section" | "overlay"; depth?: number; direction?: "in" | "out" | "both"; edgeTypes?: Array<"parent" | "nav" | "lateral" | "back" | "feature" | "domain" | "embed" | "index">; limit?: number }): Promise<{ project: string; app_id?: string; report: string }>
 tea.map.route(opts: { workspaceRoot?: string; project?: string; from: string; to: string; maxHops?: number; alternatives?: number; exclude?: string[] }): Promise<{ project: string; found?: boolean; already_at?: boolean; routes?: unknown[]; report: string }>
 \`\`\`
 
 ### Selector Rules
-- \`Selector\`: \`matchText\`, \`matchLabel\`, \`matchType\`, \`matchId\`, \`anchorText\` (pairs with another \`match*\` field to scope repeated rows/buttons without guessing \`matchIndex\`), \`matchIndex\` (0-based), \`matchMode?: "contains" | "exact" | "regex"\` (default \`"contains"\`).
-- Portable regex subset (\`matchMode: "regex"\`): literals, \`[]\`, \`()\`, \`|\`, quantifiers, \`^\`/\`$\`, ASCII \`\\d\`/\`\\w\`/\`\\s\`; lookarounds, backreferences, nested classes, \`&&\`, and possessive quantifiers are rejected.
-- **Deduplication & multi-match behavior**: Duplicate ghost nodes in the same window with identical element type, semantic text/label/id, and exact pixel bounds are deduplicated automatically. When a selector action (\`click\`, \`click({ ..., longPress: true })\`, or \`swipe({ within })\`) still matches multiple distinct elements and \`matchIndex\` is omitted, TEA acts on \`matchIndex=0\` by default and surfaces an \`ambiguous\` warning in \`ActionResult.warning\` and \`timeline:\` instead of throwing; when warned, narrow the selector (\`anchorText\`, \`matchId\`, \`matchLabel\`, \`matchType\`, \`matchMode: "exact"\`) or pass \`matchIndex\` if another target was intended (an explicit out-of-range \`matchIndex\` still throws \`element_index_out_of_range\`).
+- \`Selector\`: \`matchText\`, \`matchLabel\`, \`matchType\`, \`matchId\`, \`anchorText\` (pairs with another \`match*\` field to scope repeated rows), \`matchIndex\` (0-based), \`matchMode?: "contains" | "exact" | "regex"\` (default \`"contains"\`).
+- Portable regex subset: literals, \`[]\`, \`()\`, \`|\`, quantifiers, \`^\`/\`$\`, ASCII \`\\d\`/\`\\w\`/\`\\s\` (lookarounds, backreferences, nested classes, \`&&\`, and possessive quantifiers are rejected).
+- **Deduplication & multi-match**: Same-window ghost nodes with identical type, text/label/id, and pixel bounds auto-dedupe. If a selector action still matches multiple distinct nodes and \`matchIndex\` is omitted, TEA acts on \`matchIndex=0\` and surfaces an \`ambiguous\` warning in \`ActionResult.warning\` and \`timeline:\`; narrow the selector or pass \`matchIndex\` when another target was intended (out-of-range \`matchIndex\` throws \`element_index_out_of_range\`).
+- **Element click pixel offset (\`offset?: [dx, dy]\`)**: Optional on selector clicks${isIos ? " and `@eN` ref clicks" : ""} (including \`longPress: true\`; omitted = center). Shifts tap by \`[dx, dy]\` physical px from matched center (may fall outside the element's bounds, e.g. \`[0, -70]\`), rejects out-of-screen points without clamping, and still runs the cross-window occlusion guard.
 `;
 }
 
 const ANDROID_PLATFORM_SECTION = `
 ## Platform Specification: Android (\`platform: "android"\`)
-- **Identifiers & \`page\` format**: \`appId\` is the **Android package name** (e.g. \`"com.example.app"\`). \`matchType\` matches the Android widget class name (e.g. \`"android.widget.Button"\` or \`"Button"\`). \`page\` reports expanded \`pkg/FullActivity\` (e.g. \`"com.example.app/com.example.app.MainActivity"\`), and Activity transitions emit shortened \`page_changed\` events in \`timeline:\`.
-- **Android \`parseTree\` extra node fields**: In addition to common node fields, Android nodes expose \`.clickable\` (boolean), \`.longClickable\` (boolean), \`.checkable\` (boolean), \`.focusable\` (boolean), and \`.inputType\` (optional number).
-- **Android \`typeText\` semantics (focused-only)**: Performs a single immediate probe of the currently focused input and writes directly via Android accessibility \`ACTION_SET_TEXT\`—no selector lookup, no hidden click, and no focus polling. Default (\`append: false\`) replaces existing text (so \`tea.typeText("")\` clears atomically); \`{ append: true }\` appends to existing non-hint text. Fails immediately with \`no_focus\`, \`not_editable\`, or \`set_text_rejected\` without falling back to clipboard or host keys: click the field and wait \`>= 200ms\` before calling \`tea.typeText(...)\`, or when direct entry is rejected, focus the field, stage text via \`tea.setClipboard(text)\`, and chain \`tea.pressKey("paste")\`.
-- **Android clipboard paste**: \`tea.setClipboard(text)\` writes text to the device clipboard; while the target input is focused, chain \`tea.pressKey("paste")\` to paste.
-- **Android Diagnostics & Manual Input**: App Crash and ANR events automatically write \`crash-*.log\` / \`anr-*.log\` under \`runs/<id>/logs/\`, appear in \`timeline:\`, and emit a trailing \`<system-reminder>\`. Manual physical user interactions on the Android device (\`user_interaction\`) are passively collected during the session, recorded in \`timeline:\`, and emit a trailing \`<system-reminder>\` on the next \`tea_run_code\` return so you can re-verify potentially changed screen or app state.
+- **Identifiers & \`page\`**: \`appId\` = Android package name (e.g. \`"com.example.app"\`); \`matchType\` = widget class (e.g. \`"android.widget.Button"\` or \`"Button"\`); \`page\` = expanded \`pkg/FullActivity\` (e.g. \`"com.example.app/com.example.app.MainActivity"\`); Activity transitions emit shortened \`page_changed\` events.
+- **Extra \`parseTree\` node fields**: \`.clickable\`, \`.longClickable\`, \`.checkable\`, \`.focusable\` (booleans), and \`.inputType\` (optional number).
+- **Selective window capture (\`windows?: string[]\`)**: Multi-window or filtered dumps emit lifetime-scoped IDs \`id=w<windowId>\` (\`win.id\`, \`win.filtered\`). Passing \`windows: ["w..."]\` expands matching windows plus focused system windows (\`type=system\` + \`focused\`), skipping unrequested subtrees (\`[window id=w... filtered]\`). During Android modal \`Dialog\`s, Android OS exposes only the top modal window.
+- **\`typeText\` & clipboard paste**: Single immediate probe of the focused input via Android \`ACTION_SET_TEXT\` (no selector/click/polling). Default (\`append: false\`) replaces text (\`""\` clears atomically); \`{ append: true }\` appends. Fails immediately with \`no_focus\`, \`not_editable\`, or \`set_text_rejected\`—when rejected, focus the field, call \`tea.setClipboard(text)\`, and chain \`tea.pressKey("paste")\`.
+- **Diagnostics & manual input**: Crashes and ANRs write \`crash-*.log\` / \`anr-*.log\` under \`runs/<id>/logs/\`, log in \`timeline:\`, and emit a \`<system-reminder>\`. Manual physical interactions (\`user_interaction\`) emit a \`<system-reminder>\` on the next \`tea_run_code\` return.
 
 \`\`\`ts
 // Android-specific tea.* signatures
@@ -146,15 +151,15 @@ tea.listApps(opts?: { includeSystemApps?: boolean; query?: string }): Promise<{
   total: number; matched: number; query?: string;
   apps: Array<{ appId: string; name: string | null; entries?: string[] }>;
 }>
-tea.openApp(appIdOrOpts: string | { appId: string; entry?: string }, opts?: { entry?: string }): Promise<ActionResult> // wait >= 200ms before uiTree() so UI updates settle
+tea.openApp(appIdOrOpts: string | { appId: string; entry?: string }, opts?: { entry?: string }): Promise<ActionResult>
 tea.typeText(
   textOrOpts: string | { text: string; append?: boolean },
   opts?: { append?: boolean },
-): Promise<ActionResult> // focused input only (no selector/click/polling); default replaces ("" clears atomically), append: true appends; wait >= 200ms before uiTree() so UI updates settle
+): Promise<ActionResult> // focused input only; default replaces ("" clears), append: true appends
 tea.pressKey(
   key: "home" | "enter" | "backspace" | "paste" | "back" | "recents" | "notifications" | { key: "home" | "enter" | "backspace" | "paste" | "back" | "recents" | "notifications"; count?: number },
   opts?: { count?: number },
-): Promise<ActionResult> // wait >= 200ms before uiTree() so UI updates settle
+): Promise<ActionResult>
 tea.waitTransient(opts: {
   matchText: string;
   matchMode?: "contains" | "exact" | "regex"; // default "contains"
@@ -162,7 +167,7 @@ tea.waitTransient(opts: {
 }): Promise<
   | { matched: true; timedOut: false; kind: "toast" | "notification"; text: string; elapsedMs: number }
   | { matched: false; timedOut: true; elapsedMs: number }
-> // waits for system toast or notification events
+>
 \`\`\`
 `;
 
@@ -173,26 +178,22 @@ function buildIosPlatformSection(platform: IosPlatformVariant): string {
   const bullets = [
     ...(isDevice
       ? [
-          "- **Device prerequisites & lock screen (`device_locked`)**: Before `preflight`, the connected physical device must be paired, unlocked, with Developer Mode enabled and the helper signing identity trusted in device settings. If the screen is locked during `preflight` or runtime, operations fail explicitly with `device_locked` rather than acting blindly—unlock the device before continuing.",
+          "- **Device prerequisites & `device_locked`**: Physical device must be paired, unlocked, with Developer Mode enabled and helper signing trusted. Locked screen fails explicitly with `device_locked`.",
         ]
       : []),
-    '- **Identifiers & `app` format**: `appId` is the **iOS bundle ID** (bundle identifier, e.g. `"com.example.App"`). `matchType` matches the iOS element type name (e.g. `"Button"`, `"TextField"`, `"StaticText"`). `app` reports the foreground `bundleId` (e.g. `"com.apple.Preferences"`, or `null` when unavailable), and foreground app transitions emit `app_changed` events in `timeline:`.',
-    "- **Unified physical pixels & screenshots**: All coordinates, `parseTree` `.bounds`, `screenshot()` dimensions, `fastFindByImage` outputs, and `click` / `swipe` pixel coordinates use physical pixels (`px`), 1:1 with orientation-normalized JPEG screenshots.",
-    "- **iOS `uiTree`, `@eN` short refs, & `parseTree` structure**: Visible nodes emitted by `uiTree()` carry a leading short ref token after `- ` (e.g. `- @e9 Link text=\"Diamonds\" [798,315][1011,375]`). In addition to common node fields, iOS `parseTree` nodes expose `.ref` (e.g. `\"@e9\"`, omitted when absent) and `.value` (control value string such as switch/slider state), and `parseTree` windows expose `.id` (e.g. `\"w37384442\"`) and `.filtered` (`boolean`). `uiTree()` always emits `[window id=<windowId> type=app|system layer=N bounds=... focused? filtered?]` headers in descending Z-order (for both single-window and multi-window trees, with `Window` as direct root child under each expanded window), preserving the active app's non-empty native `UIWindow`s (including floating overlays and the on-screen keyboard window) alongside `SpringBoard` system overlays (alerts, permission prompts) as `[window id=... type=system ...]` blocks with native Z-order `layer`. Large hierarchies cap depth/nodes and append a `... truncated (...)` footer; when orientation is unknown, the tree header emits `[WxH]` and `parseTree` omits `.rotation`.",
-    "- **iOS selective window capture (`tea.uiTree({ includeSystemUi?, includeInvisible?, windows?: string[] })`, iOS-only)**: Omit `windows` to expand all visible windows and observe their `id`s. Pass a non-empty array of window IDs (e.g. `tea.uiTree({ windows: [\"w37384442\"] })`) to capture full hierarchies only for matching windows and skip subtree capture on the rest. Four boundaries apply: (1) **OS-level windows only** — filters independent native `UIWindow`s, not subviews inside one window; (2) **Blocking system alerts always auto-expand** — focused `SpringBoard` overlays (`type=system` + `focused`) always expand regardless of `windows`; (3) **Lifetime-scoped IDs** — a window `id` stays stable only during that window's lifetime (closed/recreated windows may receive new IDs); (4) **Filtered placeholders preserved** — unrequested windows still emit a single `[window id=... filtered]` header (`win.filtered === true`, empty `.roots`, zero `@eN` refs) so you can notice newly appeared or changed windows (and if all requested IDs have closed, live non-system windows emit `filtered` headers showing their current IDs).",
-    "- **iOS element-ref targeting (`tea.click({ ref: \"@e9\" })` & `tea.swipe({ direction, within: { ref: \"@e31\" } })`)**: Pass `{ ref: \"@e9\", longPress?: boolean, timeoutMs?: number }` to `tea.click(...)` to tap or long-press (`longPress: true`) an exact node from the latest `uiTree()` snapshot, or pass `within: { ref: \"@e31\" }` to `tea.swipe({ direction, ... })` to swipe within an exact container node, without writing a fuzzy selector or copying raw pixel bounds. `ref` must strictly match `\"@e<positive-int>\"` and cannot be combined with selector fields (`matchText`, `matchLabel`, `matchType`, `matchId`, `anchorText`, `matchIndex`, `matchMode`), `includeSystemUi`, or coordinates/rects—it automatically reuses the window scope of the latest `uiTree()` snapshot. Before dispatching, the device re-verifies the element's live validity, bounds, and occlusion via a single-element live probe; if the element disappeared or moved off-screen, it fails cleanly with `stale_element`—re-run `tea.uiTree()` to obtain fresh `@eN` refs.",
-    "- **Occlusion guard (`target_occluded`)**: Selector and `@eN` ref clicks (including `longPress: true`) verify live element liveness and cross-process / cross-window obstruction before dispatching, failing with `target_occluded` when another process (`SpringBoard` alerts/prompts, out-of-process keyboard) or a higher `UIWindow` (floating overlays, on-screen keyboard) covers the target; partially covered visible controls automatically tap an unobstructed visible point when available. `typeText` dispatches directly to the focused field and is exempt from `target_occluded`.",
-    '- **iOS `typeText` & `pressKey` dispatch semantics (focused-only)**: `tea.typeText` dispatches keyboard input directly to the currently focused input field (no selector, no auto-tap, no focus polling, no auto-clear; `append` and empty string `""` are rejected with `invalid_argument`). Like `tea.pressKey("enter" | "backspace")`, it is exempt from `app_not_ready` and `target_occluded`, only reports that the event was dispatched, and does **not** guarantee text was accepted or modified—focus the field with `tea.click(...)`, wait `>= 200ms`, call `tea.typeText(...)`, and observe via `uiTree()` / `screenshot()` after waiting to verify. To clear existing text, tap a clear button or call `tea.pressKey("backspace", { count })`.',
-    '- **Clipboard pasting via `tea.setClipboard`**: `tea.setClipboard(text)` writes text directly to the iOS `UIPasteboard` with zero UI side effects (no foreground switching; on physical devices iOS may restrict background pasteboard writes without failing the call). To paste into an input field, call `tea.setClipboard(text)`, then click or long-press (`longPress: true`) the target input to open the system edit menu and tap Paste (if the system shows an Allow Paste prompt, tap to allow), and observe via `uiTree()` / `screenshot()`.',
-    '- **iOS `pressKey`**: Supports `"home"`, `"enter"`, and `"backspace"` (unsupported keys fail with `unsupported_key`; use on-screen controls or edge swipes to navigate back).',
-    '- **iOS `openApp` cold-start & `tea.isAccessibilityReady(appIdOrOpts?)`**: `openApp(appId)` only dispatches app launch—returning `{ dispatched: true }` does **not** mean the app\'s accessibility service is immediately usable. Cold start can take from hundreds of milliseconds to several seconds (or longer on heavy/translated apps). Poll `tea.isAccessibilityReady(appId)` (or `{ appId }`) with the launched bundle ID—or call zero-arg `tea.isAccessibilityReady()` to check the current foreground app—until `ready === true` before calling `uiTree()`, `findElements()`, or selector/ref actions (`click(selector)`, `click({ ref })`, `swipe({ within: selector | { ref } })`); each probe is lightweight (milliseconds, non-blocking) and does not trigger `uiTree()`\'s 500ms throttle. When `ready === false`, the result includes `elapsedMs` (ms since `openApp(appId)` launch, or since the first not-ready probe if `openApp` was not called), `remainingMs` (ms remaining before the current `tea_run_code` timeout), and a formatted `detail` showing both alongside the underlying reason so you can decide whether to keep waiting or hand off early. `uiTree()`, `findElements()`, and selector/ref actions always inspect the current foreground app and fail fast with `app_not_ready` if its accessibility service is not ready yet, while `screenshot()`, coordinate `click([x, y])`, `typeText`, `pressKey`, `closeApp`, and `openUrl` remain usable during launch. Note that `ready === true` means accessibility is ready for non-blocking tree inspection—not necessarily that in-app business content or network loading has completed (if the first `uiTree()` after readiness still shows an empty launch shell, run a short bounded conditional poll until real content renders).',
-    '- **iOS `waitTransient`**: Monitors system notification banners (`kind: "notification"`). Custom in-app toast views appear in the regular UI hierarchy—inspect them via `uiTree()` / `findElements()`.',
+    '- **Identifiers & `app`**: `appId` = iOS bundle ID (e.g. `"com.example.App"`); `matchType` = element type (e.g. `"Button"`, `"TextField"`, `"StaticText"`); `app` = foreground `bundleId` (or `null`); transitions emit `app_changed`. All coordinates and `screenshot()` (orientation-normalized JPEG) use unified physical pixels (`px`).',
+    '- **Short refs (`@eN`), `UIWindow`s & extra `parseTree` fields**: Visible `uiTree()` nodes carry `@eN` right after `d<N>` (e.g. `d3 @e9 Link text="Diamonds" [798,315][1011,375]`). Extra node fields: `.ref` (`"@e9"`), `.value`; windows expose `.id` (`"w37384442"`) and `.filtered`. Trees preserve active app native `UIWindow`s (including floating overlays and keyboard) alongside `SpringBoard` overlays (`type=system`). Large trees cap depth/nodes with a `... truncated (...)` footer.',
+    '- **Selective window capture (`windows?: string[]`)**: Omit `windows` to expand all visible windows; pass `["w..."]` to capture only matching windows. Boundaries: (1) **OS-level windows only** (native `UIWindow`s, not subviews); (2) **Blocking system alerts always auto-expand** (`SpringBoard` `type=system` + `focused`); (3) **Lifetime-scoped IDs** (closed/recreated windows may get new IDs); (4) **Filtered placeholders preserved** (`[window id=... filtered]`, `win.filtered === true`, empty `.roots`, zero `@eN` refs).',
+    '- **Element-ref targeting (`{ ref }`)**: Pass `{ ref: "@e9", longPress?, timeoutMs?, offset? }` to `tea.click(...)` or `within: { ref: "@e31" }` to `tea.scroll` / `tea.swipe` (cannot mix with selector fields, `includeSystemUi`, or coordinates; reuses latest `uiTree()` window scope). Live-verified before dispatch; missing/off-screen elements fail with `stale_element` (re-run `tea.uiTree()`).',
+    '- **Occlusion guard (`target_occluded`)**: Selector and `@eN` clicks verify liveness and cross-process / cross-window obstruction (`SpringBoard` alerts or higher `UIWindow`s). Partially covered controls auto-tap an unobstructed visible point unless a non-zero `offset` is given (which taps `center + offset` while still checking occlusion).',
+    '- **`typeText`, clipboard paste & `pressKey`**: `tea.typeText` dispatches keyboard input to the focused field only (no selector/tap/auto-clear; `""` and `append` rejected; exempt from `app_not_ready` / `target_occluded`; verify effect via `uiTree()` / `screenshot()`, clear via clear button or `pressKey("backspace", { count })`). `tea.setClipboard(text)` writes `UIPasteboard` with zero UI side effects; to paste, click or `longPress: true` the field and tap Paste (allow `Allow Paste` prompt if shown). `pressKey` supports `"home"`, `"enter"`, `"backspace"` (others throw `unsupported_key`).',
+    '- **Cold-start & `tea.isAccessibilityReady(appIdOrOpts?)`**: `openApp(appId)` dispatches launch only. Poll lightweight `tea.isAccessibilityReady(appId)` (or zero-arg for foreground app; does not trigger 500ms `uiTree()` pacing) until `ready === true` before `uiTree()` / `findElements()` / selector or ref actions (which fail fast with `app_not_ready`, while `screenshot()`, coordinate clicks, `typeText`, `pressKey`, `closeApp`, and `openUrl` remain usable). When `ready === false`, inspect `elapsedMs`, `remainingMs`, and `detail` to decide whether to continue waiting. If the first `uiTree()` after readiness is an empty launch shell, poll briefly for content.',
+    '- **`waitTransient` & Diagnostics**: `waitTransient` monitors system notification banners (`kind: "notification"`; custom in-app toasts appear in `uiTree()`). `.ips` Crash reports and Watchdog terminations (`0x8badf00d`) write `crash-*.log` / `watchdog-*.log` under `runs/<id>/logs/` and emit a `<system-reminder>`.',
     ...(!isDevice
       ? [
-          "- **Simulator keyboard state**: `tea.getCapabilities()` additionally returns `hardwareKeyboardConnected: boolean | null` (live read of whether the simulator's hardware-keyboard connection is enabled; `null` if unreadable).",
+          "- **Simulator keyboard state**: `tea.getCapabilities()` also returns `hardwareKeyboardConnected: boolean | null` (live hardware-keyboard connection state).",
         ]
       : []),
-    "- **iOS Diagnostics**: `.ips` Crash reports and Watchdog terminations (`0x8badf00d`) are collected automatically, write `crash-*.log` / `watchdog-*.log` under `runs/<id>/logs/`, appear in `timeline:`, and emit a trailing `<system-reminder>`.",
   ];
   return `
 ## Platform Specification: iOS (\`platform: "${platform}"\`)
@@ -204,19 +205,19 @@ tea.listApps(opts?: { includeSystemApps?: boolean; query?: string }): Promise<{
   total: number; matched: number; query?: string;
   apps: Array<{ appId: string; name: string | null }>;
 }>
-tea.openApp(appIdOrOpts: string | { appId: string }): Promise<ActionResult> // dispatches launch only (not immediately accessibility-ready); poll tea.isAccessibilityReady(appId) until ready === true before uiTree()/findElements()/selector actions
+tea.openApp(appIdOrOpts: string | { appId: string }): Promise<ActionResult> // dispatches launch only; poll tea.isAccessibilityReady(appId) until ready === true
 tea.isAccessibilityReady(appIdOrOpts?: string | { appId?: string }): Promise<{
   ready: boolean;
   app: string | null;
-  elapsedMs?: number;   // present when ready === false (ms since openApp launch or first not-ready probe)
-  remainingMs?: number; // present when ready === false (ms remaining before current tea_run_code timeout)
-  detail?: string;      // when ready === false, includes elapsed time, remaining timeout, and underlying reason
-}> // lightweight probe of the given bundle ID (or current foreground app when omitted); does not trigger uiTree() 500ms throttle
-tea.typeText(textOrOpts: string | { text: string }): Promise<ActionResult> // focused input only (no selector/tap/auto-clear; empty string & append rejected; exempt from app_not_ready/target_occluded); wait >= 200ms before uiTree() so UI updates settle
+  elapsedMs?: number;   // present when ready === false
+  remainingMs?: number; // present when ready === false (ms before current tea_run_code timeout)
+  detail?: string;      // elapsed time, remaining timeout, and reason
+}>
+tea.typeText(textOrOpts: string | { text: string }): Promise<ActionResult> // focused input only (empty string & append rejected)
 tea.pressKey(
   key: "home" | "enter" | "backspace" | { key: "home" | "enter" | "backspace"; count?: number },
   opts?: { count?: number },
-): Promise<ActionResult> // dispatches key event only; wait >= 200ms before uiTree() so UI updates settle
+): Promise<ActionResult>
 tea.waitTransient(opts: {
   matchText: string;
   matchMode?: "contains" | "exact" | "regex"; // default "contains"
@@ -224,7 +225,7 @@ tea.waitTransient(opts: {
 }): Promise<
   | { matched: true; timedOut: false; kind: "notification"; text: string; elapsedMs: number }
   | { matched: false; timedOut: true; elapsedMs: number }
-> // monitors system notification banners only
+>
 \`\`\`
 `;
 }
@@ -237,36 +238,17 @@ const PLATFORM_GUIDANCE: Record<TargetPlatform, string> = {
 
 const VISION_CONFIGURED_GUIDANCE = `
 ## Sub-Second Visual Localization (\`tea.fastFindByImage\`)
-- **Latency anchor**: Calling \`tea.fastFindByImage(...)\` inside \`tea_run_code\` takes **<1s** with **zero raw-image context cost**; returning a screenshot via \`inspect(shot)\` and waiting for a full main-model turn takes **20–60s**.
-- **4 high-value scenarios (use proactively)**:
-  1. **Missing-tree / custom-drawn precise clicks** (video controls, canvas/map/chart buttons, floating icons): replace eyeball pixel estimation from a downscaled screenshot with exact pixel \`center\` + \`box\` consumed directly by \`tea.click(found)\`.
-  2. **Disambiguating duplicate or unlabeled icons** in the UI tree: pass a concise visual + positional English description (e.g. \`"three-dot menu icon at top-right of the video player"\`).
-  3. **Transient timing windows & in-script multi-step continuation**: when controls auto-hide in 2–3s (player HUD, hover overlays) or when chaining tap -> locate -> tap inside one \`tea_run_code\` call without breaking back to the main model.
-  4. **Bounded visual polling / existence checks**: poll \`screenshot()\` + \`fastFindByImage(...)\` inside a bounded JS loop (e.g. waiting for a visual-only badge/spinner/control) without flooding context with screenshots.
-- **3 anti-misuse boundaries (do NOT use)**:
-  1. The UI tree already has a clear, unique, stable selector -> use \`tea.click(selector)\` / \`parseTree(...)\` directly.
-  2. You need to understand a full screen layout, read dense text/numbers, judge design quality, or pick archive reference shots -> use \`inspect(shot)\`.
-  3. \`fastFindByImage\` returns \`present: false\` or \`refused: true\` -> do **not** blind-retry the same wording; immediately pass the same \`shot\` to \`inspect(shot)\` for main-model takeover.
+- **Latency**: \`tea.fastFindByImage(...)\` runs in **<1s** with zero raw-image context cost vs **20–60s** for a full \`inspect(shot)\` main-model turn.
+- **Use proactively for**: (1) missing-tree/custom-drawn controls (video/canvas/map/floating icons — pass result directly to \`tea.click(found)\`); (2) disambiguating unlabeled/duplicate icons via concise English visual + positional description; (3) auto-hiding HUDs or in-script \`tap -> locate -> tap\` chains; (4) bounded visual polling loops.
+- **Do NOT use when**: (1) UI tree already has a clear selector; (2) full-screen layout/dense-text reading or archive shot selection is needed (use \`inspect(shot)\`); (3) a call returned \`present: false\` or \`refused: true\` — pass the same \`shot\` to \`inspect(shot)\` instead of blind-retrying.
 \`\`\`ts
-// Shorthand (single target)
 tea.fastFindByImage(
   shot: ScreenshotHandle,
   target: string, // concise literal positive English description
   opts?: { minPresenceProbability?: number }, // 0.01..1.0, default 0.75
 ): Promise<FastFindResult>
-
-// Object form (single target or 1..8 named targets located in parallel on the same shot)
-tea.fastFindByImage(opts: {
-  shot: ScreenshotHandle;
-  target: string;
-  minPresenceProbability?: number;
-}): Promise<FastFindResult>
-
-tea.fastFindByImage(opts: {
-  shot: ScreenshotHandle;
-  targets: Record<string, string>; // 1..8 named targets
-  minPresenceProbability?: number;
-}): Promise<Record<string, FastFindResult>>
+tea.fastFindByImage(opts: { shot: ScreenshotHandle; target: string; minPresenceProbability?: number }): Promise<FastFindResult>
+tea.fastFindByImage(opts: { shot: ScreenshotHandle; targets: Record<string, string>; minPresenceProbability?: number }): Promise<Record<string, FastFindResult>> // 1..8 named targets in parallel
 
 type FastFindResult =
   | {
@@ -282,7 +264,7 @@ type FastFindResult =
 
 const VISION_UNCONFIGURED_GUIDANCE = `
 ## Visual Localization (\`tea.fastFindByImage\` Not Configured)
-- \`tea.fastFindByImage(...)\` is NOT configured in this environment and fails with \`vision_not_configured\`; do not call it. Use \`uiTree()\`, \`findElements()\`, \`inspect(await tea.screenshot())\`, and coordinate \`tea.click([x, y])\` / \`tea.swipe(...)\` instead.
+- \`tea.fastFindByImage(...)\` is NOT configured in this environment and fails with \`vision_not_configured\`; do not call it. Use \`uiTree()\`, \`findElements()\`, \`inspect(await tea.screenshot())\`, and coordinate \`tea.click([x, y])\` / \`tea.scroll(...)\` / \`tea.swipe(...)\` instead.
 `;
 
 function buildOrchestrationPatterns(platform: TargetPlatform, visionConfigured: boolean): string {
@@ -362,7 +344,7 @@ await settle(200);
 await tea.typeText("<text>");
 await settle(200);
 
-// 2A. Bounded scroll search with visible-text boundary fingerprint (swipe resets the 500ms throttle; wait >= 200ms before re-reading)
+// 2A. Bounded scroll search with visible-text boundary fingerprint (scroll stops with zero inertia and resets the 500ms throttle; wait >= 200ms before re-reading)
 let prevSig = "";
 for (let i = 0; i < 8; i += 1) {
   const tree = parseTree(snap);
@@ -370,7 +352,7 @@ for (let i = 0; i < 8; i += 1) {
   const sig = tree.filter((n) => n.visible && n.text).map((n) => n.text).join("|");
   if (sig === prevSig) break;
   prevSig = sig;
-  await tea.swipe({ direction: "up", distance: 55 });
+  await tea.scroll({ direction: "up", distance: 55 });
   await settle(250);
   snap = await tea.uiTree();
 }

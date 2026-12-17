@@ -26,6 +26,7 @@ public struct PlannedSwipe: Equatable, Sendable {
     public let y1: Int
     public let x2: Int
     public let y2: Int
+    public let holdEnd: Bool
 }
 
 /// Pure-Swift gesture validator and portrait-space pointer timeline planner.
@@ -34,11 +35,13 @@ public enum PointerGesturePlanner {
     public static let minClickDurationMs = 40
     public static let maxClickDurationMs = 10_000
     public static let minSwipeDurationMs = 50
-    public static let maxSwipeDurationMs = 5_000
-    public static let defaultSwipeDurationMs = 400
-    /// 180ms end-of-drag hold so `UIPanGestureRecognizer` terminal velocity drops to zero
-    /// and `UIScrollView` does not coast or swallow the subsequent tap.
-    public static let defaultSwipeEndHoldSec: Double = 0.18
+    public static let maxSwipeDurationMs = 1_000
+    public static let defaultSwipeDurationMs = 250
+    public static let maxScrollDurationMs = 2_000
+    public static let defaultScrollDurationMs = 400
+    /// 180ms end-of-drag hold for `scroll` (`hold_end: true`) so `UIPanGestureRecognizer`
+    /// terminal velocity drops to zero and `UIScrollView` does not coast or swallow the next tap.
+    public static let defaultScrollEndHoldSec: Double = 0.18
 
     public static func planTap(
         atScreenPt: IosPointPt,
@@ -163,19 +166,23 @@ public enum PointerGesturePlanner {
             rotation: rotation
         )
 
-        let durationSec = Double(min(maxSwipeDurationMs, max(minSwipeDurationMs, req.duration ?? defaultSwipeDurationMs))) / 1000.0
+        let holdEnd = req.hold_end ?? false
+        let defaultDurationMs = holdEnd ? defaultScrollDurationMs : defaultSwipeDurationMs
+        let maxDurationMs = holdEnd ? maxScrollDurationMs : maxSwipeDurationMs
+        let durationSec = Double(min(maxDurationMs, max(minSwipeDurationMs, req.duration ?? defaultDurationMs))) / 1000.0
         let distancePt = hypot(endPortrait.x - startPortrait.x, endPortrait.y - startPortrait.y)
+        let endHoldSec = holdEnd ? defaultScrollEndHoldSec : 0.0
 
         let plan = distancePt >= 1.0
             ? PointerGesturePlan(
                 startPt: startPortrait,
                 endPt: endPortrait,
-                liftOffsetSec: durationSec + defaultSwipeEndHoldSec,
+                liftOffsetSec: durationSec + endHoldSec,
                 moveOffsetSec: durationSec
             )
             : PointerGesturePlan(startPt: startPortrait, endPt: nil, liftOffsetSec: durationSec, moveOffsetSec: nil)
 
-        return PlannedSwipe(plan: plan, x1: x1, y1: y1, x2: x2, y2: y2)
+        return PlannedSwipe(plan: plan, x1: x1, y1: y1, x2: x2, y2: y2, holdEnd: holdEnd)
     }
 
     private static func toPortraitPt(

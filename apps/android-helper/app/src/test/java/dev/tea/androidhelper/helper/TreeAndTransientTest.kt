@@ -116,13 +116,13 @@ class TreeAndTransientTest {
             roots = mutableListOf(save, moreOptions, list),
             includeInvisible = false,
         )
-        assertTrue(rendered.startsWith("[1080x2400 rotation=0]\n- Button "))
+        assertTrue(rendered.startsWith("[1080x2400 rotation=0]\nd0 Button "))
         assertFalse(rendered.contains("[transient:"))
         assertFalse(rendered.contains("package="))
         assertFalse(rendered.contains("content-desc="))
-        assertTrue(rendered.contains("""- Button app-id="com.example.app" text="保存" id="com.example.app:id/btn_save" clickable disabled [900,80][1040,160]"""))
-        assertTrue(rendered.contains("""- ImageButton app-id="com.example.app" label="More options" clickable [980,180][1060,260]"""))
-        assertTrue(rendered.contains("""  - TextView text="Line 1\n\"Quoted\"" clickable [0,220][1080,360]"""))
+        assertTrue(rendered.contains("""d0 Button app-id="com.example.app" text="保存" id="com.example.app:id/btn_save" clickable disabled [900,80][1040,160]"""))
+        assertTrue(rendered.contains("""d0 ImageButton app-id="com.example.app" label="More options" clickable [980,180][1060,260]"""))
+        assertTrue(rendered.contains("""d1 TextView text="Line 1\n\"Quoted\"" clickable [0,220][1080,360]"""))
         assertFalse(rendered.contains("... off-screen"))
         assertFalse(rendered.contains("账号安全"))
         assertFalse(rendered.contains("退出登录"))
@@ -176,9 +176,9 @@ class TreeAndTransientTest {
             roots = mutableListOf(root),
             includeInvisible = true,
         )
-        assertTrue(expanded, expanded.contains("""  - TextView text="退出登录" clickable offscreen=below [0,0][0,0]"""))
-        assertTrue(expanded, expanded.contains("""  - TextView text="隐藏Tab" clickable invisible [0,200][500,320]"""))
-        assertTrue(expanded, expanded.contains("""  - TextView text="隐藏屏外项" invisible offscreen=right [0,0][0,0]"""))
+        assertTrue(expanded, expanded.contains("""d1 TextView text="退出登录" clickable offscreen=below [0,0][0,0]"""))
+        assertTrue(expanded, expanded.contains("""d1 TextView text="隐藏Tab" clickable invisible [0,200][500,320]"""))
+        assertTrue(expanded, expanded.contains("""d1 TextView text="隐藏屏外项" invisible offscreen=right [0,0][0,0]"""))
         assertFalse(expanded.contains("... off-screen"))
     }
 
@@ -606,10 +606,10 @@ class TreeAndTransientTest {
             roots = mutableListOf(root),
             includeInvisible = true,
         )
-        assertTrue(rendered.contains("- ViewGroup"))
+        assertTrue(rendered.contains("d0 ViewGroup"))
         assertFalse(rendered.contains("FrameLayout"))
         assertFalse(rendered.contains("LinearLayout"))
-        assertTrue(rendered.contains("""  - TextView text="下一步" clickable clipped [85,715][1183,851]"""))
+        assertTrue(rendered.contains("""d1 TextView text="下一步" clickable clipped [85,715][1183,851]"""))
     }
 
     @Test
@@ -742,17 +742,17 @@ class TreeAndTransientTest {
         )
 
         // TextView text="登录" at [100,500][980,620] appears ONCE in win2 and ONCE in win1 (ghost dropped -> total 2).
-        val targetLine = """- TextView text="登录" id="com.example.app:id/login" clickable [100,500][980,620]"""
-        assertEquals(2, rendered.lines().count { it.trim() == targetLine })
+        val targetLine = """d1 TextView text="登录" id="com.example.app:id/login" clickable [100,500][980,620]"""
+        assertEquals(2, rendered.lines().count { it == targetLine })
         // Hoisted non-duplicate child from dropped ghost node survives.
-        assertTrue(rendered.contains("""- ImageView label="badge" [920,510][960,550]"""))
+        assertTrue(rendered.contains("""d1 ImageView label="badge" [920,510][960,550]"""))
         // Distinct-position node with identical text survives.
-        assertTrue(rendered.contains("""- TextView text="登录" id="com.example.app:id/login" clickable [100,700][980,820]"""))
+        assertTrue(rendered.contains("""d1 TextView text="登录" id="com.example.app:id/login" clickable [100,700][980,820]"""))
         // Different widget class at identical bounds survives.
-        assertTrue(rendered.contains("""- Button text="登录" id="com.example.app:id/login" clickable [100,500][980,620]"""))
+        assertTrue(rendered.contains("""d1 Button text="登录" id="com.example.app:id/login" clickable [100,500][980,620]"""))
         // Off-screen empty-bounds nodes are not collapsed into each other under includeInvisible=true.
-        val offscreenLine = """- TextView text="更多" offscreen=below [0,0][0,0]"""
-        assertEquals(2, rendered.lines().count { it.trim() == offscreenLine })
+        val offscreenLine = """d1 TextView text="更多" offscreen=below [0,0][0,0]"""
+        assertEquals(2, rendered.lines().count { it == offscreenLine })
     }
 
     @Test
@@ -830,8 +830,8 @@ class TreeAndTransientTest {
             includeInvisible = false,
         )
         assertFalse(rendered.contains("[Icon]"))
-        assertTrue(rendered.contains("- ImageView [60,220][120,280]"))
-        assertTrue(rendered.contains("""- TextView text="Settings" [140,220][400,280]"""))
+        assertTrue(rendered.contains("d1 ImageView [60,220][120,280]"))
+        assertTrue(rendered.contains("""d1 TextView text="Settings" [140,220][400,280]"""))
     }
 
     @Test
@@ -889,9 +889,9 @@ class TreeAndTransientTest {
             includeInvisible = false,
         )
         assertFalse(rendered.contains("LinearLayout"))
-        assertTrue(rendered.contains("""  - RecyclerView id="com.example.app:id/feed" [0,100][1080,2200]"""))
-        assertTrue(rendered.contains("""    - FrameLayout selected [0,120][1080,260]"""))
-        assertTrue(rendered.contains("""      - TextView text="Item 1" [20,140][400,240]"""))
+        assertTrue(rendered.contains("""d1 RecyclerView id="com.example.app:id/feed" [0,100][1080,2200]"""))
+        assertTrue(rendered.contains("""d2 FrameLayout selected [0,120][1080,260]"""))
+        assertTrue(rendered.contains("""d3 TextView text="Item 1" [20,140][400,240]"""))
     }
 
     @Test
@@ -926,8 +926,8 @@ class TreeAndTransientTest {
         assertEquals(
             listOf(
                 "[1080x2400 rotation=90]",
-                """- LinearLayout app-id="com.example.app" id="com.example.app:id/card" clickable [20,200][1060,420]""",
-                """- TextView app-id="com.example.app" text="退出登录" clickable offscreen=below [0,0][0,0]""",
+                """d0 LinearLayout app-id="com.example.app" id="com.example.app:id/card" clickable [20,200][1060,420]""",
+                """d0 TextView app-id="com.example.app" text="退出登录" clickable offscreen=below [0,0][0,0]""",
             ).joinToString("\n"),
             rendered,
         )
@@ -952,7 +952,7 @@ class TreeAndTransientTest {
             roots = mutableListOf(root),
             includeInvisible = false,
         )
-        assertEquals(2, rendered.lines().count { it.trim() == "- ImageView [40,40][120,120]" })
+        assertEquals(2, rendered.lines().count { it == "d1 ImageView [40,40][120,120]" })
     }
 
     @Test
@@ -1001,7 +1001,183 @@ class TreeAndTransientTest {
             roots = mutableListOf(root),
             includeInvisible = true,
         )
-        assertTrue("Expected bare offscreen token when direction is null:\n$withInv", withInv.contains("""- TextView text="Bare Offscreen" offscreen [0,0][0,0]"""))
-        assertTrue("Expected unmeasured 0x0 node emitted under includeInvisible=true:\n$withInv", withInv.contains("""- TextView text="Unmeasured" [0,0][0,0]"""))
+        assertTrue("Expected bare offscreen token when direction is null:\n$withInv", withInv.contains("""d1 TextView text="Bare Offscreen" offscreen [0,0][0,0]"""))
+        assertTrue("Expected unmeasured 0x0 node emitted under includeInvisible=true:\n$withInv", withInv.contains("""d1 TextView text="Unmeasured" [0,0][0,0]"""))
+    }
+
+    @Test
+    fun `ghost deduplication separates invisible and visible nodes at identical bounds under includeInvisible`() {
+        val shared = BoundsBox(100, 400, 980, 520)
+        val root = node(
+            fullClass = "android.widget.FrameLayout",
+            bounds = BoundsBox(0, 0, 1080, 2400),
+            children = listOf(
+                node(
+                    fullClass = "android.widget.TextView",
+                    text = "唱歌",
+                    id = "com.example.app:id/tab_sing",
+                    clickable = true,
+                    visibleToUser = false,
+                    bounds = shared,
+                ),
+                node(
+                    fullClass = "android.widget.TextView",
+                    text = "唱歌",
+                    id = "com.example.app:id/tab_sing",
+                    clickable = true,
+                    visibleToUser = true,
+                    bounds = shared,
+                ),
+                // Second identical invisible ghost still collapses against the first invisible node.
+                node(
+                    fullClass = "android.widget.TextView",
+                    text = "唱歌",
+                    id = "com.example.app:id/tab_sing",
+                    clickable = true,
+                    visibleToUser = false,
+                    bounds = shared,
+                ),
+            ),
+        )
+        val rendered = TreeDumper.renderPreparedTree(
+            width = 1080,
+            height = 2400,
+            rotation = 0,
+            roots = mutableListOf(root),
+            includeInvisible = true,
+        )
+        val visibleLine = """d1 TextView text="唱歌" id="com.example.app:id/tab_sing" clickable [100,400][980,520]"""
+        val invisibleLine = """d1 TextView text="唱歌" id="com.example.app:id/tab_sing" clickable invisible [100,400][980,520]"""
+        assertEquals("Visible node must not be shadowed by earlier invisible node:\n$rendered", 1, rendered.lines().count { it == visibleLine })
+        assertEquals("Duplicate invisible nodes still collapse:\n$rendered", 1, rendered.lines().count { it == invisibleLine })
+    }
+
+    @Test
+    fun `assignStableWindowIds maps window ids stably with fallback and collision disambiguation`() {
+        val box = BoundsBox(0, 0, 1080, 2400)
+        val metas = listOf(
+            WindowMeta("app", 22, box, focused = true),
+            WindowMeta("app", 1, box, focused = false),
+            WindowMeta("system", 30, BoundsBox(0, 0, 1080, 100), focused = false),
+            WindowMeta("system", 30, BoundsBox(0, 2300, 1080, 2400), focused = false),
+            WindowMeta("ime", 25, BoundsBox(0, 1500, 1080, 2400), focused = false),
+        )
+        val assigned = TreeDumper.assignStableWindowIds(metas, listOf(42, 17, -1, -1, 42))
+        assertEquals(listOf("w42", "w17", "w_system_30", "w_system_30_2", "w42_2"), assigned.map { it.id })
+    }
+
+    @Test
+    fun `shouldExpandWindow auto-expands focused system windows and filters non-matching windows`() {
+        val box = BoundsBox(0, 0, 1080, 2400)
+        val appPopup = WindowMeta("app", 22, box, focused = true, id = "w22")
+        val appMain = WindowMeta("app", 1, box, focused = false, id = "w1")
+        val ime = WindowMeta("ime", 25, box, focused = false, id = "w25")
+        val focusedSys = WindowMeta("system", 40, box, focused = true, id = "w40")
+        val statusBar = WindowMeta("system", 30, box, focused = false, id = "w30")
+
+        // No filter -> expand all.
+        assertTrue(TreeDumper.shouldExpandWindow(appPopup, null))
+        assertTrue(TreeDumper.shouldExpandWindow(appMain, null))
+        assertTrue(TreeDumper.shouldExpandWindow(ime, null))
+        assertTrue(TreeDumper.shouldExpandWindow(focusedSys, null))
+        assertTrue(TreeDumper.shouldExpandWindow(statusBar, null))
+
+        // Filter targeting w1 -> expands w1 and focusedSys only.
+        val filter = setOf("w1")
+        assertFalse(TreeDumper.shouldExpandWindow(appPopup, filter))
+        assertTrue(TreeDumper.shouldExpandWindow(appMain, filter))
+        assertFalse(TreeDumper.shouldExpandWindow(ime, filter))
+        assertTrue(TreeDumper.shouldExpandWindow(focusedSys, filter))
+        assertFalse(TreeDumper.shouldExpandWindow(statusBar, filter))
+    }
+
+    @Test
+    fun `window entries emit stable id headers for multi-window and filtered dumps while keeping single-window header-free`() {
+        val screen = BoundsBox(0, 0, 1268, 2756)
+        val popupBounds = BoundsBox(120, 900, 1148, 1600)
+        val mainMeta = WindowMeta("app", 1, screen, focused = false, id = "w101")
+        val popupMeta = WindowMeta("app", 22, popupBounds, focused = true, id = "w205")
+
+        val mainRoot = node(
+            fullClass = "android.widget.FrameLayout",
+            bounds = screen,
+            windowMeta = mainMeta,
+            children = listOf(node(text = "主页面", bounds = BoundsBox(40, 200, 400, 280))),
+        )
+        val popupRoot = node(
+            fullClass = "android.widget.FrameLayout",
+            bounds = popupBounds,
+            windowMeta = popupMeta,
+            children = listOf(node(text = "退出房间", bounds = BoundsBox(200, 1100, 600, 1200))),
+        )
+
+        // Single window without filter -> no window header.
+        val singleUnfiltered = TreeDumper.renderPreparedWindowEntries(
+            width = 1268,
+            height = 2756,
+            rotation = 0,
+            entries = listOf(WindowDumpEntry(mainMeta, mainRoot)),
+            forceWindowHeaders = false,
+        )
+        assertFalse(singleUnfiltered.contains("[window "))
+        assertTrue(singleUnfiltered.contains("""text="主页面""""))
+
+        // Single window with explicit filter -> emits header with id.
+        val singleFilteredMatch = TreeDumper.renderPreparedWindowEntries(
+            width = 1268,
+            height = 2756,
+            rotation = 0,
+            entries = listOf(WindowDumpEntry(mainMeta, mainRoot)),
+            forceWindowHeaders = true,
+        )
+        assertTrue(singleFilteredMatch.contains("[window id=w101 type=app layer=1 bounds=[0,0][1268,2756]]\n"))
+
+        // Multi-window unfiltered -> emits id=w... headers for every window.
+        val multiUnfiltered = TreeDumper.renderPreparedWindowEntries(
+            width = 1268,
+            height = 2756,
+            rotation = 0,
+            entries = listOf(
+                WindowDumpEntry(popupMeta, popupRoot),
+                WindowDumpEntry(mainMeta, mainRoot),
+            ),
+            forceWindowHeaders = false,
+        )
+        assertTrue(multiUnfiltered.contains("[window id=w205 type=app layer=22 bounds=[120,900][1148,1600] focused]\n"))
+        assertTrue(multiUnfiltered.contains("[window id=w101 type=app layer=1 bounds=[0,0][1268,2756]]\n"))
+        assertTrue(multiUnfiltered.contains("""text="退出房间""""))
+        assertTrue(multiUnfiltered.contains("""text="主页面""""))
+
+        // Filtered dump -> non-matching window renders placeholder header only with `filtered`, zero children.
+        val filteredDump = TreeDumper.renderPreparedWindowEntries(
+            width = 1268,
+            height = 2756,
+            rotation = 0,
+            entries = listOf(
+                WindowDumpEntry(popupMeta, popupRoot),
+                WindowDumpEntry(mainMeta.copy(filtered = true), root = null),
+            ),
+            forceWindowHeaders = true,
+        )
+        assertTrue(filteredDump.contains("[window id=w205 type=app layer=22 bounds=[120,900][1148,1600] focused]\n"))
+        assertTrue(filteredDump.contains("""text="退出房间""""))
+        assertTrue(filteredDump.contains("[window id=w101 type=app layer=1 bounds=[0,0][1268,2756] filtered]"))
+        assertFalse(filteredDump.contains("主页面"))
+
+        // All windows filtered out (e.g. stale window ID) -> placeholder headers only, zero nodes.
+        val allFilteredDump = TreeDumper.renderPreparedWindowEntries(
+            width = 1268,
+            height = 2756,
+            rotation = 0,
+            entries = listOf(
+                WindowDumpEntry(popupMeta.copy(filtered = true), root = null),
+                WindowDumpEntry(mainMeta.copy(filtered = true), root = null),
+            ),
+            forceWindowHeaders = true,
+        )
+        assertTrue(allFilteredDump.contains("[window id=w205 type=app layer=22 bounds=[120,900][1148,1600] focused filtered]"))
+        assertTrue(allFilteredDump.contains("[window id=w101 type=app layer=1 bounds=[0,0][1268,2756] filtered]"))
+        assertFalse(allFilteredDump.contains("退出房间"))
+        assertFalse(allFilteredDump.contains("主页面"))
     }
 }

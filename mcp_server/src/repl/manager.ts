@@ -900,13 +900,20 @@ export class ReplManager {
       const minMs = scope.uiTreeThrottleMinIntervalMs;
       if (scope.uiTreeThrottleCount === 1) {
         reminders.push(
-          `uiTree() was throttled (minimum interval ${minMs}ms, waited ${scope.uiTreeThrottleTotalMs}ms); avoid back-to-back uiTree() calls.`,
+          `uiTree() was throttled (minimum interval ${minMs}ms between consecutive uiTree() calls with no UI action in between, waited ${scope.uiTreeThrottleTotalMs}ms). Avoid rapid consecutive uiTree() calls: reuse the last snap instead of re-reading before each lookup, and pause >= ${minMs}ms between polling checks.`,
         );
       } else {
         reminders.push(
-          `uiTree() was throttled ${scope.uiTreeThrottleCount} times (minimum interval ${minMs}ms, waited ${formatDelaySec(scope.uiTreeThrottleTotalMs)} total); avoid tight-polling uiTree().`,
+          `uiTree() was throttled ${scope.uiTreeThrottleCount} times (minimum interval ${minMs}ms between consecutive uiTree() calls with no UI action in between, waited ${formatDelaySec(scope.uiTreeThrottleTotalMs)} total). Avoid rapid consecutive uiTree() calls: reuse the last snap instead of re-reading before each lookup, and pause >= ${minMs}ms between polling checks.`,
         );
       }
+    }
+
+    for (const mw of scope.multiWindowNotices) {
+      const idsText = mw.windowIds.join(", ");
+      reminders.push(
+        `Multiple expanded windows were captured (${idsText}; ${mw.treeLines} lines, ${formatDurationSec(mw.durationMs)}). Capturing all layers increases snapshot latency and output size; when working within one layer, pass tea.uiTree({ windows: ["${mw.primaryWindowId}"] }) to capture only that window (blocking system alerts still auto-expand).`,
+      );
     }
 
     if (replState === "cleared" || priorStateCleared) {

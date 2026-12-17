@@ -2473,4 +2473,46 @@ describe("Android adapter parsers and guards", () => {
       adbSpy.mockRestore();
     }
   });
+
+  it("AndroidProvider.tree forwards windows query param and uses 10s budget only when includeInvisible is enabled", async () => {
+    const provider = new AndroidProvider("adb");
+    const conn: AndroidConnection = { serial: "SER-TREE", token: "TOK", port: 41901, sdkInt: 34 };
+    const seen: Array<{ endpointPath: string; budgetMs: number }> = [];
+    const reqSpy = vi
+      .spyOn(
+        provider as unknown as {
+          requestText: (
+            c: AndroidConnection,
+            endpointPath: string,
+            body: unknown | null,
+            budgetMs: number,
+          ) => Promise<string>;
+        },
+        "requestText",
+      )
+      .mockImplementation(async (_c, endpointPath, _body, budgetMs) => {
+        seen.push({ endpointPath, budgetMs });
+        return "[1080x2400 rotation=0]\n- View [0,0][1080,2400]";
+      });
+
+    try {
+      await provider.tree(conn, false);
+      await provider.tree(conn, true, { windows: ["w12", "w34"] });
+      await provider.tree(conn, false, { includeInvisible: true });
+      await provider.tree(conn, true, { includeInvisible: true, windows: ["w99"] });
+      await provider.tree(conn, false, { windows: [] });
+      await provider.tree(conn, false, { windows: ["  ", " w12 ", "w12", "w34 "] });
+
+      expect(seen).toEqual([
+        { endpointPath: "/tree", budgetMs: 6000 },
+        { endpointPath: "/tree?system=1&windows=w12,w34", budgetMs: 6000 },
+        { endpointPath: "/tree?invisible=1", budgetMs: 10_000 },
+        { endpointPath: "/tree?system=1&invisible=1&windows=w99", budgetMs: 10_000 },
+        { endpointPath: "/tree", budgetMs: 6000 },
+        { endpointPath: "/tree?windows=w12,w34", budgetMs: 6000 },
+      ]);
+    } finally {
+      reqSpy.mockRestore();
+    }
+  });
 });

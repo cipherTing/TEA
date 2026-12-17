@@ -1,4 +1,10 @@
 <resources>
     <string name="app_name">TEA Helper</string>
     <string name="accessibility_service_description">TEA Android Helper: reads UI hierarchy and performs automated test actions.</string>
+    <string name="main_brand_title">TEA</string>
+    <string name="main_badge">Mobile AI Testing MCP</string>
+    <string name="main_greeting">Come in for a cup of tea — your tests are in good hands.</string>
+    <string name="main_subtitle">TEA Helper runs automatically when your AI agent connects. No manual setup needed here.</string>
+    <string name="main_github_label">github.com/cipherTing/TEA ↗</string>
+    <string name="main_github_open_failed">No browser found to open https://github.com/cipherTing/TEA</string>
 </resources>

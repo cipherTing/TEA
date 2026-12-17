@@ -350,13 +350,25 @@ const parseCompactTree = (function () {
         continue;
       }
 
-      const nodeMatch = /^( *)-\s+(?:(@e[1-9]\d*)\s+)?(\S+)(?:\s+(.*))?$/.exec(line);
-      if (!nodeMatch) continue;
-
-      const depth = Math.floor(nodeMatch[1].length / 2);
-      const ref = nodeMatch[2];
-      const tag = nodeMatch[3];
-      const rest = nodeMatch[4] || "";
+      // Support active depth-prefix format ('d0 ', 'd1 ', ...) and legacy 2-space indented '- ' format.
+      const depthMatch = /^d(\d+)\s+(?:(@e[1-9]\d*)\s+)?(\S+)(?:\s+(.*))?$/.exec(trimmed);
+      let depth;
+      let ref;
+      let tag;
+      let rest;
+      if (depthMatch) {
+        depth = Number.parseInt(depthMatch[1], 10);
+        ref = depthMatch[2];
+        tag = depthMatch[3];
+        rest = depthMatch[4] || "";
+      } else {
+        const legacyMatch = /^( *)-\s+(?:(@e[1-9]\d*)\s+)?(\S+)(?:\s+(.*))?$/.exec(line);
+        if (!legacyMatch) continue;
+        depth = Math.floor(legacyMatch[1].length / 2);
+        ref = legacyMatch[2];
+        tag = legacyMatch[3];
+        rest = legacyMatch[4] || "";
+      }
 
       const scanned = scanCompactTokens(rest);
       const attrs = scanned.attrs;

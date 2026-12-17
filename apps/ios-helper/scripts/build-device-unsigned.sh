@@ -58,7 +58,7 @@ if [[ "${FORCE_REBUILD}" -eq 0 && -f "${IPA_PATH}" && -f "${SHA_PATH}" ]]; then
     "${IOS_HELPER_DIR}/scripts/ensure-wda.sh" \
     "${IOS_HELPER_DIR}/scripts/localize-runner.sh" \
     "${IOS_HELPER_DIR}/scripts/build-device-unsigned.sh" \
-    -type f \( -name '*.swift' -o -name '*.h' -o -name '*.m' -o -name '*.plist' -o -name '*.pbxproj' -o -name '*.xcscheme' -o -name '*.sh' -o -name '*.strings' \) \
+    -type f \( -name '*.swift' -o -name '*.h' -o -name '*.m' -o -name '*.plist' -o -name '*.pbxproj' -o -name '*.xcscheme' -o -name '*.sh' -o -name '*.strings' -o -name '*.png' -o -name '*.json' \) \
     -newer "${IPA_PATH}" -print -quit 2>/dev/null || true)"
   if [[ -z "${newer_sources}" ]] && (cd "${OUTPUT_DIR}" && shasum -a 256 -c "${SHA_PATH}" >/dev/null 2>&1); then
     echo "Using existing unsigned device IPA: ${IPA_PATH}"
@@ -131,6 +131,7 @@ WDA_BIN="${WDA_FW}/WebDriverAgentLib"
 for req_file in \
   "${RUNNER_BIN}" \
   "${APP_STAGE}/Info.plist" \
+  "${APP_STAGE}/Assets.car" \
   "${APP_STAGE}/en.lproj/InfoPlist.strings" \
   "${APP_STAGE}/zh-Hans.lproj/InfoPlist.strings" \
   "${APP_STAGE}/zh-Hant.lproj/InfoPlist.strings" \
@@ -142,6 +143,11 @@ for req_file in \
     exit 1
   fi
 done
+
+if ! /usr/libexec/PlistBuddy -c 'Print :CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconName' "${APP_STAGE}/Info.plist" >/dev/null 2>&1; then
+  echo "error: missing CFBundleIcons in ${APP_STAGE}/Info.plist" >&2
+  exit 1
+fi
 
 for bin in "${RUNNER_BIN}" "${XCTEST_BIN}" "${WDA_BIN}"; do
   lipo_info="$(lipo -info "${bin}")"

@@ -5,16 +5,44 @@ plugins {
   alias(libs.plugins.kotlin.serialization)
 }
 
+fun computeVersionCodeFromSemver(semver: String): Int {
+    val match = Regex("""^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$""").matchEntire(semver.trim())
+        ?: throw GradleException("Invalid TEA version '$semver': expected MAJOR.MINOR.PATCH.")
+    val major = match.groupValues[1].toInt()
+    val minor = match.groupValues[2].toInt()
+    val patch = match.groupValues[3].toInt()
+    if (minor > 99 || patch > 99) {
+        throw GradleException("TEA version '$semver' out of range for Android versionCode (minor/patch must be 0..99).")
+    }
+    val code = major * 10_000 + minor * 100 + patch
+    if (code <= 0 || code > 2_100_000_000) {
+        throw GradleException("Computed Android versionCode $code for '$semver' must be a positive 32-bit int.")
+    }
+    return code
+}
+
+val teaVersionNameRaw = providers.gradleProperty("teaVersionName").orNull?.trim()
+val teaVersionName = if (!teaVersionNameRaw.isNullOrEmpty()) {
+    teaVersionNameRaw
+} else {
+    val mcpPackageJsonText = providers.fileContents(
+        layout.projectDirectory.file("../../../mcp_server/package.json"),
+    ).asText.orNull
+    mcpPackageJsonText
+        ?.let { Regex(""""version"\s*:\s*"([^"]+)"""").find(it)?.groupValues?.get(1)?.trim() }
+        ?.takeIf { it.isNotEmpty() }
+        ?: throw GradleException(
+            "Unable to read default version from mcp_server/package.json; pass -PteaVersionName and -PteaVersionCode explicitly.",
+        )
+}
+
 val teaVersionCodeRaw = providers.gradleProperty("teaVersionCode").orNull?.trim()
 val teaVersionCode = if (teaVersionCodeRaw.isNullOrEmpty()) {
-    1
+    computeVersionCodeFromSemver(teaVersionName)
 } else {
     teaVersionCodeRaw.toIntOrNull()?.takeIf { it > 0 }
         ?: throw GradleException("Invalid -PteaVersionCode='$teaVersionCodeRaw': expected positive integer.")
 }
-
-val teaVersionNameRaw = providers.gradleProperty("teaVersionName").orNull?.trim()
-val teaVersionName = if (teaVersionNameRaw.isNullOrEmpty()) "1.0" else teaVersionNameRaw
 
 val requireReleaseSigning =
     providers.environmentVariable("TEA_REQUIRE_RELEASE_SIGNING").orNull?.trim().equals("true", ignoreCase = true)

@@ -1571,4 +1571,24 @@ describe("core stateless utilities", () => {
     expect(retryCalls).toBe(2);
     expect(retried.text).toBe("[1080x2400]");
   });
+
+  it("errorDetail advises disabling includeInvisible when uiTree times out with includeInvisible=true", () => {
+    const withInv = errorDetail(
+      { code: "timeout", message: "GET /tree?invisible=1 timed out after 10000ms." },
+      "uiTree",
+      undefined,
+      { includeInvisible: true },
+    );
+    expect(withInv).toContain("[timeout] op=uiTree");
+    expect(withInv).toContain("retry default `tea.uiTree()` without `includeInvisible: true`");
+
+    const defaultTree = errorDetail(
+      { code: "timeout", message: "GET /tree timed out after 6000ms." },
+      "uiTree",
+      undefined,
+      { includeInvisible: false },
+    );
+    expect(defaultTree).not.toContain("includeInvisible");
+    expect(defaultTree).toContain("retry this read in the same script");
+  });
 });

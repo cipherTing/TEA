@@ -26,6 +26,7 @@ import io.ktor.server.testing.testApplication
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
@@ -715,5 +716,95 @@ class HelperApiTest {
         assertEquals("""{"ok":true,"detail":"landed"}""", landing.bodyAsText())
         assertEquals(countBeforeLanding, activityCount)
         assertEquals(HelperCommand.Landing, executor.seen.last())
+    }
+
+    @Test
+    fun `tree parses windows query param and click endpoints forward optional offset_x and offset_y`() = testApplication {
+        TokenStore.set("t0")
+        application { helperApi(okExecutor) }
+
+        val treeWithWindows = client.get("/tree?system=1&invisible=1&windows=w12,%20w34%20,") {
+            header("X-Tea-Token", "t0")
+        }
+        assertEquals(HttpStatusCode.OK, treeWithWindows.status)
+
+        val treeBlankWindows = client.get("/tree?windows=%20,%20") {
+            header("X-Tea-Token", "t0")
+        }
+        assertEquals(HttpStatusCode.OK, treeBlankWindows.status)
+
+        val clickRes = client.post("/click_element") {
+            header("X-Tea-Token", "t0")
+            contentType(ContentType.Application.Json)
+            setBody("""{"selector":{"text":"唱歌"},"offset_x":0,"offset_y":-70}""")
+        }
+        assertEquals(HttpStatusCode.OK, clickRes.status)
+
+        val longPressRes = client.post("/long_press_element") {
+            header("X-Tea-Token", "t0")
+            contentType(ContentType.Application.Json)
+            setBody("""{"selector":{"text":"发言"},"duration_ms":800,"offset_x":12.5,"offset_y":-24}""")
+        }
+        assertEquals(HttpStatusCode.OK, longPressRes.status)
+
+        val treeRepeatedWindows = client.get("/tree?windows=w12&windows=w34") {
+            header("X-Tea-Token", "t0")
+        }
+        assertEquals(HttpStatusCode.OK, treeRepeatedWindows.status)
+
+        val swipeDefaultRes = client.post("/swipe") {
+            header("X-Tea-Token", "t0")
+            contentType(ContentType.Application.Json)
+            setBody("""{"x1":100,"y1":800,"x2":100,"y2":200}""")
+        }
+        assertEquals(HttpStatusCode.OK, swipeDefaultRes.status)
+
+        val scrollHoldRes = client.post("/swipe") {
+            header("X-Tea-Token", "t0")
+            contentType(ContentType.Application.Json)
+            setBody("""{"x1":100,"y1":800,"x2":100,"y2":200,"duration":450,"hold_end":true}""")
+        }
+        assertEquals(HttpStatusCode.OK, scrollHoldRes.status)
+
+        assertEquals(
+            listOf(
+                HelperCommand.DumpTree(includeSystem = true, includeInvisible = true, windowFilter = setOf("w12", "w34")),
+                HelperCommand.DumpTree(includeSystem = false, includeInvisible = false, windowFilter = null),
+                HelperCommand.ClickElement(selector = ElementSelector(text = "唱歌"), offsetX = 0f, offsetY = -70f),
+                HelperCommand.LongPressElement(
+                    selector = ElementSelector(text = "发言"),
+                    durationMs = 800L,
+                    offsetX = 12.5f,
+                    offsetY = -24f,
+                ),
+                HelperCommand.DumpTree(includeSystem = false, includeInvisible = false, windowFilter = setOf("w12", "w34")),
+                HelperCommand.Swipe(x1 = 100f, y1 = 800f, x2 = 100f, y2 = 200f, duration = null, holdEnd = false),
+                HelperCommand.Swipe(x1 = 100f, y1 = 800f, x2 = 100f, y2 = 200f, duration = 450L, holdEnd = true),
+            ),
+            okExecutor.seen,
+        )
+    }
+
+    @Test
+    fun `click_element and long_press_element map BAD_REQUEST to HTTP 400`() = testApplication {
+        TokenStore.set("t0")
+        val badRequestExecutor = CommandExecutor { command ->
+            when (command) {
+                is HelperCommand.ClickElement, is HelperCommand.LongPressElement ->
+                    throw HelperCommandException(ErrorCode.BAD_REQUEST, "Offset tap point is outside display.")
+                else -> SimpleResponse(detail = "ok")
+            }
+        }
+        application { helperApi(badRequestExecutor) }
+
+        for (endpoint in listOf("/click_element", "/long_press_element")) {
+            val res = client.post(endpoint) {
+                header("X-Tea-Token", "t0")
+                contentType(ContentType.Application.Json)
+                setBody("""{"selector":{"text":"Save"},"offset_x":5000,"offset_y":0}""")
+            }
+            assertEquals("POST $endpoint", HttpStatusCode.BadRequest, res.status)
+            assertTrue(res.bodyAsText().contains("\"bad_request\""))
+        }
     }
 }

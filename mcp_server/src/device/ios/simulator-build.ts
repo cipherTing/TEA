@@ -79,7 +79,7 @@ async function collectTrackedHelperSourceFiles(
   deps: FsOps,
   helperRoot: string,
 ): Promise<string[]> {
-  const trackedExts = [".swift", ".h", ".m", ".plist", ".pbxproj", ".strings"];
+  const trackedExts = [".swift", ".h", ".m", ".plist", ".pbxproj", ".strings", ".png", ".json"];
   const relSet = new Set<string>();
 
   const walkDir = async (dirPath: string): Promise<void> => {

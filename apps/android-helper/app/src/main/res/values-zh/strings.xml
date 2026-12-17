@@ -1,4 +1,10 @@
 <resources>
     <string name="app_name">TEA 助手</string>
     <string name="accessibility_service_description">TEA Android 助手：读取界面并执行自动化测试操作。</string>
+    <string name="main_brand_title">TEA</string>
+    <string name="main_badge">移动端 AI 测试 MCP</string>
+    <string name="main_greeting">进来喝杯茶吧，测试马上就好。</string>
+    <string name="main_subtitle">测试时由 AI Agent 自动唤醒与驱动，\n日常无需手动操作。</string>
+    <string name="main_github_label">github.com/cipherTing/TEA ↗</string>
+    <string name="main_github_open_failed">未找到浏览器，请手动访问 https://github.com/cipherTing/TEA</string>
 </resources>

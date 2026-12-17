@@ -443,7 +443,13 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
     ]) {
       expect(ref).toContain("tea.openUrl");
       expect(ref).toContain("tea.setClipboard");
+      expect(ref).toContain("tea.scroll(");
       expect(ref).toContain("tea.swipe(");
+      expect(ref).toContain("50..2000");
+      expect(ref).toContain("50..1000");
+      expect(ref).not.toContain("50..5000");
+      expect(ref).toContain("0-indexed depth prefix `d<N>`");
+      expect(ref).toContain('await tea.scroll({ direction: "up", distance: 55 });');
       expect(ref).toContain("parseTree(");
       expect(ref).toContain("setTimeout");
       expect(ref).toContain("unfocused system bars");
@@ -558,9 +564,10 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       expect(ref).toContain("page_changed");
       expect(ref).toContain("currentPage");
       expect(ref).toContain("snap.page");
-      expect(ref).toContain("[window type=<app|ime|system|...>");
-      expect(ref).not.toContain("windows?: string[]");
-      expect(ref).not.toContain("filtered");
+      expect(ref).toContain("[window id=<windowId> type=<app|ime|system|...>");
+      expect(ref).toContain("windows?: string[]");
+      expect(ref).toContain("offset?: [dx: number, dy: number]");
+      expect(ref).toContain("filtered");
       expect(ref).not.toContain("elapsedMs?: number");
       expect(ref).not.toContain("remainingMs?: number");
       expect(ref).not.toContain("readyDeadline");
@@ -628,9 +635,12 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       expect(ref).toContain("no longer present, visible, or of the same type");
       expect(ref).not.toContain("unchanged");
       expect(ref).toContain("@eN");
-      expect(ref).toContain("@e9");
+      expect(ref).toContain("d3 @e9");
+      expect(ref).not.toContain("- @e9");
       expect(ref).toContain("node.ref");
       expect(ref).toContain("{ ref: string");
+      expect(ref).toContain('unit default "px" ("percent" is 0..100)');
+      expect(ref).toContain("tea.scroll(");
       expect(ref).toContain("tea.isAccessibilityReady(appIdOrOpts?: string | { appId?: string })");
       expect(ref).toContain("tea.isAccessibilityReady(bundleId)");
       expect(ref).toContain("contentDeadline");
@@ -1232,7 +1242,7 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
                   name: "tea_run_code",
                   arguments: {
                     description: "Check capabilities and offline map overview",
-                    code: `const caps = await tea.getCapabilities();\nconst ov = await tea.map.overview({ workspaceRoot: ${JSON.stringify(tmp)}, includeAudit: true });\ninspect({ active: caps.activeSession, project: ov.project, pages: ov.page_count, hasV23Methods: caps.methods.includes("fastFindByImage") && caps.methods.includes("swipe") && caps.methods.includes("openUrl") && caps.methods.includes("setClipboard") && caps.methods.includes("pressKey") && !caps.methods.includes("paste") && !caps.methods.includes("fast") && !caps.methods.includes("swipeTo") && !caps.methods.includes("scrollUntilVisible") && !caps.methods.includes("backgroundApp") && !caps.methods.includes("eraseText") && !caps.methods.includes("parseTree") });`,
+                    code: `const caps = await tea.getCapabilities();\nconst ov = await tea.map.overview({ workspaceRoot: ${JSON.stringify(tmp)}, includeAudit: true });\ninspect({ active: caps.activeSession, project: ov.project, pages: ov.page_count, hasV23Methods: caps.methods.includes("fastFindByImage") && caps.methods.includes("scroll") && caps.methods.includes("swipe") && caps.methods.includes("openUrl") && caps.methods.includes("setClipboard") && caps.methods.includes("pressKey") && !caps.methods.includes("paste") && !caps.methods.includes("fast") && !caps.methods.includes("swipeTo") && !caps.methods.includes("scrollUntilVisible") && !caps.methods.includes("backgroundApp") && !caps.methods.includes("eraseText") && !caps.methods.includes("parseTree") });`,
                   },
                 },
               });

@@ -450,4 +450,221 @@ final class OcclusionCheckerTests: XCTestCase {
         XCTAssertEqual(back180.x, 100, accuracy: 0.001)
         XCTAssertEqual(back180.y, 200, accuracy: 0.001)
     }
+
+    func testResolveTapPointWithExplicitPixelOffsetSkipsVisiblePointValidatesBoundsAndChecksOcclusion() throws {
+        // Button at [300,2400][600,2460] px (100,800,100x20 pt @3x) on 1179x2556 px (393x852 pt).
+        // Default center is (450, 2430) px. Probe reports a different VisiblePoint (110, 805) pt = (330, 2415) px.
+        let probe = ElementProbeResult(
+            isValid: true,
+            isVisible: true,
+            visiblePointPt: IosPointPt(x: 110, y: 805),
+            framePt: IosRectPt(x: 100, y: 800, width: 100, height: 20),
+            pid: 100,
+            windowContextID: 1001
+        )
+
+        // 1. Explicit non-zero offset (0, -70) lands at (450, 2360) px (outside element box, inside screen)
+        //    and MUST NOT be overridden by VisiblePoint (330, 2415).
+        var observedHitPt: IosPointPt?
+        let shifted = try OcclusionChecker.resolveTapPoint(
+            probe: probe,
+            targetDescription: "StaticText text=\"唱歌\"",
+            targetOwnerPid: 100,
+            targetWindowContextID: 1001,
+            screenWidthPt: 393,
+            screenHeightPt: 852,
+            screenWidthPx: 1179,
+            screenHeightPx: 2556,
+            scale: 3.0,
+            isRef: true,
+            offsetPxX: 0,
+            offsetPxY: -70,
+            fetchOccluder: { pt in
+                observedHitPt = pt
+                return HitTestObservation(pid: 100, windowContextID: 1001, bundleId: "com.demo.app")
+            }
+        )
+        XCTAssertEqual(shifted.tapPxX, 450)
+        XCTAssertEqual(shifted.tapPxY, 2360)
+        XCTAssertEqual(observedHitPt?.x ?? -1, 450.0 / 3.0, accuracy: 0.01)
+        XCTAssertEqual(observedHitPt?.y ?? -1, 2360.0 / 3.0, accuracy: 0.01)
+
+        // 2. Explicit offset that lands on an occluding cross-process overlay still throws .targetOccluded.
+        XCTAssertThrowsError(
+            try OcclusionChecker.resolveTapPoint(
+                probe: probe,
+                targetDescription: "StaticText text=\"唱歌\"",
+                targetOwnerPid: 100,
+                targetWindowContextID: 1001,
+                screenWidthPt: 393,
+                screenHeightPt: 852,
+                screenWidthPx: 1179,
+                screenHeightPx: 2556,
+                scale: 3.0,
+                isRef: false,
+                offsetPxX: 0,
+                offsetPxY: -70,
+                fetchOccluder: { _ in
+                    HitTestObservation(pid: 200, windowContextID: 9001, bundleId: "com.apple.springboard")
+                }
+            )
+        ) { error in
+            let cmd = error as? HelperCommandError
+            XCTAssertEqual(cmd?.code, .targetOccluded)
+            XCTAssertTrue(cmd?.message.contains("(450,2360)") == true)
+        }
+
+        // 3. Explicit offset outside screen bounds throws .invalidArgument (never clamped).
+        XCTAssertThrowsError(
+            try OcclusionChecker.resolveTapPoint(
+                probe: probe,
+                targetDescription: "StaticText text=\"唱歌\"",
+                targetOwnerPid: 100,
+                targetWindowContextID: 1001,
+                screenWidthPt: 393,
+                screenHeightPt: 852,
+                screenWidthPx: 1179,
+                screenHeightPx: 2556,
+                scale: 3.0,
+                isRef: true,
+                offsetPxX: 0,
+                offsetPxY: 500
+            )
+        ) { error in
+            let cmd = error as? HelperCommandError
+            XCTAssertEqual(cmd?.code, .invalidArgument)
+            XCTAssertTrue(cmd?.message.contains("outside 1179x2556") == true)
+        }
+
+        // 4. Negative fractional offset pushing below 0 throws .invalidArgument.
+        XCTAssertThrowsError(
+            try OcclusionChecker.applyPixelOffset(
+                centerPxX: 0,
+                centerPxY: 100,
+                offsetPxX: -0.3,
+                offsetPxY: 0,
+                screenWidthPx: 1179,
+                screenHeightPx: 2556,
+                scale: 3.0
+            )
+        ) { error in
+            let cmd = error as? HelperCommandError
+            XCTAssertEqual(cmd?.code, .invalidArgument)
+            XCTAssertTrue(cmd?.message.contains("(-1,") == true)
+        }
+
+        // 5. Upper-edge rounding overflow (1178 + 0.6 -> rounded 1179 == screenWidthPx) throws .invalidArgument.
+        XCTAssertThrowsError(
+            try OcclusionChecker.applyPixelOffset(
+                centerPxX: 1178,
+                centerPxY: 100,
+                offsetPxX: 0.6,
+                offsetPxY: 0,
+                screenWidthPx: 1179,
+                screenHeightPx: 2556,
+                scale: 3.0
+            )
+        ) { error in
+            let cmd = error as? HelperCommandError
+            XCTAssertEqual(cmd?.code, .invalidArgument)
+        }
+
+        // 6. Numeric range overflow and non-finite offsets throw .invalidArgument.
+        for (ox, oy) in [(1e20, 0.0), (Double.nan, 0.0), (0.0, Double.infinity)] {
+            XCTAssertThrowsError(
+                try OcclusionChecker.applyPixelOffset(
+                    centerPxX: 500,
+                    centerPxY: 500,
+                    offsetPxX: ox,
+                    offsetPxY: oy,
+                    screenWidthPx: 1179,
+                    screenHeightPx: 2556,
+                    scale: 3.0
+                )
+            ) { error in
+                XCTAssertEqual((error as? HelperCommandError)?.code, .invalidArgument)
+            }
+        }
+        XCTAssertThrowsError(
+            try OcclusionChecker.resolveTapPoint(
+                probe: probe,
+                targetDescription: "StaticText text=\"唱歌\"",
+                targetOwnerPid: 100,
+                targetWindowContextID: 1001,
+                screenWidthPt: 393,
+                screenHeightPt: 852,
+                screenWidthPx: 1179,
+                screenHeightPx: 2556,
+                scale: 3.0,
+                isRef: true,
+                offsetPxX: Double.nan,
+                offsetPxY: 0
+            )
+        ) { error in
+            XCTAssertEqual((error as? HelperCommandError)?.code, .invalidArgument)
+        }
+
+        // 7. Unavailable display dimensions throw .displayMetricsUnavailable (matching PointerGesturePlanner).
+        for (sw, sh, sc) in [(0, 2556, 3.0), (1179, 0, 3.0), (1179, 2556, 0.0)] {
+            XCTAssertThrowsError(
+                try OcclusionChecker.applyPixelOffset(
+                    centerPxX: 100,
+                    centerPxY: 100,
+                    offsetPxX: 10,
+                    offsetPxY: 0,
+                    screenWidthPx: sw,
+                    screenHeightPx: sh,
+                    scale: sc
+                )
+            ) { error in
+                XCTAssertEqual((error as? HelperCommandError)?.code, .displayMetricsUnavailable)
+            }
+        }
+
+        // 8. Explicit zero offset (0, 0) preserves Apple's visiblePointPt preference.
+        let zeroOffsetResolved = try OcclusionChecker.resolveTapPoint(
+            probe: probe,
+            targetDescription: "StaticText text=\"唱歌\"",
+            targetOwnerPid: 100,
+            targetWindowContextID: 1001,
+            screenWidthPt: 393,
+            screenHeightPt: 852,
+            screenWidthPx: 1179,
+            screenHeightPx: 2556,
+            scale: 3.0,
+            isRef: true,
+            offsetPxX: 0,
+            offsetPxY: 0
+        )
+        XCTAssertEqual(zeroOffsetResolved.tapPxX, 330)
+        XCTAssertEqual(zeroOffsetResolved.tapPxY, 2415)
+
+        // 9. Explicit offset under rotated landscape (rotation: 90) applies pixel offset in landscape display space.
+        let landscapeProbe = ElementProbeResult(
+            isValid: true,
+            isVisible: true,
+            visiblePointPt: nil,
+            framePt: IosRectPt(x: 100, y: 200, width: 60, height: 80),
+            pid: 100,
+            windowContextID: 1001
+        )
+        let landscapeResolved = try OcclusionChecker.resolveTapPoint(
+            probe: landscapeProbe,
+            targetDescription: "Button",
+            targetOwnerPid: 100,
+            targetWindowContextID: 1001,
+            screenWidthPt: 852,
+            screenHeightPt: 393,
+            screenWidthPx: 2556,
+            screenHeightPx: 1179,
+            scale: 3.0,
+            rotation: 90,
+            isRef: true,
+            offsetPxX: 30,
+            offsetPxY: -60
+        )
+        // Portrait frame (100,200,60,80) under rotation=90 -> landscape bounds x=[200..280] (center 240pt=720px), y=[233..293] (center 263pt=789px)
+        XCTAssertEqual(landscapeResolved.tapPxX, 750)
+        XCTAssertEqual(landscapeResolved.tapPxY, 729)
+    }
 }

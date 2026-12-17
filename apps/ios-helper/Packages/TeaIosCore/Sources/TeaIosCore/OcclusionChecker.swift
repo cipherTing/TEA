@@ -86,6 +86,60 @@ public enum OcclusionChecker {
         return PixelBounds.fromPt(appFramePt, scale: scale).intersected(with: screenBounds)
     }
 
+    /// Applies an explicit physical pixel offset relative to an element's default center,
+    /// rejecting non-finite offsets or resulting points outside `[0, screenWidthPx) x [0, screenHeightPx)`.
+    public static func applyPixelOffset(
+        centerPxX: Int,
+        centerPxY: Int,
+        offsetPxX: Double,
+        offsetPxY: Double,
+        screenWidthPx: Int,
+        screenHeightPx: Int,
+        scale: Double
+    ) throws -> (tapPxX: Int, tapPxY: Int, screenPt: IosPointPt) {
+        guard offsetPxX.isFinite && offsetPxY.isFinite else {
+            throw HelperCommandError(
+                code: .invalidArgument,
+                message: "offset_x and offset_y must be finite numbers."
+            )
+        }
+        guard scale.isFinite && scale > 0, screenWidthPx > 0, screenHeightPx > 0 else {
+            throw HelperCommandError(
+                code: .displayMetricsUnavailable,
+                message: "Physical display dimensions unavailable for click offset."
+            )
+        }
+        let rawX = Double(centerPxX) + offsetPxX
+        let rawY = Double(centerPxY) + offsetPxY
+        guard
+            let targetPxX = PixelBounds.safeRoundedInt(rawX),
+            let targetPxY = PixelBounds.safeRoundedInt(rawY)
+        else {
+            throw HelperCommandError(
+                code: .invalidArgument,
+                message: "Offset click point is out of numeric range."
+            )
+        }
+        guard
+            rawX >= 0, rawY >= 0,
+            rawX < Double(screenWidthPx), rawY < Double(screenHeightPx),
+            targetPxX >= 0, targetPxY >= 0,
+            targetPxX < screenWidthPx, targetPxY < screenHeightPx
+        else {
+            let reportX = rawX < 0 ? Int(floor(rawX)) : targetPxX
+            let reportY = rawY < 0 ? Int(floor(rawY)) : targetPxY
+            throw HelperCommandError(
+                code: .invalidArgument,
+                message: "Offset click point (\(reportX),\(reportY)) is outside \(screenWidthPx)x\(screenHeightPx) pixels."
+            )
+        }
+        let screenPt = IosPointPt(
+            x: OrientationGeometry.pxToPt(targetPxX, scale: scale),
+            y: OrientationGeometry.pxToPt(targetPxY, scale: scale)
+        )
+        return (targetPxX, targetPxY, screenPt)
+    }
+
     /// Evaluates a single-element `attributesForElement:` probe to resolve an unoccluded tap point.
     ///
     /// Note: Raw `XC_kAXXCAttributeFrame` and `XC_kAXXCAttributeVisiblePoint` returned by
@@ -94,8 +148,10 @@ public enum OcclusionChecker {
     /// whenever `rotation` is non-zero.
     ///
     /// - Rejects invalid or off-screen elements with `.staleElement` (ref) / `.elementNotFound` (selector).
-    /// - Uses Apple's exposed `visiblePointPt` (when `isVisible != false`, valid, and inside the element's clipped bounds)
-    ///   so partially covered controls tap their visible sub-region rather than a blocked geometric center.
+    /// - When an explicit non-zero pixel offset (`offsetPxX` / `offsetPxY`) is supplied, taps `center + offset`
+    ///   (validating screen bounds without clamping) and does not let Apple's `visiblePointPt` override it.
+    /// - Otherwise uses Apple's exposed `visiblePointPt` (when `isVisible != false`, valid, and inside the element's
+    ///   clipped bounds) so partially covered controls tap their visible sub-region rather than a blocked center.
     /// - Always verifies the resolved tap point via `fetchOccluder` (`_XCT_requestElementAtPoint:`) and rejects ONLY
     ///   confirmed cross-process (e.g. `SpringBoard` alert / `InputUI` keyboard — where in-process `IsVisible` can
     ///   still report `true`!) or cross-window (`hit.windowContextID != targetWindowContextID`) occlusion with
@@ -112,8 +168,16 @@ public enum OcclusionChecker {
         scale: Double,
         rotation: Int? = nil,
         isRef: Bool,
-        fetchOccluder: ((_ centerScreenPt: IosPointPt) -> HitTestObservation?)? = nil
+        offsetPxX: Double = 0,
+        offsetPxY: Double = 0,
+        fetchOccluder: ((_ tapScreenPt: IosPointPt) -> HitTestObservation?)? = nil
     ) throws -> ResolvedTapPoint {
+        guard offsetPxX.isFinite && offsetPxY.isFinite else {
+            throw HelperCommandError(
+                code: .invalidArgument,
+                message: "offset_x and offset_y must be finite numbers."
+            )
+        }
         guard probe.isValid else {
             throw HelperCommandError(
                 code: isRef ? .staleElement : .elementNotFound,
@@ -138,43 +202,63 @@ public enum OcclusionChecker {
         }
 
         let (centerPxX, centerPxY) = boundsPx.clampedCenterPx
-        let centerScreenPt = IosPointPt(
-            x: OrientationGeometry.pxToPt(centerPxX, scale: scale),
-            y: OrientationGeometry.pxToPt(centerPxY, scale: scale)
-        )
+        let hasOffset = offsetPxX != 0 || offsetPxY != 0
 
-        var resolved = ResolvedTapPoint(
-            tapPxX: centerPxX,
-            tapPxY: centerPxY,
-            screenPt: centerScreenPt,
-            boundsPx: boundsPx
-        )
+        var resolved: ResolvedTapPoint
+        if hasOffset {
+            let shifted = try applyPixelOffset(
+                centerPxX: centerPxX,
+                centerPxY: centerPxY,
+                offsetPxX: offsetPxX,
+                offsetPxY: offsetPxY,
+                screenWidthPx: screenWidthPx,
+                screenHeightPx: screenHeightPx,
+                scale: scale
+            )
+            resolved = ResolvedTapPoint(
+                tapPxX: shifted.tapPxX,
+                tapPxY: shifted.tapPxY,
+                screenPt: shifted.screenPt,
+                boundsPx: boundsPx
+            )
+        } else {
+            let centerScreenPt = IosPointPt(
+                x: OrientationGeometry.pxToPt(centerPxX, scale: scale),
+                y: OrientationGeometry.pxToPt(centerPxY, scale: scale)
+            )
+            resolved = ResolvedTapPoint(
+                tapPxX: centerPxX,
+                tapPxY: centerPxY,
+                screenPt: centerScreenPt,
+                boundsPx: boundsPx
+            )
 
-        // Prefer Apple's exposed VisiblePoint (transformed from portrait to app-orientation pt)
-        // when the element is visible and the point falls inside both the screen viewport and clipped bounds.
-        if probe.isVisible != false, let rawVp = probe.visiblePointPt, rawVp.isFinite {
-            let vp: IosPointPt
-            if let rot = rotation, rot != 0 {
-                vp = OrientationGeometry.fromSpringboardPortraitPt(
-                    portraitPt: rawVp,
-                    appWidthPt: screenWidthPt,
-                    appHeightPt: screenHeightPt,
-                    rotationDegrees: rot
-                )
-            } else {
-                vp = rawVp
-            }
-            if vp.isFinite,
-               vp.x >= 0, vp.y >= 0,
-               vp.x < screenWidthPt, vp.y < screenHeightPt,
-               let vpPxX = PixelBounds.safeRoundedInt(vp.x * scale),
-               let vpPxY = PixelBounds.safeRoundedInt(vp.y * scale),
-               vpPxX >= 0, vpPxY >= 0,
-               vpPxX < screenWidthPx, vpPxY < screenHeightPx,
-               vpPxX >= boundsPx.left, vpPxX <= boundsPx.right,
-               vpPxY >= boundsPx.top, vpPxY <= boundsPx.bottom
-            {
-                resolved = ResolvedTapPoint(tapPxX: vpPxX, tapPxY: vpPxY, screenPt: vp, boundsPx: boundsPx)
+            // Prefer Apple's exposed VisiblePoint (transformed from portrait to app-orientation pt)
+            // when the element is visible and the point falls inside both the screen viewport and clipped bounds.
+            if probe.isVisible != false, let rawVp = probe.visiblePointPt, rawVp.isFinite {
+                let vp: IosPointPt
+                if let rot = rotation, rot != 0 {
+                    vp = OrientationGeometry.fromSpringboardPortraitPt(
+                        portraitPt: rawVp,
+                        appWidthPt: screenWidthPt,
+                        appHeightPt: screenHeightPt,
+                        rotationDegrees: rot
+                    )
+                } else {
+                    vp = rawVp
+                }
+                if vp.isFinite,
+                   vp.x >= 0, vp.y >= 0,
+                   vp.x < screenWidthPt, vp.y < screenHeightPt,
+                   let vpPxX = PixelBounds.safeRoundedInt(vp.x * scale),
+                   let vpPxY = PixelBounds.safeRoundedInt(vp.y * scale),
+                   vpPxX >= 0, vpPxY >= 0,
+                   vpPxX < screenWidthPx, vpPxY < screenHeightPx,
+                   vpPxX >= boundsPx.left, vpPxX <= boundsPx.right,
+                   vpPxY >= boundsPx.top, vpPxY <= boundsPx.bottom
+                {
+                    resolved = ResolvedTapPoint(tapPxX: vpPxX, tapPxY: vpPxY, screenPt: vp, boundsPx: boundsPx)
+                }
             }
         }
 

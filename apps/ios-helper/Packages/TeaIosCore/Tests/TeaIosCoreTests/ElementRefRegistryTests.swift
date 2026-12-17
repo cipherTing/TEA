@@ -72,10 +72,10 @@ final class ElementRefRegistryTests: XCTestCase {
             includeInvisible: false
         )
 
-        XCTAssertTrue(formatted.tree.contains("- @e1 Alert app-id=\"com.apple.springboard\" text=\"Confirm\""))
-        XCTAssertTrue(formatted.tree.contains("  - @e2 Button text=\"OK\""))
-        XCTAssertTrue(formatted.tree.contains("  - @e3 Link text=\"Diamonds\" id=\"diamond_icon@3x.png\" [798,315][1011,375]"))
-        XCTAssertTrue(formatted.tree.contains("  - Button text=\"No UID\" [60,600][360,720]"))
+        XCTAssertTrue(formatted.tree.contains("d0 @e1 Alert app-id=\"com.apple.springboard\" text=\"Confirm\""))
+        XCTAssertTrue(formatted.tree.contains("d1 @e2 Button text=\"OK\""))
+        XCTAssertTrue(formatted.tree.contains("d1 @e3 Link text=\"Diamonds\" id=\"diamond_icon@3x.png\" [798,315][1011,375]"))
+        XCTAssertTrue(formatted.tree.contains("d1 Button text=\"No UID\" [60,600][360,720]"))
         XCTAssertFalse(formatted.tree.contains("@e4"))
 
         XCTAssertEqual(formatted.refs.count, 3)
@@ -102,7 +102,7 @@ final class ElementRefRegistryTests: XCTestCase {
         )
         XCTAssertEqual(withInvisible.refs.count, 1)
         XCTAssertEqual(withInvisible.refs["@e1"]?.uid, "uid-diamonds")
-        XCTAssertTrue(withInvisible.tree.contains("  - Button text=\"Offscreen UID\" offscreen=below [0,0][0,0]"), withInvisible.tree)
+        XCTAssertTrue(withInvisible.tree.contains("d1 Button text=\"Offscreen UID\" offscreen=below [0,0][0,0]"), withInvisible.tree)
 
         // formatMatches (/find_elements) must omit @eN tokens even when nodes have UIDs.
         let outcome = SelectorMatcher.match(
@@ -122,7 +122,7 @@ final class ElementRefRegistryTests: XCTestCase {
             rotation: 0
         )
         XCTAssertFalse(matchesText.contains("@e"))
-        XCTAssertTrue(matchesText.contains("- Link app-id=\"com.demo.shop\" text=\"Diamonds\" id=\"diamond_icon@3x.png\""))
+        XCTAssertTrue(matchesText.contains("d0 Link app-id=\"com.demo.shop\" text=\"Diamonds\" id=\"diamond_icon@3x.png\""))
     }
 
     func testRefFormatValidationStrictness() {

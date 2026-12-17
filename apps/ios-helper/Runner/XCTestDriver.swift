@@ -473,6 +473,8 @@ internal final class XCTestDriver {
 
     private func clickTarget(_ req: ElementActionRequest, durationMs: Int?) throws -> SimpleResponse {
         try req.validateTarget()
+        let offsetPxX = req.offset_x ?? 0
+        let offsetPxY = req.offset_y ?? 0
 
         // Fast single-element path for `@eN` refs (~3–19 ms probe instead of ~3.15s full tree re-capture).
         if let ref = req.ref {
@@ -496,7 +498,9 @@ internal final class XCTestDriver {
                         targetOwnerPid: entry.ownerPid,
                         targetWindowContextID: entry.windowContextID,
                         metrics: metrics,
-                        isRef: true
+                        isRef: true,
+                        offsetPxX: offsetPxX,
+                        offsetPxY: offsetPxY
                     )
                     return try executeResolvedTap(
                         tapPoint: tapPoint,
@@ -529,7 +533,9 @@ internal final class XCTestDriver {
                 targetOwnerPid: match.ownerPid,
                 targetWindowContextID: match.windowContextID,
                 metrics: ctx.metrics,
-                isRef: false
+                isRef: false,
+                offsetPxX: offsetPxX,
+                offsetPxY: offsetPxY
             )
             return try executeResolvedTap(
                 tapPoint: tapPoint,
@@ -544,11 +550,31 @@ internal final class XCTestDriver {
         guard !match.boundsPx.isEmpty else {
             throw HelperCommandError(code: .elementNotFound, message: "The matched element has no visible area.")
         }
-        let (tapPxX, tapPxY) = match.boundsPx.clampedCenterPx
-        let tapScreenPt = IosPointPt(
-            x: OrientationGeometry.pxToPt(tapPxX, scale: ctx.metrics.scale),
-            y: OrientationGeometry.pxToPt(tapPxY, scale: ctx.metrics.scale)
-        )
+        let (centerPxX, centerPxY) = match.boundsPx.clampedCenterPx
+        let tapPxX: Int
+        let tapPxY: Int
+        let tapScreenPt: IosPointPt
+        if offsetPxX != 0 || offsetPxY != 0 {
+            let shifted = try OcclusionChecker.applyPixelOffset(
+                centerPxX: centerPxX,
+                centerPxY: centerPxY,
+                offsetPxX: offsetPxX,
+                offsetPxY: offsetPxY,
+                screenWidthPx: ctx.metrics.widthPx,
+                screenHeightPx: ctx.metrics.heightPx,
+                scale: ctx.metrics.scale
+            )
+            tapPxX = shifted.tapPxX
+            tapPxY = shifted.tapPxY
+            tapScreenPt = shifted.screenPt
+        } else {
+            tapPxX = centerPxX
+            tapPxY = centerPxY
+            tapScreenPt = IosPointPt(
+                x: OrientationGeometry.pxToPt(tapPxX, scale: ctx.metrics.scale),
+                y: OrientationGeometry.pxToPt(tapPxY, scale: ctx.metrics.scale)
+            )
+        }
         let holdSec = durationMs.map { Double($0) / 1000.0 } ?? PointerGesturePlanner.defaultTapHoldSec
         let plan = PointerGesturePlanner.planTap(
             atScreenPt: tapScreenPt,
@@ -584,7 +610,9 @@ internal final class XCTestDriver {
         targetOwnerPid: Int32?,
         targetWindowContextID: Int64?,
         metrics: ScreenMetrics,
-        isRef: Bool
+        isRef: Bool,
+        offsetPxX: Double = 0,
+        offsetPxY: Double = 0
     ) throws -> ResolvedTapPoint {
         try OcclusionChecker.resolveTapPoint(
             probe: probe,
@@ -598,9 +626,11 @@ internal final class XCTestDriver {
             scale: metrics.scale,
             rotation: metrics.rotation,
             isRef: isRef,
-            fetchOccluder: { centerScreenPt in
+            offsetPxX: offsetPxX,
+            offsetPxY: offsetPxY,
+            fetchOccluder: { tapScreenPt in
                 let portraitPlan = PointerGesturePlanner.planTap(
-                    atScreenPt: centerScreenPt,
+                    atScreenPt: tapScreenPt,
                     screenSizePt: metrics.sizePt,
                     rotation: metrics.rotation
                 )
@@ -675,8 +705,10 @@ internal final class XCTestDriver {
             rotation: metrics.rotation
         )
         eventBuffer.markActionBoundary(nowUptime: currentUptime())
-        try synthesizePointerGesture(planned.plan, name: "TEA Swipe")
-        return SimpleResponse(ok: true, detail: "swipe \(planned.x1),\(planned.y1) -> \(planned.x2),\(planned.y2)")
+        let gestureName = planned.holdEnd ? "TEA Scroll" : "TEA Swipe"
+        let verb = planned.holdEnd ? "scroll" : "swipe"
+        try synthesizePointerGesture(planned.plan, name: gestureName)
+        return SimpleResponse(ok: true, detail: "\(verb) \(planned.x1),\(planned.y1) -> \(planned.x2),\(planned.y2)")
     }
 
     private func setText(_ req: SetTextRequest) throws -> SimpleResponse {

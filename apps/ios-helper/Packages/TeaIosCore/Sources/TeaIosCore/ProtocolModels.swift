@@ -149,23 +149,41 @@ public struct ElementActionRequest: Codable, Equatable, Sendable {
     public var include_system_ui: Bool?
     public var duration_ms: Int?
     public var timeout_ms: Int?
+    public var offset_x: Double?
+    public var offset_y: Double?
 
     public init(
         selector: ElementSelector? = nil,
         ref: String? = nil,
         include_system_ui: Bool? = nil,
         duration_ms: Int? = nil,
-        timeout_ms: Int? = nil
+        timeout_ms: Int? = nil,
+        offset_x: Double? = nil,
+        offset_y: Double? = nil
     ) {
         self.selector = selector
         self.ref = ref
         self.include_system_ui = include_system_ui
         self.duration_ms = duration_ms
         self.timeout_ms = timeout_ms
+        self.offset_x = offset_x
+        self.offset_y = offset_y
     }
 
-    /// Validates mutual exclusivity between `ref` and `selector` / `include_system_ui`.
+    /// Validates mutual exclusivity between `ref` and `selector` / `include_system_ui`, and finite pixel offsets.
     public func validateTarget() throws {
+        if let ox = offset_x, !ox.isFinite {
+            throw HelperCommandError(
+                code: .invalidArgument,
+                message: "offset_x must be a finite number."
+            )
+        }
+        if let oy = offset_y, !oy.isFinite {
+            throw HelperCommandError(
+                code: .invalidArgument,
+                message: "offset_y must be a finite number."
+            )
+        }
         if let ref {
             if ref.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 throw HelperCommandError(
@@ -274,13 +292,15 @@ public struct SwipeRequest: Codable, Equatable, Sendable {
     public var x2: Double
     public var y2: Double
     public var duration: Int?
+    public var hold_end: Bool?
 
-    public init(x1: Double, y1: Double, x2: Double, y2: Double, duration: Int? = nil) {
+    public init(x1: Double, y1: Double, x2: Double, y2: Double, duration: Int? = nil, hold_end: Bool? = nil) {
         self.x1 = x1
         self.y1 = y1
         self.x2 = x2
         self.y2 = y2
         self.duration = duration
+        self.hold_end = hold_end
     }
 }
 

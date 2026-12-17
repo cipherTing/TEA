@@ -90,7 +90,7 @@ const CATALOG: Partial<Record<FailureCode, FailureCatalogEntry>> = {
   },
   element_not_found: {
     summary: "No matching UI element was found on the current screen.",
-    next: "Inspect `tea.uiTree()` (check `clipped=` hints or multiple windows; pass `{ includeInvisible: true }` to inspect off-screen/non-visible nodes, or `{ includeSystemUi: true }` only for unfocused system bars/overlays such as the status or navigation bar), refine the selector, swipe via `tea.swipe(...)` to reveal off-screen content, or locate visually via `tea.screenshot()` + `tea.fastFindByImage(shot, \"...\")`.",
+    next: "Inspect `tea.uiTree()` (check `clipped=` hints or multiple windows; pass `{ includeInvisible: true }` to inspect off-screen/non-visible nodes, or `{ includeSystemUi: true }` only for unfocused system bars/overlays such as the status or navigation bar), refine the selector, scroll via `tea.scroll(...)` to reveal off-screen content, or locate visually via `tea.screenshot()` + `tea.fastFindByImage(shot, \"...\")`.",
     referenceScope: "all",
   },
   element_index_out_of_range: {
@@ -100,7 +100,7 @@ const CATALOG: Partial<Record<FailureCode, FailureCatalogEntry>> = {
   },
   target_occluded: {
     summary: "The target element is obscured by an overlapping overlay, modal, higher window, or on-screen keyboard.",
-    next: "Inspect `tea.uiTree()` or `inspect(await tea.screenshot())` to identify the blocking overlay, modal, window, or keyboard, dismiss or handle it first (or swipe the target into view if needed), and retry.",
+    next: "Inspect `tea.uiTree()` or `inspect(await tea.screenshot())` to identify the blocking overlay, modal, window, or keyboard, dismiss or handle it first (or scroll the target into view if needed), and retry.",
     referenceScope: "all",
   },
   no_focus: {
@@ -135,7 +135,7 @@ const CATALOG: Partial<Record<FailureCode, FailureCatalogEntry>> = {
   },
   unsupported_key: {
     summary: "The requested key is not supported on the current platform.",
-    next: "Inspect `supportedKeys` from `tea.getCapabilities()` and choose a supported key, or interact with on-screen UI controls via `tea.click` / `tea.swipe`.",
+    next: "Inspect `supportedKeys` from `tea.getCapabilities()` and choose a supported key, or interact with on-screen UI controls via `tea.click` / `tea.scroll` / `tea.swipe`.",
     referenceScope: "all",
   },
   display_metrics_unavailable: {
@@ -151,7 +151,7 @@ const CATALOG: Partial<Record<FailureCode, FailureCatalogEntry>> = {
   },
   vision_not_configured: {
     summary: "Visual localization service is not configured in this server environment.",
-    next: "Use `tea.uiTree()`, `tea.findElements()`, `inspect(await tea.screenshot())`, and coordinate `tea.click([x, y])` / `tea.swipe(...)` instead.",
+    next: "Use `tea.uiTree()`, `tea.findElements()`, `inspect(await tea.screenshot())`, and coordinate `tea.click([x, y])` / `tea.scroll(...)` / `tea.swipe(...)` instead.",
     referenceScope: "all",
     visionGate: "unconfigured",
   },
@@ -225,7 +225,7 @@ const CATALOG: Partial<Record<FailureCode, FailureCatalogEntry>> = {
 
 const UNCONFIGURED_VISION_NEXT: Partial<Record<FailureCode, string>> = {
   element_not_found:
-    "Inspect `tea.uiTree()` (check `clipped=` hints or multiple windows; pass `{ includeInvisible: true }` to inspect off-screen/non-visible nodes, or `{ includeSystemUi: true }` only for unfocused system bars/overlays such as the status or navigation bar), refine the selector, swipe via `tea.swipe(...)` to reveal off-screen content, or inspect visually via `inspect(await tea.screenshot())` and tap coordinates with `tea.click([x, y])`.",
+    "Inspect `tea.uiTree()` (check `clipped=` hints or multiple windows; pass `{ includeInvisible: true }` to inspect off-screen/non-visible nodes, or `{ includeSystemUi: true }` only for unfocused system bars/overlays such as the status or navigation bar), refine the selector, scroll via `tea.scroll(...)` to reveal off-screen content, or inspect visually via `inspect(await tea.screenshot())` and tap coordinates with `tea.click([x, y])`.",
 };
 
 function matchesReferenceScope(
@@ -284,9 +284,16 @@ const READ_ONLY_TIMEOUT_OPS = new Set([
   "fastFindByImage",
 ]);
 
-function resolveTimeoutNextHint(opName: string, fallback: string): string {
+function resolveTimeoutNextHint(
+  opName: string,
+  fallback: string,
+  opts?: { includeInvisible?: boolean },
+): string {
   if (opName === "preflight") {
     return "Verify device or simulator responsiveness and connectivity, then retry `preflight`.";
+  }
+  if (opName === "uiTree" && opts?.includeInvisible === true) {
+    return "Wait briefly for animations or the app main thread to settle, and retry default `tea.uiTree()` without `includeInvisible: true` (full invisible/off-screen traversal is much heavier), or capture `tea.screenshot()` to observe current state.";
   }
   if (READ_ONLY_TIMEOUT_OPS.has(opName)) {
     return "Wait briefly for animations or the app main thread to settle, then retry this read in the same script (or capture `tea.screenshot()` to observe current state).";
@@ -302,7 +309,7 @@ export function errorDetail(
   error: ErrorLike,
   opName: string,
   targetHint?: string | null,
-  opts?: { visionConfigured?: boolean },
+  opts?: { visionConfigured?: boolean; includeInvisible?: boolean },
 ): string {
   const code = error.code || "command_failed";
   const entry = CATALOG[code as FailureCode] ?? {
@@ -314,7 +321,9 @@ export function errorDetail(
       ? (UNCONFIGURED_VISION_NEXT[code as FailureCode] ?? entry.next)
       : entry.next;
   const nextHint =
-    code === "timeout" ? resolveTimeoutNextHint(opName, baseNext) : baseNext;
+    code === "timeout"
+      ? resolveTimeoutNextHint(opName, baseNext, { includeInvisible: opts?.includeInvisible })
+      : baseNext;
   const parts = [
     `[${code}] op=${opName}`,
     targetHint ? `target=${targetHint}` : null,

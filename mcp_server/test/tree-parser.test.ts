@@ -1143,4 +1143,77 @@ describe("parseCompactTree", () => {
       expect(win.filtered).toBe(false);
     }
   });
+
+  it("parses d<N> depth-prefix trees on Android and iOS identically to legacy 2-space indented trees", () => {
+    const androidDepth = [
+      "[1268x2756 rotation=0]",
+      'd0 FrameLayout app-id="com.demo" [0,0][1268,2756]',
+      'd1 LinearLayout id="com.demo:id/root" [0,0][1268,2704]',
+      'd2 TextView text="Header" [48,180][400,260]',
+      'd2 RecyclerView id="com.demo:id/list" focusable [0,300][1268,2500]',
+      'd3 FrameLayout clickable [30,320][600,720]',
+      'd15 TextView text="Deep Leaf" clickable [60,500][560,620]',
+      'd1 Button text="Footer" clickable [0,2550][1268,2700]',
+    ].join("\n");
+    const parsedAndroid = parseCompactTree(androidDepth, { platform: "android" });
+    expect(parsedAndroid.roots).toHaveLength(1);
+    const root = parsedAndroid.roots[0]!;
+    expect(root.depth).toBe(0);
+    expect(root.tag).toBe("FrameLayout");
+    const deepLeaf = parsedAndroid.find((n) => n.text === "Deep Leaf");
+    expect(deepLeaf?.depth).toBe(15);
+    expect(deepLeaf?.parent?.tag).toBe("FrameLayout");
+    expect(deepLeaf?.parent?.depth).toBe(3);
+    const footer = parsedAndroid.find((n) => n.text === "Footer");
+    expect(footer?.depth).toBe(1);
+    expect(footer?.parent).toBe(root);
+
+    // Equivalent legacy 2-space indented Android tree yields identical node hierarchy/depths/attributes.
+    const androidLegacy = [
+      "[1268x2756 rotation=0]",
+      '- FrameLayout app-id="com.demo" [0,0][1268,2756]',
+      '  - LinearLayout id="com.demo:id/root" [0,0][1268,2704]',
+      '    - TextView text="Header" [48,180][400,260]',
+      '    - RecyclerView id="com.demo:id/list" focusable [0,300][1268,2500]',
+      '      - FrameLayout clickable [30,320][600,720]',
+      `${"  ".repeat(15)}- TextView text="Deep Leaf" clickable [60,500][560,620]`,
+      '  - Button text="Footer" clickable [0,2550][1268,2700]',
+    ].join("\n");
+    const parsedLegacy = parseCompactTree(androidLegacy, { platform: "android" });
+    expect(parsedAndroid.filter(() => true).map((n) => ({ tag: n.tag, depth: n.depth, text: n.text, parentTag: n.parent?.tag ?? null }))).toEqual(
+      parsedLegacy.filter(() => true).map((n) => ({ tag: n.tag, depth: n.depth, text: n.text, parentTag: n.parent?.tag ?? null })),
+    );
+
+    // Flat d0 snippet (findElements multi-match format) parses as sibling roots.
+    const flatFind = parseCompactTree(
+      ['d0 Button text="A" [0,0][100,100]', 'd0 Button text="B" [100,0][200,100]'].join("\n"),
+      { platform: "android" },
+    );
+    expect(flatFind.roots.map((r) => r.text)).toEqual(["A", "B"]);
+    expect(flatFind.roots.every((r) => r.depth === 0 && r.parent === null)).toBe(true);
+
+    const iosDepth = [
+      "[1206x2622 rotation=0]",
+      "[window id=w9001 type=system layer=100 bounds=[120,900][1059,1500] focused]",
+      'd0 @e1 Alert app-id="com.apple.springboard" text="Allow?" [120,900][1059,1500]',
+      'd1 @e2 Button text="OK" [600,1320][1020,1452]',
+      "[window id=w37384442 type=app layer=3 bounds=[0,0][1206,2622] focused]",
+      'd0 @e3 Window app-id="com.demo.app" [0,0][1206,2622]',
+      'd1 @e4 Link text="Diamonds" id="diamond_icon@3x.png" [798,315][1011,375]',
+      "[window id=w3534077207 type=app layer=1 bounds=[0,0][1206,2622] filtered]",
+    ].join("\n");
+    const parsedIos = parseCompactTree(iosDepth, { platform: "ios" });
+    expect(parsedIos.windows).toHaveLength(3);
+    expect(parsedIos.windows[2]!.filtered).toBe(true);
+    const okBtn = parsedIos.find((n) => n.text === "OK");
+    expect(okBtn?.ref).toBe("@e2");
+    expect(okBtn?.depth).toBe(1);
+    expect(okBtn?.parent?.ref).toBe("@e1");
+    expect(okBtn?.window?.id).toBe("w9001");
+    const diamonds = parsedIos.find((n) => n.text === "Diamonds");
+    expect(diamonds?.ref).toBe("@e4");
+    expect(diamonds?.depth).toBe(1);
+    expect(diamonds?.parent?.ref).toBe("@e3");
+    expect(diamonds?.window?.id).toBe("w37384442");
+  });
 });

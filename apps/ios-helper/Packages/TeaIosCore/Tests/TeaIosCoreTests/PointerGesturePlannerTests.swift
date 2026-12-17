@@ -115,7 +115,8 @@ final class PointerGesturePlannerTests: XCTestCase {
         }
     }
 
-    func testSwipeDurationClampingAntiFlingEndHoldAndDegeneratePress() throws {
+    func testSwipeAndScrollDurationClampingEndHoldAndDegeneratePress() throws {
+        // Default swipe (hold_end omitted / false): immediate lift (zero end-hold) for natural inertia.
         let fastSwipe = try PointerGesturePlanner.planSwipe(
             SwipeRequest(x1: 300, y1: 1800, x2: 300, y2: 600, duration: 10),
             screenWidthPx: 1179,
@@ -123,6 +124,7 @@ final class PointerGesturePlannerTests: XCTestCase {
             scale: 3.0,
             rotation: 0
         )
+        XCTAssertFalse(fastSwipe.holdEnd)
         XCTAssertEqual(fastSwipe.x1, 300)
         XCTAssertEqual(fastSwipe.y1, 1800)
         XCTAssertEqual(fastSwipe.x2, 300)
@@ -130,30 +132,77 @@ final class PointerGesturePlannerTests: XCTestCase {
         XCTAssertEqual(fastSwipe.plan.startPt, IosPointPt(x: 100, y: 600))
         XCTAssertEqual(fastSwipe.plan.endPt, IosPointPt(x: 100, y: 200))
         XCTAssertEqual(fastSwipe.plan.moveOffsetSec ?? -1, 0.05, accuracy: 0.0001)
-        XCTAssertEqual(
-            fastSwipe.plan.liftOffsetSec,
-            (fastSwipe.plan.moveOffsetSec ?? -1) + PointerGesturePlanner.defaultSwipeEndHoldSec,
-            accuracy: 0.000001
-        )
+        XCTAssertEqual(fastSwipe.plan.liftOffsetSec, 0.05, accuracy: 0.000001)
 
-        // Upper clamp to 5000ms drag + anti-fling end hold.
-        let slowSwipe = try PointerGesturePlanner.planSwipe(
-            SwipeRequest(x1: 300, y1: 1800, x2: 300, y2: 600, duration: 99_000),
+        // Default swipe duration is 250ms; upper clamp for swipe is 1000ms.
+        let defaultSwipe = try PointerGesturePlanner.planSwipe(
+            SwipeRequest(x1: 300, y1: 1800, x2: 300, y2: 600),
             screenWidthPx: 1179,
             screenHeightPx: 2556,
             scale: 3.0,
             rotation: 0
         )
-        XCTAssertEqual(slowSwipe.plan.moveOffsetSec ?? -1, 5.0, accuracy: 0.0001)
+        XCTAssertEqual(defaultSwipe.plan.moveOffsetSec ?? -1, 0.25, accuracy: 0.0001)
+        XCTAssertEqual(defaultSwipe.plan.liftOffsetSec, 0.25, accuracy: 0.000001)
+
+        let slowSwipe = try PointerGesturePlanner.planSwipe(
+            SwipeRequest(x1: 300, y1: 1800, x2: 300, y2: 600, duration: 99_000, hold_end: false),
+            screenWidthPx: 1179,
+            screenHeightPx: 2556,
+            scale: 3.0,
+            rotation: 0
+        )
+        XCTAssertEqual(slowSwipe.plan.moveOffsetSec ?? -1, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(slowSwipe.plan.liftOffsetSec, 1.0, accuracy: 0.0001)
+
+        // Scroll (hold_end: true): default 400ms, upper clamp 2000ms + 180ms anti-fling end hold.
+        let defaultScroll = try PointerGesturePlanner.planSwipe(
+            SwipeRequest(x1: 300, y1: 1800, x2: 300, y2: 600, hold_end: true),
+            screenWidthPx: 1179,
+            screenHeightPx: 2556,
+            scale: 3.0,
+            rotation: 0
+        )
+        XCTAssertTrue(defaultScroll.holdEnd)
+        XCTAssertEqual(defaultScroll.plan.moveOffsetSec ?? -1, 0.4, accuracy: 0.0001)
         XCTAssertEqual(
-            slowSwipe.plan.liftOffsetSec,
-            5.0 + PointerGesturePlanner.defaultSwipeEndHoldSec,
+            defaultScroll.plan.liftOffsetSec,
+            0.4 + PointerGesturePlanner.defaultScrollEndHoldSec,
+            accuracy: 0.000001
+        )
+
+        let slowScroll = try PointerGesturePlanner.planSwipe(
+            SwipeRequest(x1: 300, y1: 1800, x2: 300, y2: 600, duration: 99_000, hold_end: true),
+            screenWidthPx: 1179,
+            screenHeightPx: 2556,
+            scale: 3.0,
+            rotation: 0
+        )
+        XCTAssertEqual(slowScroll.plan.moveOffsetSec ?? -1, 2.0, accuracy: 0.0001)
+        XCTAssertEqual(
+            slowScroll.plan.liftOffsetSec,
+            2.0 + PointerGesturePlanner.defaultScrollEndHoldSec,
             accuracy: 0.0001
         )
 
-        // Zero-distance swipe degrades cleanly to stationary hold (no moveToPoint).
+        // Minimum-duration clamp for scroll (10ms -> 0.05s + 0.18s end hold).
+        let fastScroll = try PointerGesturePlanner.planSwipe(
+            SwipeRequest(x1: 300, y1: 1800, x2: 300, y2: 600, duration: 10, hold_end: true),
+            screenWidthPx: 1179,
+            screenHeightPx: 2556,
+            scale: 3.0,
+            rotation: 0
+        )
+        XCTAssertEqual(fastScroll.plan.moveOffsetSec ?? -1, 0.05, accuracy: 0.0001)
+        XCTAssertEqual(
+            fastScroll.plan.liftOffsetSec,
+            0.05 + PointerGesturePlanner.defaultScrollEndHoldSec,
+            accuracy: 0.0001
+        )
+
+        // Zero-distance scroll and zero-distance swipe both degrade cleanly to stationary hold (no moveToPoint).
         let zeroDist = try PointerGesturePlanner.planSwipe(
-            SwipeRequest(x1: 300, y1: 600, x2: 300, y2: 600, duration: 300),
+            SwipeRequest(x1: 300, y1: 600, x2: 300, y2: 600, duration: 300, hold_end: true),
             screenWidthPx: 1179,
             screenHeightPx: 2556,
             scale: 3.0,
@@ -162,6 +211,18 @@ final class PointerGesturePlannerTests: XCTestCase {
         XCTAssertNil(zeroDist.plan.endPt)
         XCTAssertNil(zeroDist.plan.moveOffsetSec)
         XCTAssertEqual(zeroDist.plan.liftOffsetSec, 0.3, accuracy: 0.0001)
+
+        let zeroDistSwipe = try PointerGesturePlanner.planSwipe(
+            SwipeRequest(x1: 300, y1: 600, x2: 300, y2: 600, duration: 250, hold_end: false),
+            screenWidthPx: 1179,
+            screenHeightPx: 2556,
+            scale: 3.0,
+            rotation: 0
+        )
+        XCTAssertFalse(zeroDistSwipe.holdEnd)
+        XCTAssertNil(zeroDistSwipe.plan.endPt)
+        XCTAssertNil(zeroDistSwipe.plan.moveOffsetSec)
+        XCTAssertEqual(zeroDistSwipe.plan.liftOffsetSec, 0.25, accuracy: 0.0001)
     }
 
     func testLandscapeAndUpsideDownInvertToPortraitSpaceIncludingUnknownLandscapeFallback() {

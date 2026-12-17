@@ -1,37 +1,60 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="TEA Teacup Logo">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="TEA Logo">
   <defs>
-    <linearGradient id="cupBg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#09131B"/>
-      <stop offset="100%" stop-color="#0B2222"/>
+    <radialGradient id="stoneBg" cx="50%" cy="46%" r="64%">
+      <stop offset="0%" stop-color="#DDD8CE"/>
+      <stop offset="60%" stop-color="#BCB5AA"/>
+      <stop offset="100%" stop-color="#837C70"/>
+    </radialGradient>
+    <radialGradient id="cupShadow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#1A1815" stop-opacity="0.40"/>
+      <stop offset="62%" stop-color="#1A1815" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#1A1815" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="cupBody" x1="18%" y1="12%" x2="84%" y2="92%">
+      <stop offset="0%" stop-color="#45413C"/>
+      <stop offset="45%" stop-color="#272421"/>
+      <stop offset="100%" stop-color="#151311"/>
     </linearGradient>
-    <linearGradient id="teaFill" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#34D399"/>
-      <stop offset="100%" stop-color="#059669"/>
+    <linearGradient id="rimLight" x1="12%" y1="0%" x2="88%" y2="100%">
+      <stop offset="0%" stop-color="#6B655E"/>
+      <stop offset="45%" stop-color="#2D2926"/>
+      <stop offset="100%" stop-color="#57514A"/>
     </linearGradient>
-    <linearGradient id="steamGrad" x1="0%" y1="100%" x2="0%" y2="0%">
-      <stop offset="0%" stop-color="#10B981" stop-opacity="0.95"/>
-      <stop offset="100%" stop-color="#A7F3D0" stop-opacity="0.25"/>
+    <radialGradient id="teaSurface" cx="50%" cy="66%" r="58%">
+      <stop offset="0%" stop-color="#F6C873"/>
+      <stop offset="52%" stop-color="#D48B2D"/>
+      <stop offset="100%" stop-color="#6F3C0F"/>
+    </radialGradient>
+    <linearGradient id="steamGrad" x1="35%" y1="100%" x2="65%" y2="0%">
+      <stop offset="0%" stop-color="#FAF6EE" stop-opacity="0.88"/>
+      <stop offset="58%" stop-color="#FFFFFF" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.06"/>
     </linearGradient>
   </defs>
 
-  <!-- Rounded Badge Container -->
-  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#cupBg)" stroke="#10B981" stroke-opacity="0.55" stroke-width="2.5"/>
+  <!-- Rounded Squircle Backdrop (Warm Stoneware Gray 1C) -->
+  <rect x="2" y="2" width="124" height="124" rx="28" fill="url(#stoneBg)" stroke="#161412" stroke-opacity="0.10" stroke-width="1.5"/>
 
-  <!-- Rising Steam Wisps (suggesting speed & warmth) -->
-  <path d="M44 43 C44 35, 51 34, 51 26 C51 22, 49 19, 47 17" fill="none" stroke="url(#steamGrad)" stroke-width="3.6" stroke-linecap="round"/>
-  <path d="M60 40 C60 31, 68 30, 68 21 C68 17, 66 14, 64 12" fill="none" stroke="url(#steamGrad)" stroke-width="3.8" stroke-linecap="round"/>
-  <path d="M76 43 C76 36, 82 35, 82 28 C82 24, 80 22, 78 20" fill="none" stroke="url(#steamGrad)" stroke-width="3.2" stroke-linecap="round"/>
+  <!-- Soft Grounded Shadow -->
+  <ellipse cx="64" cy="99.5" rx="27" ry="6.5" fill="url(#cupShadow)"/>
 
-  <!-- Teacup Body -->
-  <path d="M28 53 H86 V74 C86 89.5 73.5 100 57 100 C40.5 100 28 89.5 28 74 Z" fill="#0F2928" stroke="#34D399" stroke-width="4" stroke-linejoin="round"/>
+  <!-- Foot Ring -->
+  <path d="M51 92 C51 95.8, 56.8 97.6, 64 97.6 C71.2 97.6, 77 95.8, 77 92 L75.5 87.5 L52.5 87.5 Z" fill="#171513"/>
 
-  <!-- Tea Liquid Surface & Subtle Tea Leaf Accent -->
-  <path d="M33 65 C43 61, 53 69, 64 65 C72 62, 78 64, 81 66 V74 C81 86.5 70.5 95 57 95 C43.5 95 33 86.5 33 74 Z" fill="url(#teaFill)" fill-opacity="0.88"/>
-  <ellipse cx="57" cy="53" rx="29" ry="4.5" fill="#0A1B1E" stroke="#34D399" stroke-width="3"/>
+  <!-- Handleless Matte-Black Chinese Gongfu Teacup Body -->
+  <path d="M35.5 57.5 C37 61.5, 38.5 67, 40.2 74.5 C43.2 87, 51.5 93.8, 64 93.8 C76.5 93.8, 84.8 87, 87.8 74.5 C89.5 67, 91 61.5, 92.5 57.5 Z" fill="url(#cupBody)"/>
+  <!-- Subtle Matte Ceramic Specular Highlight -->
+  <path d="M40.5 63.5 C42.8 77.5, 49.5 86.5, 58 89.5 C51.2 85.2, 46 76.8, 43.8 63.5 Z" fill="#FFFFFF" fill-opacity="0.08"/>
 
-  <!-- Teacup Handle -->
-  <path d="M86 59 H94 C101.5 59 106 64 106 71 C106 78 101.5 83 94 83 H85" fill="none" stroke="#34D399" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Flared Ceramic Lip -->
+  <ellipse cx="64" cy="57.5" rx="29" ry="9.4" fill="url(#rimLight)"/>
+  <ellipse cx="64" cy="57.8" rx="26.2" ry="7.6" fill="#1C1917"/>
 
-  <!-- Minimalist Saucer Line -->
-  <path d="M24 108 H92" stroke="#6EE7B7" stroke-opacity="0.7" stroke-width="3.5" stroke-linecap="round"/>
+  <!-- Luminous Amber-Gold Oolong Tea -->
+  <ellipse cx="64" cy="59.4" rx="24.2" ry="6.4" fill="url(#teaSurface)"/>
+  <!-- Delicate Meniscus Rim Reflection -->
+  <path d="M42.5 59.8 C49 63.5, 79 63.5, 85.5 59.8 C79 62.2, 49 62.2, 42.5 59.8 Z" fill="#FFF4D8" fill-opacity="0.58"/>
+
+  <!-- Single Sleek Rising Steam Ribbon -->
+  <path d="M62.5 59.5 C57.2 48.5, 62.2 41.5, 68.5 36.2 C73.2 32.2, 74.2 26.2, 69.2 19.5 C66.2 15.6, 67.2 13, 69.5 11.2 C66.5 14.8, 67.8 18.2, 71.8 22.8 C77.6 29.4, 76.2 36.2, 70.2 40.8 C64.8 44.9, 63 50.6, 65.8 59.5 Z" fill="url(#steamGrad)"/>
 </svg>

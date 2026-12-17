@@ -17,7 +17,7 @@ import {
   WatchdogReport,
 } from "../src/device/types.js";
 import { JevService } from "../src/jev/service.js";
-import { sanitizeTraceValue } from "../src/kernel.js";
+import { extractExpandedWindows, sanitizeTraceValue } from "../src/kernel.js";
 import { AppInfo } from "../src/reply.js";
 import { TeaServer } from "../src/server.js";
 import { SessionManager } from "../src/session.js";
@@ -42,7 +42,10 @@ interface MockDeviceHarness {
   pollSystemCalls: Array<{ baselinePage: string | null }>;
   pageCalls: number;
   treeCalls: number;
-  treeArgs: Array<{ system: boolean; opts?: { includeInvisible?: boolean; windows?: string[] } }>;
+  treeArgs: Array<{
+    system: boolean;
+    opts?: { includeInvisible?: boolean; windows?: readonly string[] };
+  }>;
   displayMetricsCalls: number;
   displayMetrics: { width: number; height: number } | null;
   readOrder: Array<"page" | "tree">;
@@ -150,7 +153,7 @@ function createMockHarness(): MockDeviceHarness {
     },
     async tree(_c, system, opts): Promise<{ tree: string }> {
       state.treeCalls += 1;
-      state.treeArgs.push({ system, opts });
+      state.treeArgs.push({ system: Boolean(system), opts });
       state.readOrder.push("tree");
       if (state.treeDelayMs > 0) {
         await new Promise((r) => setTimeout(r, state.treeDelayMs));
@@ -792,36 +795,66 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(navText).toContain("page_changed");
       expect(navText).toContain(".MainActivity -> .LoginActivity");
 
-      // 3. Unified tea.swipe: fullscreen directional (x=60%, adaptive duration), within rect, within selector, explicit drag, legacy arg rejection
+      // 3. Separate tea.scroll (steady zero-inertia, hold_end: true, 50..2000ms adaptive) vs tea.swipe (natural inertia, hold_end: false, 50..1000ms default 250ms)
       harness.performs.length = 0;
       harness.findResults = ['[1080x2400 rotation=0]\n- RecyclerView id="carousel" [0,300][1080,620]'];
       harness.findIdx = 0;
       const swipeTestRes = await tools.get("tea_run_code")!({
-        description: "Test unified tea.swipe modes and adaptive duration",
+        description: "Test tea.scroll vs tea.swipe modes, hold_end, and duration bounds",
         code: `
-          await tea.swipe({ direction: "up" }); // 1080x2400 -> x=648, y1=1800, y2=600, dist=1200 -> 900ms
-          await tea.swipe({ direction: "left", within: { matchId: "carousel" }, distance: 70 }); // y=460, x1=918, x2=162, dist=756 -> 800ms
-          await tea.swipe({ direction: "down", within: { left: 10, top: 20, right: 90, bottom: 50, unit: "percent" }, distance: 50 }); // box [108,480][972,1200], x=626, span=360, cy=840 -> y1=660, y2=1020 -> 550ms
-          await tea.swipe({ from: [100, 500], to: [100, 300] }); // dist=200 -> 350ms
-          await tea.swipe({ from: [50, 80], to: [50, 20], unit: "percent", durationMs: 1200 }); // 540,1920 -> 540,480
+          const caps = await tea.getCapabilities();
+          await tea.scroll({ direction: "up" }); // 1080x2400 -> x=648, y1=1800, y2=600, dist=1200 -> 900ms, hold_end=true
+          await tea.scroll({ direction: "left", within: { matchId: "carousel" }, distance: 70 }); // y=460, x1=918, x2=162, dist=756 -> 800ms, hold_end=true
+          await tea.scroll({ direction: "down", within: { left: 10, top: 20, right: 90, bottom: 50, unit: "percent" }, distance: 50 }); // box [108,480][972,1200], x=626, span=360, cy=840 -> y1=660, y2=1020 -> 550ms, hold_end=true
+          await tea.scroll({ from: [100, 500], to: [100, 300] }); // dist=200 -> 350ms, hold_end=true
+          await tea.scroll({ from: [50, 80], to: [50, 20], unit: "percent", durationMs: 1200 }); // 540,1920 -> 540,480, hold_end=true
+          await tea.swipe({ direction: "up" }); // default 250ms, hold_end=false
+          await tea.swipe({ from: [50, 80], to: [50, 20], unit: "percent", durationMs: 600 }); // 540,1920 -> 540,480, hold_end=false
           let legacyCode = "";
           try {
             await tea.swipe({ direction: "up", distancePct: 0.5 } as unknown as { direction: "up" });
           } catch (e) {
             legacyCode = (e as { code?: string }).code ?? "";
           }
-          inspect({ legacyCode });
+          let swipeTooSlowMsg = "";
+          try {
+            await tea.swipe({ direction: "up", durationMs: 1200 });
+          } catch (e) {
+            swipeTooSlowMsg = (e as Error).message;
+          }
+          let scrollTooSlowMsg = "";
+          try {
+            await tea.scroll({ direction: "up", durationMs: 2500 });
+          } catch (e) {
+            scrollTooSlowMsg = (e as Error).message;
+          }
+          inspect({
+            hasScrollMethod: caps.methods.includes("scroll"),
+            hasSwipeMethod: caps.methods.includes("swipe"),
+            legacyCode,
+            swipeTooSlowMsg,
+            scrollTooSlowMsg,
+          });
         `,
       });
-      expect(swipeTestRes.isError).toBe(false);
-      expect(textOf(swipeTestRes)).toContain("legacyCode: 'invalid_argument'");
+      expect(swipeTestRes.isError, textOf(swipeTestRes)).toBe(false);
+      const swipeOut = textOf(swipeTestRes);
+      expect(swipeOut).toContain("hasScrollMethod: true");
+      expect(swipeOut).toContain("hasSwipeMethod: true");
+      expect(swipeOut).toContain("legacyCode: 'invalid_argument'");
+      expect(swipeOut).toContain("swipe durationMs must be between 50 and 1000.");
+      expect(swipeOut).toContain("scroll durationMs must be between 50 and 2000.");
+      expect(swipeOut).toContain(">>> scroll(up)");
+      expect(swipeOut).toContain(">>> swipe(up)");
       const swipeCalls = harness.performs.filter((p) => p.op === "swipe");
-      expect(swipeCalls).toHaveLength(5);
-      expect(swipeCalls[0]?.body).toEqual({ x1: 648, y1: 1800, x2: 648, y2: 600, duration: 900 });
-      expect(swipeCalls[1]?.body).toEqual({ x1: 918, y1: 460, x2: 162, y2: 460, duration: 800 });
-      expect(swipeCalls[2]?.body).toEqual({ x1: 626, y1: 660, x2: 626, y2: 1020, duration: 550 });
-      expect(swipeCalls[3]?.body).toEqual({ x1: 100, y1: 500, x2: 100, y2: 300, duration: 350 });
-      expect(swipeCalls[4]?.body).toEqual({ x1: 540, y1: 1920, x2: 540, y2: 480, duration: 1200 });
+      expect(swipeCalls).toHaveLength(7);
+      expect(swipeCalls[0]?.body).toEqual({ x1: 648, y1: 1800, x2: 648, y2: 600, duration: 900, hold_end: true });
+      expect(swipeCalls[1]?.body).toEqual({ x1: 918, y1: 460, x2: 162, y2: 460, duration: 800, hold_end: true });
+      expect(swipeCalls[2]?.body).toEqual({ x1: 626, y1: 660, x2: 626, y2: 1020, duration: 550, hold_end: true });
+      expect(swipeCalls[3]?.body).toEqual({ x1: 100, y1: 500, x2: 100, y2: 300, duration: 350, hold_end: true });
+      expect(swipeCalls[4]?.body).toEqual({ x1: 540, y1: 1920, x2: 540, y2: 480, duration: 1200, hold_end: true });
+      expect(swipeCalls[5]?.body).toEqual({ x1: 648, y1: 1800, x2: 648, y2: 600, duration: 250, hold_end: false });
+      expect(swipeCalls[6]?.body).toEqual({ x1: 540, y1: 1920, x2: 540, y2: 480, duration: 600, hold_end: false });
 
       // 3b. Objective multi-window headers parse without overlay or throttle reminder when unthrottled
       server.sessions.getActive()!.lastUiTreeFinishedAtMs = Date.now() - 1000;
@@ -1731,7 +1764,9 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(fullText).toContain(`${runDir}/trees/0002-uitree.txt`);
       expect(fullText).toMatch(/delayed \d+\.\ds by uiTree throttle/);
       expect(fullText).toContain("<system-reminder>");
-      expect(fullText).toMatch(/uiTree\(\) was throttled \(minimum interval 500ms, waited \d+ms\)/);
+      expect(fullText).toMatch(
+        /uiTree\(\) was throttled \(minimum interval 500ms between consecutive uiTree\(\) calls with no UI action in between, waited \d+ms\)\. Avoid rapid consecutive uiTree\(\) calls: reuse the last snap/,
+      );
       expect(fullText).not.toContain('com.demo.MainActivity ("DemoApp")');
       expect(fullText).toContain('com.demo.views.ConfirmDialog ("Confirm?")');
       expect(fullText).toContain('[com.third.vpn] "Updated"');
@@ -2056,7 +2091,9 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       });
       expect(multiThrottleRes.isError, textOf(multiThrottleRes)).toBe(false);
       const multiThrottleText = textOf(multiThrottleRes);
-      expect(multiThrottleText).toMatch(/uiTree\(\) was throttled 2 times \(minimum interval 500ms, waited \d+\.\ds total\)/);
+      expect(multiThrottleText).toMatch(
+        /uiTree\(\) was throttled 2 times \(minimum interval 500ms between consecutive uiTree\(\) calls with no UI action in between, waited \d+\.\ds total\)\. Avoid rapid consecutive uiTree\(\) calls: reuse the last snap/,
+      );
 
       // 6. Idle worker unexpected exit between runs triggers REPL-cleared <system-reminder> on next run
       const childProc = (server.repl as unknown as { child: { kill: (sig: string) => void } | null }).child;
@@ -4642,9 +4679,43 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
     }
   }, 30_000);
 
-  it("supports iOS-only uiTree({ windows }) forwarding/validation, rejects windows on Android, and logs windows in trace and timeline", async () => {
+  it("supports cross-platform uiTree({ windows }) forwarding/validation on Android and iOS, and logs windows in trace and timeline", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-uitree-windows-"));
-    const androidHarness = createMockHarness();
+    const androidBase = createMockHarness();
+    const androidTreeCalls: Array<{
+      system?: boolean;
+      opts?: { includeInvisible?: boolean; windows?: readonly string[] };
+    }> = [];
+    const androidProvider: DeviceProvider = {
+      ...androidBase.provider,
+      tree: async (_c, system, opts) => {
+        androidTreeCalls.push({ system, opts });
+        if (opts?.windows) {
+          return {
+            tree: [
+              "[1268x2756 rotation=0]",
+              "[window id=w205 type=app layer=22 bounds=[120,900][1148,1600] focused]",
+              '- FrameLayout app-id="com.example.demo" [120,900][1148,1600]',
+              '  - TextView text="退出房间" clickable [200,1100][600,1200]',
+              "[window id=w101 type=app layer=1 bounds=[0,0][1268,2756] filtered]",
+            ].join("\n"),
+            page: "com.example.demo/.RoomActivity",
+          };
+        }
+        return {
+          tree: [
+            "[1268x2756 rotation=0]",
+            "[window id=w205 type=app layer=22 bounds=[120,900][1148,1600] focused]",
+            '- FrameLayout app-id="com.example.demo" [120,900][1148,1600]',
+            '  - TextView text="退出房间" clickable [200,1100][600,1200]',
+            "[window id=w101 type=app layer=1 bounds=[0,0][1268,2756]]",
+            '- FrameLayout app-id="com.example.demo" [0,0][1268,2756]',
+            '  - TextView text="主界面" [40,200][400,260]',
+          ].join("\n"),
+          page: "com.example.demo/.RoomActivity",
+        };
+      },
+    };
     const iosTreeCalls: Array<{ system?: boolean; opts?: { windows?: readonly string[] } }> = [];
     const iosBase = createMockHarness();
     const iosProvider: DeviceProvider = {
@@ -4688,68 +4759,70 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
 
     const server = new TeaServer({
       sessions: new SessionManager((platform) =>
-        platform === "android" ? androidHarness.provider : iosProvider,
+        platform === "android" ? androidProvider : iosProvider,
       ),
     });
     const tools = createDirectToolHandlers(server);
 
     try {
-      // 1. Android rejects `windows` with invalid_argument and never leaks `windows` in Allowed keys
+      // 1. Android validates `windows`, forwards trimmed/deduped IDs, and parses id/filtered in sandbox
       await tools.get("preflight")!({
         platform: "android",
-        goal: "Verify Android rejects uiTree windows filter",
+        goal: "Verify Android uiTree windows filtering and validation",
         workspace_root: tmp,
       });
       const androidRes = await tools.get("tea_run_code")!({
-        description: "Verify Android rejects uiTree windows and preserves Allowed keys",
+        description: "Verify Android uiTree windows validation, forwarding, and parseTree",
         code: `
           const cap = async (fn: () => Promise<unknown>) => {
             try { await fn(); return { code: "NO_ERR", msg: "" }; }
             catch (e) { const err = e as Error & { code?: string }; return { code: err.code ?? "", msg: err.message }; }
           };
-          inspect(JSON.stringify({
-            withIds: await cap(() => (tea.uiTree as any)({ windows: ["w1"] })),
+          const errs = {
             withEmpty: await cap(() => (tea.uiTree as any)({ windows: [] })),
             withNull: await cap(() => (tea.uiTree as any)({ windows: null })),
+            badInv: await cap(() => (tea.uiTree as any)({ includeInvisible: "yes" })),
             unknownKey: await cap(() => (tea.uiTree as any)({ bogus: true })),
+          };
+          const fullSnap = await tea.uiTree({ includeInvisible: true });
+          const filteredSnap = await tea.uiTree({ windows: [" w205 ", "w205"] });
+          const defaultSnap = await tea.uiTree({ includeInvisible: false });
+          const parsedFiltered = parseTree(filteredSnap);
+          inspect(JSON.stringify({
+            errs,
+            fullWins: parseTree(fullSnap).windows.map((w) => ({ id: w.id, filtered: w.filtered, roots: w.roots.length })),
+            filteredWins: parsedFiltered.windows.map((w) => ({ id: w.id, filtered: w.filtered, roots: w.roots.length })),
+            hasDefaultTree: defaultSnap.tree.length > 0,
           }));
         `,
       });
       expect(androidRes.isError, textOf(androidRes)).toBe(false);
       const androidOut = textOf(androidRes);
-      const androidJson = JSON.parse(/inspect\s+(\{.*\})/.exec(androidOut)![1]!) as Record<
-        string,
-        { code: string; msg: string }
-      >;
-      expect(androidJson.withIds!.code).toBe("invalid_argument");
-      expect(androidJson.withIds!.msg).toContain("only supported on iOS");
-      expect(androidJson.withEmpty!.code).toBe("invalid_argument");
-      expect(androidJson.withEmpty!.msg).toContain("only supported on iOS");
-      expect(androidJson.withNull!.code).toBe("invalid_argument");
-      expect(androidJson.withNull!.msg).toContain("only supported on iOS");
-      expect(androidJson.unknownKey!.code).toBe("invalid_argument");
-      expect(androidJson.unknownKey!.msg).toContain("Allowed keys: includeSystemUi, includeInvisible.");
-      expect(androidHarness.treeCalls).toBe(0);
-
-      // Android accepts includeInvisible and forwards it cleanly
-      const androidInvRes = await tools.get("tea_run_code")!({
-        description: "Verify Android uiTree includeInvisible option",
-        code: `
-          const badInv = await (async () => {
-            try { await (tea.uiTree as any)({ includeInvisible: "yes" }); return "NO_ERR"; }
-            catch (e) { return (e as { code?: string }).code ?? "ERR"; }
-          })();
-          const snap = await tea.uiTree({ includeInvisible: true });
-          const snapDefault = await tea.uiTree({ includeInvisible: false });
-          inspect({ badInv, hasTree: snap.tree.length > 0 && snapDefault.tree.length > 0 });
-        `,
-      });
-      expect(androidInvRes.isError, textOf(androidInvRes)).toBe(false);
-      expect(textOf(androidInvRes)).toContain("badInv: 'invalid_argument'");
-      expect(textOf(androidInvRes)).toContain("includeInvisible=true");
-      expect(androidHarness.treeCalls).toBe(2);
-      expect(androidHarness.treeArgs).toEqual([
+      const androidJson = JSON.parse(/inspect\s+(\{.*\})/.exec(androidOut)![1]!) as {
+        errs: Record<string, { code: string; msg: string }>;
+        fullWins: Array<{ id?: string; filtered: boolean; roots: number }>;
+        filteredWins: Array<{ id?: string; filtered: boolean; roots: number }>;
+        hasDefaultTree: boolean;
+      };
+      expect(androidJson.errs.withEmpty!.code).toBe("invalid_argument");
+      expect(androidJson.errs.withNull!.code).toBe("invalid_argument");
+      expect(androidJson.errs.badInv!.code).toBe("invalid_argument");
+      expect(androidJson.errs.unknownKey!.code).toBe("invalid_argument");
+      expect(androidJson.errs.unknownKey!.msg).toContain("Allowed keys: includeSystemUi, includeInvisible, windows.");
+      expect(androidJson.fullWins).toEqual([
+        { id: "w205", filtered: false, roots: 1 },
+        { id: "w101", filtered: false, roots: 1 },
+      ]);
+      expect(androidJson.filteredWins).toEqual([
+        { id: "w205", filtered: false, roots: 1 },
+        { id: "w101", filtered: true, roots: 0 },
+      ]);
+      expect(androidJson.hasDefaultTree).toBe(true);
+      expect(androidOut).toContain("includeInvisible=true");
+      expect(androidOut).toContain("windows=w205");
+      expect(androidTreeCalls).toEqual([
         { system: false, opts: { includeInvisible: true } },
+        { system: false, opts: { windows: ["w205"] } },
         { system: false, opts: undefined },
       ]);
 
@@ -5022,6 +5095,423 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       } finally {
         server.kernel.endRun(pastScope);
       }
+    } finally {
+      await server.dispose();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it("supports element click offset, advises disabling includeInvisible on uiTree timeout, and keeps non-selector fallback timeline labels accurate", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-offset-and-hygiene-"));
+    const androidHarness = createMockHarness();
+    let failTreeWithTimeout = false;
+    const androidProvider: DeviceProvider = {
+      ...androidHarness.provider,
+      tree: async (c, system, opts) => {
+        if (failTreeWithTimeout) {
+          throw DeviceError.timeout(
+            opts?.includeInvisible
+              ? "GET /tree?invisible=1 timed out after 10000ms."
+              : "GET /tree timed out after 6000ms.",
+          );
+        }
+        return androidHarness.provider.tree(c, system, opts);
+      },
+    };
+    const iosBase = createMockHarness();
+    const iosPerformLog: Array<{ op: string; body: Record<string, unknown> }> = [];
+    const iosProvider: DeviceProvider = {
+      ...iosBase.provider,
+      platform: "ios-simulator",
+      capabilities: () => ({
+        platform: "ios-simulator",
+        supportedKeys: ["home", "enter", "backspace"],
+        supportsAppEntry: false,
+        supportsInputAppend: false,
+        supportsElementRef: true,
+      }),
+      perform: async (_c, op, body) => {
+        iosPerformLog.push({ op, body });
+        return JSON.stringify({ ok: true, detail: `${op} ok` });
+      },
+    };
+
+    const server = new TeaServer({
+      sessions: new SessionManager((platform) =>
+        platform === "android" ? androidProvider : iosProvider,
+      ),
+    });
+    const tools = createDirectToolHandlers(server);
+
+    try {
+      // 1. Android: click offset validation + wire forwarding + zero offset omission + timeline label + non-selector fallback hygiene
+      await tools.get("preflight")!({
+        platform: "android",
+        goal: "Verify click offset, uiTree timeout hint, and fallback timeline labels",
+        workspace_root: tmp,
+      });
+
+      const offsetRes = await tools.get("tea_run_code")!({
+        description: "Verify Android selector click offset and validation",
+        code: `
+          const cap = async (fn: () => Promise<unknown>) => {
+            try { await fn(); return "NO_ERR"; }
+            catch (e) { return (e as { code?: string }).code ?? "ERR"; }
+          };
+          const errs = {
+            badLen: await cap(() => tea.click({ matchText: "唱歌", offset: [1] } as any)),
+            badNan: await cap(() => tea.click({ matchText: "唱歌", offset: [NaN, 0] } as any)),
+            badType: await cap(() => tea.click({ matchText: "唱歌", offset: "0,-70" } as any)),
+            onCoordTuple: await cap(() => (tea.click as any)([100, 200], { offset: [0, -10] })),
+            onCoordObj: await cap(() => (tea.click as any)({ x: 100, y: 200, offset: [0, -10] })),
+          };
+          await tea.click({ matchText: "唱歌", matchMode: "exact", offset: [0, -70] });
+          await tea.click({ matchText: "发言", longPress: true, offset: [12, -20] });
+          await tea.click({ matchText: "零偏移", offset: [0, 0] });
+          inspect(JSON.stringify(errs));
+        `,
+      });
+      expect(offsetRes.isError, textOf(offsetRes)).toBe(false);
+      const offsetOut = textOf(offsetRes);
+      expect(offsetOut).toContain('badLen":"invalid_argument"');
+      expect(offsetOut).toContain('badNan":"invalid_argument"');
+      expect(offsetOut).toContain('badType":"invalid_argument"');
+      expect(offsetOut).toContain('onCoordTuple":"invalid_argument"');
+      expect(offsetOut).toContain('onCoordObj":"invalid_argument"');
+      expect(offsetOut).toContain('click(text="唱歌", mode=exact, offset=[0,-70])');
+      expect(offsetOut).toContain('longPress(text="发言", offset=[12,-20])');
+      expect(offsetOut).toContain('click(text="零偏移")');
+      expect(offsetOut).not.toContain("offset=[0,0]");
+
+      expect(androidHarness.performs).toEqual([
+        {
+          op: "click_element",
+          body: {
+            selector: expect.objectContaining({ text: "唱歌", match_mode: "exact", include_system_ui: false }),
+            timeout_ms: 0,
+            offset_x: 0,
+            offset_y: -70,
+          },
+        },
+        {
+          op: "long_press",
+          body: {
+            selector: expect.objectContaining({ text: "发言", include_system_ui: false }),
+            timeout_ms: 0,
+            duration_ms: 700,
+            offset_x: 12,
+            offset_y: -20,
+          },
+        },
+        {
+          op: "click_element",
+          body: {
+            selector: expect.objectContaining({ text: "零偏移", include_system_ui: false }),
+            timeout_ms: 0,
+          },
+        },
+      ]);
+
+      // 2. Non-selector methods failing validation must NOT bleed matchText into timeline fallback labels
+      const hygieneRes = await tools.get("tea_run_code")!({
+        description: "Verify non-selector fallback action labels ignore illegal matchText",
+        code: `
+          const swallow = async (fn: () => Promise<unknown>) => {
+            try { await fn(); } catch {}
+          };
+          await swallow(() => (tea.typeText as any)({ text: "hello", matchText: "leaked" }));
+          await swallow(() => (tea.setClipboard as any)({ text: "clip", matchText: "leaked" }));
+          await swallow(() => (tea.openApp as any)({ appId: "com.demo", matchText: "leaked" }));
+          await swallow(() => (tea.pressKey as any)({ key: "back", count: 2, matchText: "leaked" }));
+        `,
+      });
+      expect(hygieneRes.isError, textOf(hygieneRes)).toBe(false);
+      const hygieneOut = textOf(hygieneRes);
+      expect(hygieneOut).toContain('typeText("hello")');
+      expect(hygieneOut).toContain('setClipboard("clip")');
+      expect(hygieneOut).toContain("openApp(com.demo)");
+      expect(hygieneOut).toContain("pressKey(back, count=2)");
+      expect(hygieneOut).not.toContain('text="leaked"');
+
+      // 3. uiTree timeout with includeInvisible=true suggests disabling includeInvisible
+      failTreeWithTimeout = true;
+      const timeoutRes = await tools.get("tea_run_code")!({
+        description: "Verify uiTree timeout guidance for includeInvisible",
+        code: `
+          const cap = async (fn: () => Promise<unknown>) => {
+            try { await fn(); return ""; }
+            catch (e) { return (e as Error).message; }
+          };
+          const withInv = await cap(() => tea.uiTree({ includeInvisible: true }));
+          const withoutInv = await cap(() => tea.uiTree());
+          inspect(JSON.stringify({ withInv, withoutInv }));
+        `,
+      });
+      expect(timeoutRes.isError, textOf(timeoutRes)).toBe(false);
+      const timeoutJson = JSON.parse(/inspect\s+(\{.*\})/.exec(textOf(timeoutRes))![1]!) as {
+        withInv: string;
+        withoutInv: string;
+      };
+      expect(timeoutJson.withInv).toContain("without `includeInvisible: true`");
+      expect(timeoutJson.withoutInv).not.toContain("includeInvisible");
+      failTreeWithTimeout = false;
+
+      // 4. iOS: ref click and selector click both forward offset_x / offset_y
+      await tools.get("preflight")!({
+        platform: "ios-simulator",
+        goal: "Verify iOS ref & selector click offset",
+        workspace_root: tmp,
+      });
+      const iosOffsetRes = await tools.get("tea_run_code")!({
+        description: "Verify iOS ref and selector click offset",
+        code: `
+          await tea.click({ ref: "@e9", offset: [0, -45] });
+          await tea.click({ ref: "@e10", longPress: true, offset: [8, 12] });
+          await tea.click({ ref: "@e11", offset: [0, 0] });
+          await tea.click({ matchText: "Sing", offset: [-15, -30] });
+        `,
+      });
+      expect(iosOffsetRes.isError, textOf(iosOffsetRes)).toBe(false);
+      const iosOffsetOut = textOf(iosOffsetRes);
+      expect(iosOffsetOut).toContain('click(ref="@e9", offset=[0,-45])');
+      expect(iosOffsetOut).toContain('longPress(ref="@e10", offset=[8,12])');
+      expect(iosOffsetOut).toContain('click(ref="@e11")');
+      expect(iosOffsetOut).toContain('click(text="Sing", offset=[-15,-30])');
+      expect(iosPerformLog).toEqual([
+        { op: "click_element", body: { ref: "@e9", timeout_ms: 0, offset_x: 0, offset_y: -45 } },
+        {
+          op: "long_press",
+          body: { ref: "@e10", timeout_ms: 0, duration_ms: 700, offset_x: 8, offset_y: 12 },
+        },
+        { op: "click_element", body: { ref: "@e11", timeout_ms: 0 } },
+        {
+          op: "click_element",
+          body: {
+            selector: expect.objectContaining({ text: "Sing", include_system_ui: false }),
+            timeout_ms: 0,
+            offset_x: -15,
+            offset_y: -30,
+          },
+        },
+      ]);
+    } finally {
+      await server.dispose();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it("emits a deduplicated multi-window reminder for heavy unfiltered multi-layer uiTree captures", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-mw-reminder-"));
+    const makeWindowBlock = (
+      id: string,
+      layer: number,
+      focused: boolean,
+      nodeCount: number,
+      filtered = false,
+    ): string => {
+      const header = `[window id=${id} type=app layer=${layer} bounds=[0,0][1206,2622]${focused ? " focused" : ""}${filtered ? " filtered" : ""}]`;
+      if (filtered || nodeCount === 0) return header;
+      const lines = [header, `d0 @e1 Window app-id="com.example.demo" [0,0][1206,2622]`];
+      for (let i = 1; i < nodeCount; i += 1) {
+        lines.push(`d1 @e${i + 1} StaticText text="item-${id}-${i}" [10,${10 + i * 10}][200,${20 + i * 10}]`);
+      }
+      return lines.join("\n");
+    };
+
+    // Unit check on extractExpandedWindows (ignores filtered placeholders and empty shells)
+    const sampleMixed = [
+      "[1206x2622 rotation=0]",
+      makeWindowBlock("w300", 3, false, 0),
+      makeWindowBlock("w200", 2, true, 3),
+      makeWindowBlock("w100", 1, false, 3, true),
+    ].join("\n");
+    expect(extractExpandedWindows(sampleMixed)).toEqual([
+      { id: "w200", focused: true, type: "app" },
+    ]);
+
+    let currentTree = [
+      "[1206x2622 rotation=0]",
+      makeWindowBlock("w200", 2, true, 5),
+      makeWindowBlock("w100", 1, false, 5),
+    ].join("\n");
+
+    const iosBase = createMockHarness();
+    const mockIos: DeviceProvider = {
+      ...iosBase.provider,
+      platform: "ios-simulator",
+      capabilities: () => ({
+        platform: "ios-simulator",
+        supportedKeys: ["home", "enter", "backspace"],
+        supportsAppEntry: false,
+        supportsInputAppend: false,
+        supportsElementRef: true,
+      }),
+      tree: async (_conn, _includeSystem, opts) => {
+        if (opts?.windows?.length) {
+          return {
+            tree: [
+              "[1206x2622 rotation=0]",
+              makeWindowBlock("w200", 2, true, 80),
+              makeWindowBlock("w100", 1, false, 0, true),
+            ].join("\n"),
+            page: "com.example.demo",
+          };
+        }
+        return { tree: currentTree, page: "com.example.demo" };
+      },
+    };
+
+    const server = new TeaServer({
+      sessions: new SessionManager(() => mockIos),
+    });
+    const tools = createDirectToolHandlers(server);
+
+    try {
+      await tools.get("preflight")!({
+        platform: "ios-simulator",
+        goal: "Verify multi-window reminder behavior",
+        workspace_root: tmp,
+      });
+
+      // 1. Small fast multi-window tree (<120 lines, <800ms) -> no reminder noise
+      const smallRes = await tools.get("tea_run_code")!({
+        description: "Small fast multi-window tree stays quiet",
+        code: `await tea.uiTree();`,
+      });
+      expect(smallRes.isError, textOf(smallRes)).toBe(false);
+      expect(textOf(smallRes)).not.toContain("Multiple expanded windows");
+
+      // 2. Heavy multi-window unfiltered tree (>=120 lines) -> reminds once with focused window ID
+      currentTree = [
+        "[1206x2622 rotation=0]",
+        makeWindowBlock("w250", 3, false, 10),
+        makeWindowBlock("w200", 2, true, 70),
+        makeWindowBlock("w100", 1, false, 60),
+      ].join("\n");
+      server.sessions.getActive()!.lastUiTreeFinishedAtMs = null;
+      const heavyRes = await tools.get("tea_run_code")!({
+        description: "Heavy unfiltered multi-window tree triggers reminder",
+        code: `await tea.uiTree();`,
+      });
+      expect(heavyRes.isError, textOf(heavyRes)).toBe(false);
+      const heavyText = textOf(heavyRes);
+      expect(heavyText).toContain("<system-reminder>");
+      expect(heavyText).toContain("Multiple expanded windows were captured (w250, w200, w100;");
+      expect(heavyText).toContain('tea.uiTree({ windows: ["w200"] })');
+
+      // 3. Same window-ID set again -> deduplicated (no repeated reminder)
+      server.sessions.getActive()!.lastUiTreeFinishedAtMs = null;
+      const dedupeRes = await tools.get("tea_run_code")!({
+        description: "Repeated same multi-window set is deduplicated",
+        code: `await tea.uiTree();`,
+      });
+      expect(dedupeRes.isError, textOf(dedupeRes)).toBe(false);
+      expect(textOf(dedupeRes)).not.toContain("Multiple expanded windows");
+
+      // 4. Filtered uiTree({ windows }) with new window set -> suppressed
+      currentTree = [
+        "[1206x2622 rotation=0]",
+        makeWindowBlock("w300", 2, true, 80),
+        makeWindowBlock("w100", 1, false, 60),
+      ].join("\n");
+      server.sessions.getActive()!.lastUiTreeFinishedAtMs = null;
+      const filteredRes = await tools.get("tea_run_code")!({
+        description: "Filtered uiTree does not trigger multi-window reminder",
+        code: `await tea.uiTree({ windows: ["w300"] });`,
+      });
+      expect(filteredRes.isError, textOf(filteredRes)).toBe(false);
+      expect(textOf(filteredRes)).not.toContain("Multiple expanded windows");
+
+      // 5. Unfiltered uiTree on the new heavy window set -> reminds once for new stack
+      server.sessions.getActive()!.lastUiTreeFinishedAtMs = null;
+      const newSetRes = await tools.get("tea_run_code")!({
+        description: "New heavy multi-window set reminds once",
+        code: `await tea.uiTree();`,
+      });
+      expect(newSetRes.isError, textOf(newSetRes)).toBe(false);
+      expect(textOf(newSetRes)).toContain("Multiple expanded windows were captured (w300, w100;");
+      expect(textOf(newSetRes)).toContain('tea.uiTree({ windows: ["w300"] })');
+
+      // 6. Focused blocking system alert above focused app window ->
+      //    (a) 1 app + 1 focused system alert is NOT filterable (suppressed)
+      currentTree = [
+        "[1206x2622 rotation=0]",
+        "[window id=w9001 type=system layer=100 bounds=[120,900][1059,1500] focused]\nd0 @e1 Alert [120,900][1059,1500]",
+        makeWindowBlock("w400", 2, true, 130),
+      ].join("\n");
+      server.sessions.getActive()!.lastUiTreeFinishedAtMs = null;
+      const singleAppPlusAlertRes = await tools.get("tea_run_code")!({
+        description: "Single app window plus focused system alert does not trigger unactionable reminder",
+        code: `await tea.uiTree();`,
+      });
+      expect(singleAppPlusAlertRes.isError, textOf(singleAppPlusAlertRes)).toBe(false);
+      expect(textOf(singleAppPlusAlertRes)).not.toContain("Multiple expanded windows");
+
+      //    (b) 2 app windows + 1 focused system alert -> recommends the focused app window w400, NOT system alert w9001
+      currentTree = [
+        "[1206x2622 rotation=0]",
+        "[window id=w9001 type=system layer=100 bounds=[120,900][1059,1500] focused]\nd0 @e1 Alert [120,900][1059,1500]",
+        makeWindowBlock("w400", 2, true, 80),
+        makeWindowBlock("w401", 1, false, 60),
+      ].join("\n");
+      server.sessions.getActive()!.lastUiTreeFinishedAtMs = null;
+      const twoAppsPlusAlertRes = await tools.get("tea_run_code")!({
+        description: "Two app windows plus focused system alert recommends focused app window",
+        code: `await tea.uiTree();`,
+      });
+      expect(twoAppsPlusAlertRes.isError, textOf(twoAppsPlusAlertRes)).toBe(false);
+      const twoAppsText = textOf(twoAppsPlusAlertRes);
+      expect(twoAppsText).toContain("Multiple expanded windows were captured (w9001, w400, w401;");
+      expect(twoAppsText).toContain('tea.uiTree({ windows: ["w400"] })');
+      expect(twoAppsText).not.toContain('tea.uiTree({ windows: ["w9001"] })');
+
+      // 7. Dedup persists across tea_reset, but resets on landing -> new preflight
+      await tools.get("tea_reset")!({ reason: "verify dedup persists in same session" });
+      server.sessions.getActive()!.lastUiTreeFinishedAtMs = null;
+      const postResetRes = await tools.get("tea_run_code")!({
+        description: "Same window stack stays deduplicated after tea_reset",
+        code: `await tea.uiTree();`,
+      });
+      expect(textOf(postResetRes)).not.toContain("Multiple expanded windows");
+
+      await tools.get("landing")!({});
+      await tools.get("preflight")!({
+        platform: "ios-simulator",
+        goal: "Verify multi-window dedup resets on new session",
+        workspace_root: tmp,
+      });
+      const newSessionRes = await tools.get("tea_run_code")!({
+        description: "New session reminds again for same multi-window stack",
+        code: `await tea.uiTree();`,
+      });
+      expect(textOf(newSessionRes)).toContain('tea.uiTree({ windows: ["w400"] })');
+
+      // 8. Validate scroll/swipe duration bounds (50..2000 vs 50..1000), iOS ref invalid offset, and scroll resetting uiTree throttle
+      const boundsRes = await tools.get("tea_run_code")!({
+        description: "Verify scroll/swipe duration bounds and invalid iOS ref offset",
+        code: `
+          const errOf = async (fn: () => Promise<unknown>) => {
+            try { await fn(); return "ok"; } catch (e) { return (e as Error).message; }
+          };
+          const scrollTooShort = await errOf(() => tea.scroll({ direction: "up", durationMs: 49 }));
+          const scrollMaxOk = await errOf(() => tea.scroll({ direction: "up", durationMs: 2000 }));
+          const scrollTooLong = await errOf(() => tea.scroll({ direction: "up", durationMs: 2001 }));
+          const swipeTooShort = await errOf(() => tea.swipe({ direction: "left", durationMs: 49 }));
+          const swipeMaxOk = await errOf(() => tea.swipe({ direction: "left", durationMs: 1000 }));
+          const swipeTooLong = await errOf(() => tea.swipe({ direction: "left", durationMs: 1001 }));
+          const refBadOffset = await errOf(() => tea.click({ ref: "@e1", offset: [Infinity, 0] }));
+          inspect(JSON.stringify({ scrollTooShort, scrollMaxOk, scrollTooLong, swipeTooShort, swipeMaxOk, swipeTooLong, refBadOffset }));
+        `,
+      });
+      expect(boundsRes.isError, textOf(boundsRes)).toBe(false);
+      const bJson = JSON.parse(/inspect\s+(\{.*\})/.exec(textOf(boundsRes))![1]!) as Record<string, string>;
+      expect(bJson.scrollTooShort).toContain("between 50 and 2000");
+      expect(bJson.scrollMaxOk).toBe("ok");
+      expect(bJson.scrollTooLong).toContain("between 50 and 2000");
+      expect(bJson.swipeTooShort).toContain("between 50 and 1000");
+      expect(bJson.swipeMaxOk).toBe("ok");
+      expect(bJson.swipeTooLong).toContain("between 50 and 1000");
+      expect(bJson.refBadOffset).toContain("offset");
     } finally {
       await server.dispose();
       fs.rmSync(tmp, { recursive: true, force: true });

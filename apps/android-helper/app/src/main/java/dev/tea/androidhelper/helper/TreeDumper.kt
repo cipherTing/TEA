@@ -31,12 +31,20 @@ data class DisplayGeometry(
     val rotation: Int,
 )
 
-/** Window-level metadata attached to top-level window roots in multi-window dumps. */
+/** Window-level metadata attached to top-level windows in multi-window or filtered dumps. */
 internal data class WindowMeta(
     val type: String,
     val layer: Int,
     val bounds: BoundsBox,
     val focused: Boolean,
+    val id: String = "",
+    val filtered: Boolean = false,
+)
+
+/** One window slot in a prepared tree dump (`root == null` when filtered out without child traversal). */
+internal data class WindowDumpEntry(
+    val meta: WindowMeta?,
+    val root: UiNode?,
 )
 
 /** Snapshot of a node (or a window root), with clipped screen coordinates and visibility state. */
@@ -77,8 +85,15 @@ internal class UiNode(
         get() = offscreen || (bounds.isEmpty && offscreenDirection != null)
 }
 
-/** Compact indented hierarchy snapshots over the active accessibility windows. */
+/** Compact hierarchy snapshots over the active accessibility windows. */
 object TreeDumper {
+    /**
+     * Tree line prefix format switch (A/B evaluation toggle; keep both branches until finalized):
+     * - `true` (active): depth-number prefix (`d0 `, `d1 `, ...) with zero leading indentation spaces.
+     * - `false` (legacy): 2-space indentation + `- ` (`- `, `  - `, ...).
+     */
+    internal const val USE_DEPTH_PREFIX_FORMAT = true
+
     private val WHITESPACE_REGEX = Regex("\\s+")
 
     private val screenshotExecutor: ScheduledExecutorService =
@@ -90,6 +105,7 @@ object TreeDumper {
         service: AccessibilityService,
         includeSystem: Boolean = false,
         includeInvisible: Boolean = false,
+        windowFilter: Set<String>? = null,
     ): String {
         val geometry = displayGeometry(service)
         val allWindows = try {
@@ -99,9 +115,25 @@ object TreeDumper {
         }
         val selectedWindows = selectWindowsForInspection(allWindows, includeSystem)
         val screen = Rect(0, 0, geometry.width, geometry.height)
-        val collected = mutableListOf<UiNode>()
+        val entries = mutableListOf<WindowDumpEntry>()
         try {
+            val rawMetas = ArrayList<WindowMeta>(selectedWindows.size)
+            val clips = ArrayList<Rect>(selectedWindows.size)
+            val rawIds = ArrayList<Int>(selectedWindows.size)
             for (window in selectedWindows) {
+                val clip = windowClip(screen, window)
+                clips.add(clip)
+                rawMetas.add(buildWindowMeta(window, BoundsBox.fromRect(clip)))
+                rawIds.add(window.id)
+            }
+            val assignedMetas = assignStableWindowIds(rawMetas, rawIds)
+            for (index in selectedWindows.indices) {
+                val window = selectedWindows[index]
+                val meta = assignedMetas[index]
+                if (!shouldExpandWindow(meta, windowFilter)) {
+                    entries += WindowDumpEntry(meta = meta.copy(filtered = true), root = null)
+                    continue
+                }
                 val root = try {
                     window.root
                 } catch (_: Throwable) {
@@ -109,14 +141,13 @@ object TreeDumper {
                 } ?: continue
                 try {
                     if (root.packageName == service.packageName) continue
-                    val clip = windowClip(screen, window)
-                    val meta = buildWindowMeta(window, BoundsBox.fromRect(clip))
-                    collected += collectNode(
+                    val uiRoot = collectNode(
                         node = root,
-                        viewport = NodeViewport(root, clip),
+                        viewport = NodeViewport(root, clips[index]),
                         includeInvisible = includeInvisible,
                         windowMeta = meta,
                     )
+                    entries += WindowDumpEntry(meta = meta, root = uiRoot)
                 } finally {
                     root.recycleCompat()
                 }
@@ -124,8 +155,8 @@ object TreeDumper {
         } finally {
             allWindows.forEach(AccessibilityWindowInfo::recycleCompat)
         }
-        val roots = if (collected.isNotEmpty()) {
-            collected
+        val finalEntries = if (entries.isNotEmpty()) {
+            entries
         } else {
             val active = runCatching { service.rootInActiveWindow }.getOrNull()
             if (active == null) {
@@ -133,13 +164,12 @@ object TreeDumper {
             } else {
                 try {
                     if (active.packageName != service.packageName) {
-                        mutableListOf(
-                            collectNode(
-                                node = active,
-                                viewport = NodeViewport(active, screen),
-                                includeInvisible = includeInvisible,
-                            ),
+                        val uiRoot = collectNode(
+                            node = active,
+                            viewport = NodeViewport(active, screen),
+                            includeInvisible = includeInvisible,
                         )
+                        mutableListOf(WindowDumpEntry(meta = null, root = uiRoot))
                     } else {
                         mutableListOf()
                     }
@@ -148,12 +178,13 @@ object TreeDumper {
                 }
             }
         }
-        return renderPreparedTree(
+        return renderPreparedWindowEntries(
             width = geometry.width,
             height = geometry.height,
             rotation = geometry.rotation,
-            roots = roots,
+            entries = finalEntries,
             includeInvisible = includeInvisible,
+            forceWindowHeaders = windowFilter != null,
         )
     }
 
@@ -209,19 +240,41 @@ object TreeDumper {
         rotation: Int,
         roots: MutableList<UiNode>,
         includeInvisible: Boolean = false,
+        forceWindowHeaders: Boolean = false,
+    ): String = renderPreparedWindowEntries(
+        width = width,
+        height = height,
+        rotation = rotation,
+        entries = roots.map { root -> WindowDumpEntry(meta = root.windowMeta, root = root) },
+        includeInvisible = includeInvisible,
+        forceWindowHeaders = forceWindowHeaders,
+    )
+
+    internal fun renderPreparedWindowEntries(
+        width: Int,
+        height: Int,
+        rotation: Int,
+        entries: List<WindowDumpEntry>,
+        includeInvisible: Boolean = false,
+        forceWindowHeaders: Boolean = false,
     ): String {
-        for (root in roots) {
+        val activeRoots = mutableListOf<UiNode>()
+        for (entry in entries) {
+            if (entry.meta?.filtered == true) continue
+            val root = entry.root ?: continue
             hoistSemanticEmpty(root)
+            activeRoots.add(root)
         }
-        deduplicateWindowRoots(roots)
-        val tags = computeTags(roots)
-        return formatCompactTree(
+        deduplicateWindowRoots(activeRoots)
+        val tags = computeTags(activeRoots)
+        return formatCompactWindowEntries(
             width = width,
             height = height,
             rotation = rotation,
-            roots = roots,
+            entries = entries,
             tags = tags,
             includeInvisible = includeInvisible,
+            forceWindowHeaders = forceWindowHeaders,
         )
     }
 
@@ -308,6 +361,33 @@ object TreeDumper {
         )
     }
 
+    internal fun assignStableWindowIds(
+        metas: List<WindowMeta>,
+        rawWindowIds: List<Int>,
+    ): List<WindowMeta> {
+        val used = HashSet<String>(metas.size)
+        return metas.mapIndexed { index, meta ->
+            val rawId = rawWindowIds.getOrNull(index) ?: -1
+            val base = if (rawId >= 0) "w$rawId" else "w_${meta.type}_${meta.layer}"
+            var candidate = base
+            var suffix = 2
+            while (!used.add(candidate)) {
+                candidate = "${base}_$suffix"
+                suffix += 1
+            }
+            meta.copy(id = candidate)
+        }
+    }
+
+    internal fun shouldExpandWindow(
+        meta: WindowMeta,
+        windowFilter: Set<String>?,
+    ): Boolean {
+        if (windowFilter == null) return true
+        if (meta.type == "system" && meta.focused) return true
+        return meta.id in windowFilter
+    }
+
     // ----- pruning -----
 
     /** A structural wrapper with no semantic content, identifier, input hints, or state flags. */
@@ -348,6 +428,7 @@ object TreeDumper {
         top = node.bounds.top,
         right = node.bounds.right,
         bottom = node.bounds.bottom,
+        visibleToUser = node.visibleToUser,
     )
 
     private fun deduplicateWindowRoots(roots: MutableList<UiNode>) {
@@ -408,16 +489,40 @@ object TreeDumper {
         roots: List<UiNode>,
         tags: Map<String, String>,
         includeInvisible: Boolean = false,
+        forceWindowHeaders: Boolean = false,
+    ): String = formatCompactWindowEntries(
+        width = width,
+        height = height,
+        rotation = rotation,
+        entries = roots.map { WindowDumpEntry(meta = it.windowMeta, root = it) },
+        tags = tags,
+        includeInvisible = includeInvisible,
+        forceWindowHeaders = forceWindowHeaders,
+    )
+
+    internal fun formatCompactWindowEntries(
+        width: Int,
+        height: Int,
+        rotation: Int,
+        entries: List<WindowDumpEntry>,
+        tags: Map<String, String>,
+        includeInvisible: Boolean = false,
+        forceWindowHeaders: Boolean = false,
     ): String {
         val out = StringBuilder(1024)
         out.append('[').append(width).append('x').append(height)
             .append(" rotation=").append(rotation).append("]\n")
-        val emitWindowHeaders = roots.size > 1 && roots.any { it.windowMeta != null }
+        val emitWindowHeaders = forceWindowHeaders ||
+            (entries.size > 1 && entries.any { it.meta != null }) ||
+            entries.any { it.meta?.filtered == true }
         if (emitWindowHeaders) {
-            for (root in roots) {
-                root.windowMeta?.let { meta ->
+            for (entry in entries) {
+                val meta = entry.meta
+                if (meta != null) {
                     writeWindowHeader(out, meta)
+                    if (meta.filtered) continue
                 }
+                val root = entry.root ?: continue
                 writeSiblingGroup(
                     out = out,
                     nodes = listOf(root),
@@ -430,7 +535,7 @@ object TreeDumper {
         } else {
             writeSiblingGroup(
                 out = out,
-                nodes = roots,
+                nodes = entries.mapNotNull { it.root },
                 depth = 0,
                 tags = tags,
                 parentPackage = null,
@@ -441,10 +546,15 @@ object TreeDumper {
     }
 
     private fun writeWindowHeader(out: StringBuilder, meta: WindowMeta) {
-        out.append("[window type=").append(meta.type)
+        out.append("[window")
+        if (meta.id.isNotEmpty()) {
+            out.append(" id=").append(meta.id)
+        }
+        out.append(" type=").append(meta.type)
             .append(" layer=").append(meta.layer)
             .append(" bounds=").append(meta.bounds)
         if (meta.focused) out.append(" focused")
+        if (meta.filtered) out.append(" filtered")
         out.append("]\n")
     }
 
@@ -479,8 +589,13 @@ object TreeDumper {
         includeInvisible: Boolean,
         includeChildren: Boolean = true,
     ) {
-        repeat(depth) { out.append("  ") }
-        out.append("- ")
+        if (USE_DEPTH_PREFIX_FORMAT) {
+            out.append('d').append(depth).append(' ')
+        } else {
+            // Legacy 2-space indented `- ` format (retained behind USE_DEPTH_PREFIX_FORMAT).
+            repeat(depth) { out.append("  ") }
+            out.append("- ")
+        }
         val tag = sanitizeTag(tags[node.fullClass] ?: shortClass(node.fullClass))
         out.append(tag)
         if (!node.packageName.isNullOrEmpty() && node.packageName != parentPackage) {

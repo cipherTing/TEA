@@ -210,6 +210,22 @@ final class ProtocolModelsTests: XCTestCase {
 
         let swipeReq = SwipeRequest(x1: 500, y1: 1800, x2: 500, y2: 600, duration: 350)
         XCTAssertEqual(try decoder.decode(SwipeRequest.self, from: try encoder.encode(swipeReq)), swipeReq)
+
+        let decodedScroll = try decoder.decode(
+            SwipeRequest.self,
+            from: Data(#"{"x1":500,"y1":1800,"x2":500,"y2":600,"duration":450,"hold_end":true}"#.utf8)
+        )
+        XCTAssertEqual(decodedScroll.hold_end, true)
+        XCTAssertEqual(decodedScroll.duration, 450)
+        let reencodedScroll = try decoder.decode(SwipeRequest.self, from: try encoder.encode(decodedScroll))
+        XCTAssertEqual(reencodedScroll, decodedScroll)
+
+        let decodedSwipe = try decoder.decode(
+            SwipeRequest.self,
+            from: Data(#"{"x1":500,"y1":1800,"x2":500,"y2":600,"hold_end":false}"#.utf8)
+        )
+        XCTAssertEqual(decodedSwipe.hold_end, false)
+        XCTAssertNil(decodedSwipe.duration)
     }
 
     func testAccessibilityReadinessAndTargetAppRejection() throws {
@@ -287,6 +303,24 @@ final class ProtocolModelsTests: XCTestCase {
 
         let textOnly = SetTextRequest(text: "1234")
         XCTAssertEqual(try decoder.decode(SetTextRequest.self, from: try encoder.encode(textOnly)), textOnly)
+
+        // Optional pixel offsets decode/encode cleanly and reject non-finite values.
+        let withOffset = try decoder.decode(
+            ElementActionRequest.self,
+            from: Data(#"{"ref":"@e9","offset_x":12.5,"offset_y":-70}"#.utf8)
+        )
+        XCTAssertEqual(withOffset.offset_x, 12.5)
+        XCTAssertEqual(withOffset.offset_y, -70)
+        XCTAssertNoThrow(try withOffset.validateTarget())
+
+        let nanOffsetRef = ElementActionRequest(ref: "@e9", offset_x: .nan, offset_y: 0)
+        XCTAssertThrowsError(try nanOffsetRef.validateTarget()) { error in
+            XCTAssertEqual((error as? HelperCommandError)?.code, .invalidArgument)
+        }
+        let infOffsetSelector = ElementActionRequest(selector: ElementSelector(text: "Save"), offset_x: 0, offset_y: .infinity)
+        XCTAssertThrowsError(try infOffsetSelector.validateTarget()) { error in
+            XCTAssertEqual((error as? HelperCommandError)?.code, .invalidArgument)
+        }
     }
 
     func testHelperErrorCodeHttpStatusCodeMappingIsExhaustiveAndNon200Non404() {

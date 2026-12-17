@@ -146,7 +146,7 @@ class CommandServer(
  * Helper HTTP module (plugins + routing), kept as an [Application] extension for `testApplication`.
  *
  *   GET  /ping                     -> health + clock + live display geometry (no auth)
- *   GET  /tree[?system=1][&invisible=1] -> compact accessibility hierarchy text
+ *   GET  /tree[?system=1][&invisible=1][&windows=<id1,id2,...>] -> compact accessibility hierarchy text
  *   GET  /screenshot[?quality=]    -> original-size JPEG (full display)
  *   GET  /apps                     -> all visible installed applications with labels
  *   GET  /state                    -> helper clock, keyboard visibility, and drained transient events
@@ -156,7 +156,7 @@ class CommandServer(
  *   POST /click_screen             -> explicit screen-coordinate tap or long-press
  *   POST /long_press_element       -> fresh selector lookup + long-press
  *   POST /find_elements            -> compact tree snippets for selector matches
- *   POST /swipe                    -> two-point swipe in pixels
+ *   POST /swipe                    -> two-point swipe (hold_end=false) or zero-inertia scroll (hold_end=true) in pixels
  *   POST /text                     -> set or append text on the focused editable field
  *   POST /clipboard                -> stage plain text onto the device clipboard
  *   POST /wait_transient           -> event-driven wait for toast/notification
@@ -220,11 +220,15 @@ fun Application.helperApi(
                     ?.let { it == "1" || it.equals("true", true) } ?: false
                 val includeInvisible = call.request.queryParameters["invisible"]
                     ?.let { it == "1" || it.equals("true", true) } ?: false
+                val windowFilter = parseWindowFilterQuery(
+                    call.request.queryParameters.getAll("windows")?.joinToString(","),
+                )
                 call.respondResult(
                     executor.execute(
                         HelperCommand.DumpTree(
                             includeSystem = system,
                             includeInvisible = includeInvisible,
+                            windowFilter = windowFilter,
                         ),
                     ),
                 )
@@ -293,6 +297,12 @@ fun Application.helperApi(
             call.authed(onHostActivity) { call.respondResult(executor.execute(call.receive<HelperCommand.WaitTransient>())) }
         }
     }
+}
+
+internal fun parseWindowFilterQuery(raw: String?): Set<String>? {
+    if (raw.isNullOrBlank()) return null
+    val ids = raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+    return ids.ifEmpty { null }
 }
 
 private suspend fun ApplicationCall.authed(

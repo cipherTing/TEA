@@ -591,4 +591,38 @@ class AccessibilityActionsTest {
         assertEquals(listOf("anon1", "anon2"), deduped.map { it.tag })
         assertTrue(disposed.isEmpty())
     }
+
+    @Test
+    fun `formatOccludedDetail emits pure factual description without duplicated recovery instructions`() {
+        val kbDetail = AccessibilityActions.formatOccludedDetail(
+            targetDesc = """text="确定" bounds=[100,2000][300,2100]""",
+            finding = OcclusionFinding(
+                isKeyboard = true,
+                occluderLabel = "soft keyboard",
+                occluderBounds = BoundsBox(0, 1500, 1080, 2400),
+            ),
+        )
+        assertEquals(
+            """Target [text="确定" bounds=[100,2000][300,2100]] is covered by the active soft keyboard ([0,1500][1080,2400]).""",
+            kbDetail,
+        )
+        assertFalse(kbDetail.contains("Dismiss"))
+        assertFalse(kbDetail.contains("scroll"))
+
+        val overlayDetail = AccessibilityActions.formatOccludedDetail(
+            targetDesc = """text="取消" bounds=[100,900][300,1000]""",
+            finding = OcclusionFinding(
+                isKeyboard = false,
+                occluderLabel = "PopupWindow (com.demo)",
+                occluderBounds = BoundsBox(50, 700, 1030, 1400),
+            ),
+        )
+        assertEquals(
+            """Target [text="取消" bounds=[100,900][300,1000]] is covered by upper window PopupWindow (com.demo) ([50,700][1030,1400]).""",
+            overlayDetail,
+        )
+        assertFalse(overlayDetail.contains("Handle"))
+        assertFalse(overlayDetail.contains("dismiss"))
+        assertFalse(overlayDetail.contains("scroll"))
+    }
 }

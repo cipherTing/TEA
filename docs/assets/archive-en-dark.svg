@@ -1,252 +1,149 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 518" width="1080" height="518" role="img" aria-label="TEA Living App Map — Principles and Architecture">
-  <defs>
-    <marker id="ar_en_dark" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M 0 1 L 10 5 L 0 9 z" fill="#34D399"/>
-    </marker>
-    <marker id="ar_sky_en_dark" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38BDF8"/>
-    </marker>
-    <marker id="ar_pu_en_dark" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M 0 1 L 10 5 L 0 9 z" fill="#C084FC"/>
-    </marker>
-  </defs>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 510" width="1080" height="510" role="img" aria-label="App Archiving (App Map): Markdown Wikilink graph, spatial wireframes, and reuse loop">
+  <rect x="0.75" y="0.75" width="1078.5" height="508.5" rx="14" fill="#0E0E0E" stroke="#2A2724" stroke-width="1.5"/>
 
-  <!-- Outer Card -->
-  <rect x="0.75" y="0.75" width="1078.5" height="516.5" rx="14" fill="#0D1117" stroke="#30363D" stroke-width="1.5"/>
+  <text x="34" y="42" fill="#FAF6F0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="22" font-weight="700">App Archiving (App Map)</text>
+  <text x="34" y="67" fill="#A39B91" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="14">Persist verified screens, routes, and interaction constraints into a navigable Markdown graph isolated from per-run logs.</text>
 
-  <!-- Header -->
-  <text x="34" y="42" fill="#F0F6FC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="22" font-weight="700">Living App Map That Grows Every Run</text>
-  <text x="34" y="68" fill="#9CA3AF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="14">Turn every test session into a navigable, visual knowledge graph for both humans and AI — never throwaway logs.</text>
-
-  <!-- ================= COLUMN 1: WIKILINK KNOWLEDGE GRAPH ================= -->
+  <!-- Panel 1: Graph View -->
   <g transform="translate(34, 90)">
-    <defs>
-      <pattern id="gdot_en_dark" width="16" height="16" patternUnits="userSpaceOnUse">
-        <circle cx="8" cy="8" r="0.9" fill="#64748B" opacity="0.25"/>
-      </pattern>
-      <clipPath id="gclip_en_dark">
-        <rect x="0" y="0" width="294" height="218" rx="10"/>
-      </clipPath>
-    </defs>
+    <rect x="0" y="0" width="322" height="314" rx="12" fill="#15181F" stroke="#475569" stroke-width="1.3"/>
+    <rect x="16" y="16" width="32" height="22" rx="6" fill="#0F1218" stroke="#475569" stroke-width="1"/>
+    <text x="32" y="31" text-anchor="middle" fill="#93C5FD" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="700">01</text>
+    <text x="58" y="32" fill="#FAF6F0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" font-weight="700">Wikilink Knowledge Graph</text>
+    <text x="16" y="56" fill="#93C5FD" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12" font-weight="600">Page route spine + one-way feature leaves</text>
 
-    <rect x="0" y="0" width="322" height="304" rx="12" fill="#111C2D" stroke="#38BDF8" stroke-width="1.4"/>
-    <rect x="16" y="14" width="30" height="22" rx="6" fill="#0D1117" stroke="#38BDF8" stroke-opacity="0.6"/>
-    <text x="31" y="29" text-anchor="middle" fill="#7DD3FC" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="700">01</text>
-    <text x="56" y="30" fill="#F0F6FC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" font-weight="700">Wikilink Graph</text>
-    <text x="16" y="54" fill="#7DD3FC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12" font-weight="600">Linked Page Nodes + One-Way Leaves</text>
-    <line x1="16" y1="66" x2="306" y2="66" stroke="#262C36" stroke-width="1"/>
+    <rect x="16" y="70" width="290" height="200" rx="10" fill="#0E0E0E" stroke="#2E2B27" stroke-width="1"/>
+    <text x="28" y="88" fill="#9E968C" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="600">Graph View</text>
+    <circle cx="156" cy="84" r="3" fill="#93C5FD"/><text x="164" y="88" fill="#9E968C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10.5">Pages</text>
+    <circle cx="204" cy="84" r="3" fill="#C4B5FD"/><text x="212" y="88" fill="#9E968C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10.5">Features</text>
+    <circle cx="252" cy="84" r="3" fill="#EAB366"/><text x="260" y="88" fill="#9E968C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10.5">Domain</text>
 
-    <!-- Embedded Obsidian-style Graph View Canvas -->
-    <g transform="translate(14, 74)">
-      <g clip-path="url(#gclip_en_dark)">
-        <rect x="0" y="0" width="294" height="218" fill="#0B1018"/>
-        <rect x="0" y="24" width="294" height="160" fill="url(#gdot_en_dark)"/>
+    <!-- Edges -->
+    <line x1="60" y1="138" x2="146" y2="122" stroke="#93C5FD" stroke-opacity="0.55" stroke-width="1.5"/>
+    <line x1="146" y1="122" x2="254" y2="126" stroke="#93C5FD" stroke-opacity="0.55" stroke-width="1.5"/>
+    <line x1="146" y1="122" x2="96" y2="180" stroke="#93C5FD" stroke-opacity="0.65" stroke-width="1.5"/>
+    <line x1="146" y1="122" x2="180" y2="180" stroke="#93C5FD" stroke-opacity="0.65" stroke-width="1.5"/>
+    <line x1="96" y1="180" x2="180" y2="180" stroke="#93C5FD" stroke-opacity="0.35" stroke-width="1.2" stroke-dasharray="3 3"/>
+    <line x1="96" y1="180" x2="62" y2="230" stroke="#C4B5FD" stroke-opacity="0.65" stroke-width="1.3" stroke-dasharray="3 3"/>
+    <line x1="96" y1="180" x2="148" y2="234" stroke="#9E968C" stroke-opacity="0.55" stroke-width="1.3"/>
+    <line x1="180" y1="180" x2="232" y2="232" stroke="#EAB366" stroke-opacity="0.7" stroke-width="1.3" stroke-dasharray="3 3"/>
+    <line x1="254" y1="126" x2="262" y2="182" stroke="#C4B5FD" stroke-opacity="0.65" stroke-width="1.3" stroke-dasharray="3 3"/>
 
-        <!-- Mini Graph Header -->
-        <rect x="0" y="0" width="294" height="24" fill="#111827"/>
-        <line x1="0" y1="24" x2="294" y2="24" stroke="#1F2937" stroke-width="1"/>
-        <circle cx="14" cy="12" r="3" fill="#A855F7"/>
-        <text x="23" y="15.5" fill="#9CA3AF" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.5" font-weight="700">Graph View</text>
-      <circle cx="146" cy="12" r="3.2" fill="#38BDF8"/>
-      <text x="153" y="15.5" fill="#9CA3AF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="9.5">Page</text>
-      <circle cx="194" cy="12" r="3.2" fill="#A855F7"/>
-      <text x="201" y="15.5" fill="#9CA3AF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="9.5">Feat</text>
-      <circle cx="240" cy="12" r="3.2" fill="#F59E0B"/>
-      <text x="247" y="15.5" fill="#9CA3AF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="9.5">Domain</text>
+    <!-- Nodes -->
+    <circle cx="60" cy="138" r="6" fill="#6EE7B7"/>
+    <text x="60" y="156" text-anchor="middle" fill="#9E968C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10.5">Entry</text>
+    <circle cx="146" cy="122" r="10.5" fill="#93C5FD"/><circle cx="146" cy="122" r="4.5" fill="#0E0E0E"/>
+    <text x="146" y="145" text-anchor="middle" fill="#FAF6F0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11" font-weight="700">Shell</text>
+    <circle cx="254" cy="126" r="6.5" fill="#93C5FD"/>
+    <text x="254" y="144" text-anchor="middle" fill="#9E968C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10.5">Global</text>
+    <circle cx="96" cy="180" r="8" fill="#93C5FD"/>
+    <text x="96" y="200" text-anchor="middle" fill="#ECE6DF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10.5">Branch A</text>
+    <circle cx="180" cy="180" r="8" fill="#93C5FD"/>
+    <text x="180" y="200" text-anchor="middle" fill="#ECE6DF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10.5">Branch B</text>
+    <circle cx="262" cy="182" r="6" fill="#C4B5FD"/>
+    <text x="262" y="200" text-anchor="middle" fill="#C4B5FD" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10">Overlay</text>
+    <circle cx="62" cy="230" r="6" fill="#C4B5FD"/>
+    <text x="62" y="248" text-anchor="middle" fill="#C4B5FD" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10">Panel</text>
+    <circle cx="148" cy="234" r="5.5" fill="#9E968C"/>
+    <text x="148" y="252" text-anchor="middle" fill="#9E968C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10">Modal/Sub</text>
+    <circle cx="232" cy="232" r="6.5" fill="#EAB366"/>
+    <text x="232" y="250" text-anchor="middle" fill="#F3C37A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10">Contracts</text>
 
-        <!-- Wikilink Edges (drawn beneath nodes) -->
-        <!-- Entry -> Layout Hub -->
-        <line x1="42" y1="48" x2="125" y2="52" stroke="#38BDF8" stroke-width="1.6" stroke-opacity="0.75"/>
-        <!-- Layout Hub -> Global Hub -->
-        <line x1="154" y1="52" x2="230" y2="54" stroke="#38BDF8" stroke-width="1.7" stroke-opacity="0.8"/>
-        <!-- Layout Hub -> Branch A & Branch B -->
-        <line x1="131" y1="63" x2="84" y2="99" stroke="#38BDF8" stroke-width="1.6" stroke-opacity="0.8"/>
-        <line x1="146" y1="64" x2="164" y2="98" stroke="#38BDF8" stroke-width="1.6" stroke-opacity="0.8"/>
-        <!-- Lateral dashed edge: Branch A <-> Branch B -->
-        <line x1="89" y1="106" x2="157" y2="108" stroke="#38BDF8" stroke-width="1.4" stroke-dasharray="3.5 2.5" stroke-opacity="0.85"/>
-        <!-- Multi-entry convergence: Branch B -> Global Hub -->
-        <line x1="176" y1="101" x2="233" y2="62" stroke="#38BDF8" stroke-width="1.4" stroke-opacity="0.7"/>
-        <!-- Branch A -> Subpage/Modal -->
-        <line x1="84" y1="115" x2="120" y2="147" stroke="#38BDF8" stroke-width="1.4" stroke-opacity="0.7"/>
-        <!-- One-way purple Feature edges -->
-        <line x1="72" y1="114" x2="50" y2="143" stroke="#C084FC" stroke-width="1.5" stroke-dasharray="3 2.2" marker-end="url(#ar_pu_en_dark)"/>
-        <line x1="244" y1="66" x2="248" y2="104" stroke="#C084FC" stroke-width="1.5" stroke-dasharray="3 2.2" marker-end="url(#ar_pu_en_dark)"/>
-        <!-- Dotted note link -->
-        <line x1="175" y1="115" x2="208" y2="147" stroke="#F59E0B" stroke-width="1.3" stroke-dasharray="2 2.5" stroke-opacity="0.85"/>
-
-        <!-- Nodes (with Obsidian glow halos & degree-scaled radii) -->
-        <!-- 1. Entry (Emerald) -->
-        <circle cx="42" cy="48" r="13" fill="#34D399" opacity="0.18"/>
-        <circle cx="42" cy="48" r="7.5" fill="#10B981" stroke="#0B1018" stroke-width="1.6"/>
-        <text x="42" y="67" text-anchor="middle" fill="#E6EDF3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="600" paint-order="stroke" stroke="#0B1018" stroke-width="4" stroke-linejoin="round">Entry</text>
-
-        <!-- 2. Main Layout Hub (Largest Sky Hub) -->
-        <circle cx="140" cy="52" r="21" fill="#38BDF8" opacity="0.18"/>
-        <circle cx="140" cy="52" r="13.5" fill="#38BDF8" stroke="#0B1018" stroke-width="2"/>
-        <circle cx="140" cy="52" r="5" fill="#0B1018" opacity="0.9"/>
-        <text x="140" y="76.5" text-anchor="middle" fill="#38BDF8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11" font-weight="700" paint-order="stroke" stroke="#0B1018" stroke-width="4" stroke-linejoin="round">Layout</text>
-
-        <!-- 3. Shared Global Hub (High-degree Sky Node) -->
-        <circle cx="242" cy="54" r="17.5" fill="#38BDF8" opacity="0.18"/>
-        <circle cx="242" cy="54" r="10.5" fill="#38BDF8" stroke="#0B1018" stroke-width="1.8"/>
-        <text x="242" y="76" text-anchor="middle" fill="#38BDF8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="700" paint-order="stroke" stroke="#0B1018" stroke-width="4" stroke-linejoin="round">Global</text>
-
-        <!-- 4. Branch A -->
-        <circle cx="78" cy="106" r="14.5" fill="#38BDF8" opacity="0.14"/>
-        <circle cx="78" cy="106" r="9" fill="#38BDF8" stroke="#0B1018" stroke-width="1.6"/>
-        <text x="78" y="126.5" text-anchor="middle" fill="#E6EDF3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="600" paint-order="stroke" stroke="#0B1018" stroke-width="4" stroke-linejoin="round">Branch A</text>
-
-        <!-- 5. Branch B -->
-        <circle cx="168" cy="108" r="14.5" fill="#38BDF8" opacity="0.14"/>
-        <circle cx="168" cy="108" r="9" fill="#38BDF8" stroke="#0B1018" stroke-width="1.6"/>
-        <text x="168" y="128.5" text-anchor="middle" fill="#E6EDF3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="600" paint-order="stroke" stroke="#0B1018" stroke-width="4" stroke-linejoin="round">Branch B</text>
-
-        <!-- 6. Feature Leaf 1 (Purple) -->
-        <circle cx="44" cy="151" r="12" fill="#C084FC" opacity="0.2"/>
-        <circle cx="44" cy="151" r="7" fill="#A855F7" stroke="#0B1018" stroke-width="1.5"/>
-        <text x="44" y="170" text-anchor="middle" fill="#C084FC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10" font-weight="600" paint-order="stroke" stroke="#0B1018" stroke-width="4" stroke-linejoin="round">Panel</text>
-
-        <!-- 7. Subpage / Modal -->
-        <circle cx="126" cy="152" r="12" fill="#38BDF8" opacity="0.12"/>
-        <circle cx="126" cy="152" r="7" fill="#94A3B8" stroke="#0B1018" stroke-width="1.5"/>
-        <text x="126" y="171" text-anchor="middle" fill="#9CA3AF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10" font-weight="600" paint-order="stroke" stroke="#0B1018" stroke-width="4" stroke-linejoin="round">Modal</text>
-
-        <!-- 8. General Notes (Amber) -->
-        <circle cx="214" cy="152" r="11.5" fill="#FBBF24" opacity="0.2"/>
-        <circle cx="214" cy="152" r="6.8" fill="#F59E0B" stroke="#0B1018" stroke-width="1.5"/>
-        <text x="214" y="171" text-anchor="middle" fill="#FBBF24" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10" font-weight="600" paint-order="stroke" stroke="#0B1018" stroke-width="4" stroke-linejoin="round">Domain</text>
-
-        <!-- 9. Feature Leaf 2 (Purple) -->
-        <circle cx="249" cy="115" r="12" fill="#C084FC" opacity="0.2"/>
-        <circle cx="249" cy="115" r="7" fill="#A855F7" stroke="#0B1018" stroke-width="1.5"/>
-        <text x="249" y="134" text-anchor="middle" fill="#C084FC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10" font-weight="600" paint-order="stroke" stroke="#0B1018" stroke-width="4" stroke-linejoin="round">Overlay</text>
-
-        <!-- Bottom Wikilink Chips Strip -->
-        <rect x="0" y="184" width="294" height="34" fill="#111827"/>
-        <line x1="0" y1="184" x2="294" y2="184" stroke="#1F2937" stroke-width="1"/>
-        <rect x="8" y="191" width="102" height="20" rx="5" fill="#0C2A45"/>
-        <text x="59" y="204.5" text-anchor="middle" fill="#7DD3FC" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.5" font-weight="600">[[pages/detail]]</text>
-        <rect x="116" y="191" width="110" height="20" rx="5" fill="#2B1742"/>
-        <text x="171" y="204.5" text-anchor="middle" fill="#D8B4FE" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.5" font-weight="600">[[features/sheet]]</text>
-        <rect x="232" y="191" width="54" height="20" rx="5" fill="#33220A"/>
-        <text x="259" y="204.5" text-anchor="middle" fill="#FCD34D" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.5" font-weight="600">[[domain]]</text>
-      </g>
-      <rect x="0" y="0" width="294" height="218" rx="10" fill="none" stroke="#1E3A5F" stroke-width="1.2"/>
-    </g>
+    <!-- Bottom Chips -->
+    <rect x="16" y="279" width="96" height="22" rx="5" fill="#0F1218" stroke="#475569" stroke-width="1"/>
+    <text x="64" y="293.5" text-anchor="middle" fill="#93C5FD" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.5" font-weight="600">[[pages/detail]]</text>
+    <rect x="118" y="279" width="110" height="22" rx="5" fill="#221C35" stroke="#7C65B8" stroke-width="1"/>
+    <text x="173" y="293.5" text-anchor="middle" fill="#C4B5FD" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.5" font-weight="600">[[features/sheet]]</text>
+    <rect x="234" y="279" width="72" height="22" rx="5" fill="#231A10" stroke="#D49A48" stroke-width="1"/>
+    <text x="270" y="293.5" text-anchor="middle" fill="#F3C37A" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.5" font-weight="600">[[domain]]</text>
   </g>
 
-  <!-- Arrow C1 -> C2 -->
-  <line x1="360" y1="242" x2="375" y2="242" stroke="#34D399" stroke-width="2" marker-end="url(#ar_en_dark)"/>
+  <path d="M 362 246 L 374 246 M 369 241 L 375 246 L 369 251" fill="none" stroke="#EAB366" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
 
-  <!-- ================= COLUMN 2: VISUAL HTML WIREFRAMES ================= -->
+  <!-- Panel 2: Spatial Wireframe -->
   <g transform="translate(380, 90)">
-    <rect x="0" y="0" width="320" height="304" rx="12" fill="#0A1B19" stroke="#10B981" stroke-width="1.4"/>
-    <rect x="16" y="14" width="30" height="22" rx="6" fill="#0D1117" stroke="#10B981" stroke-opacity="0.7"/>
-    <text x="31" y="29" text-anchor="middle" fill="#34D399" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="700">02</text>
-    <text x="56" y="30" fill="#F0F6FC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" font-weight="700">Visual HTML Wireframes</text>
-    <text x="16" y="54" fill="#34D399" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12" font-weight="600">Understand layouts without a device</text>
-    <line x1="16" y1="66" x2="304" y2="66" stroke="#262C36" stroke-width="1"/>
+    <rect x="0" y="0" width="322" height="314" rx="12" fill="#231A10" stroke="#D49A48" stroke-width="1.5"/>
+    <rect x="16" y="16" width="32" height="22" rx="6" fill="#18120B" stroke="#D49A48" stroke-width="1"/>
+    <text x="32" y="31" text-anchor="middle" fill="#F3C37A" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="700">02</text>
+    <text x="58" y="32" fill="#FAF6F0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" font-weight="700">Spatial Wireframes &amp; Anchors</text>
+    <text x="16" y="56" fill="#F3C37A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12" font-weight="600">Inspect screen layout before touching a device</text>
 
-    <!-- Rendered Mini Wireframe Mockup -->
-    <g transform="translate(22, 76)">
-      <rect x="0" y="0" width="276" height="148" rx="10" fill="#0D1117" stroke="#484F58" stroke-width="1.3"/>
-      <!-- Top Bar -->
-      <text x="12" y="20" fill="#F0F6FC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700">Home</text>
-      <rect x="64" y="7" width="138" height="19" rx="9" fill="#1F2937" stroke="#262C36"/>
-      <text x="133" y="20" text-anchor="middle" fill="#8B949E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10.5">Search</text>
-      <rect x="212" y="7" width="52" height="19" rx="5" fill="#06281E" stroke="#34D399" stroke-width="0.9"/>
-      <text x="238" y="20" text-anchor="middle" fill="#6EE7B7" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="600">Menu</text>
-      <line x1="10" y1="32" x2="266" y2="32" stroke="#262C36" stroke-width="1"/>
+    <!-- Mini Wireframe -->
+    <rect x="16" y="70" width="290" height="148" rx="10" fill="#0E0E0E" stroke="#2E2B27" stroke-width="1.2"/>
+    <text x="28" y="92" fill="#FAF6F0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12" font-weight="700">Home</text>
+    <rect x="74" y="77" width="142" height="21" rx="10.5" fill="#1D1B19" stroke="#2E2B27" stroke-width="1"/>
+    <text x="145" y="91" text-anchor="middle" fill="#9E968C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10.5">Search entry</text>
+    <rect x="226" y="77" width="66" height="21" rx="6" fill="#231A10" stroke="#D49A48" stroke-width="1"/>
+    <text x="259" y="91" text-anchor="middle" fill="#F3C37A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="700">Menu</text>
 
-      <!-- Flex Tabs -->
-      <text x="16" y="47" fill="#F0F6FC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11" font-weight="700">For You</text>
-      <line x1="14" y1="51" x2="58" y2="51" stroke="#34D399" stroke-width="2"/>
-      <text x="72" y="47" fill="#8B949E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11">Follow</text>
-      <text x="130" y="47" fill="#8B949E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11">Hot →</text>
+    <text x="28" y="116" fill="#F3C37A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11" font-weight="700">For You</text>
+    <line x1="28" y1="121" x2="54" y2="121" stroke="#EAB366" stroke-width="2" stroke-linecap="round"/>
+    <text x="86" y="116" fill="#9E968C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11">Following</text>
+    <text x="150" y="116" fill="#9E968C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11">Top →</text>
 
-      <!-- Two-column cards inside wireframe -->
-      <rect x="12" y="58" width="122" height="54" rx="7" fill="#1F2937" stroke="#262C36"/>
-      <text x="20" y="78" fill="#E6EDF3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11" font-weight="700">Card Slot</text>
-      <text x="20" y="96" fill="#8B949E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10">Cover · Title · Meta</text>
+    <rect x="28" y="129" width="128" height="54" rx="7" fill="#1D1B19" stroke="#2E2B27" stroke-width="1"/>
+    <text x="38" y="149" fill="#ECE6DF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11" font-weight="700">Content Card Slot</text>
+    <text x="38" y="167" fill="#9E968C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10">Cover · Title · State</text>
 
-      <rect x="142" y="58" width="122" height="54" rx="7" fill="#06281E" stroke="#34D399" stroke-width="0.9" stroke-dasharray="3 2"/>
-      <text x="150" y="78" fill="#6EE7B7" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11" font-weight="700">Stable Anchors</text>
-      <text x="150" y="96" fill="#8B949E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10">Scroll / Clip Cues</text>
+    <rect x="164" y="129" width="128" height="54" rx="7" fill="#231A10" stroke="#D49A48" stroke-width="1" stroke-dasharray="3 3"/>
+    <text x="174" y="149" fill="#F3C37A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11" font-weight="700">Interactive Anchor</text>
+    <text x="174" y="167" fill="#9E968C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10">Scroll / clip hints</text>
 
-      <!-- Bottom Nav -->
-      <line x1="10" y1="120" x2="266" y2="120" stroke="#262C36" stroke-width="1"/>
-      <text x="48" y="138" text-anchor="middle" fill="#34D399" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11" font-weight="700">Home</text>
-      <text x="138" y="138" text-anchor="middle" fill="#8B949E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11">Explore</text>
-      <text x="228" y="138" text-anchor="middle" fill="#8B949E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11">Me</text>
-    </g>
+    <line x1="28" y1="194" x2="292" y2="194" stroke="#2A2724" stroke-width="1"/>
+    <text x="64" y="210" text-anchor="middle" fill="#F3C37A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="700">Home</text>
+    <text x="160" y="210" text-anchor="middle" fill="#9E968C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10.5">Explore</text>
+    <text x="256" y="210" text-anchor="middle" fill="#9E968C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10.5">Profile</text>
 
-    <!-- 3 Key Concept Bullets below wireframe -->
-    <g transform="translate(22, 234)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12">
-      <circle cx="6" cy="6" r="3.5" fill="#34D399"/>
-      <text x="18" y="10" fill="#E6EDF3" font-weight="600">Spatial wireframes + reference shots</text>
-      <circle cx="6" cy="27" r="3.5" fill="#34D399"/>
-      <text x="18" y="31" fill="#E6EDF3" font-weight="600">Verified anchors + unexplored frontier</text>
-      <circle cx="6" cy="48" r="3.5" fill="#34D399"/>
-      <text x="18" y="52" fill="#E6EDF3" font-weight="600">Stable contracts separated from run logs</text>
+    <!-- 3 Bullets -->
+    <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.2" fill="#ECE6DF">
+      <circle cx="24" cy="240" r="3" fill="#EAB366"/><text x="35" y="244.5">HTML spatial wireframes + reference shots</text>
+      <circle cx="24" cy="264" r="3" fill="#EAB366"/><text x="35" y="268.5">Verified anchors + unexplored frontier</text>
+      <circle cx="24" cy="288" r="3" fill="#EAB366"/><text x="35" y="292.5">Long-lived structure isolated from runs/</text>
     </g>
   </g>
 
-  <!-- Arrow C2 -> C3 -->
-  <line x1="704" y1="242" x2="719" y2="242" stroke="#34D399" stroke-width="2" marker-end="url(#ar_en_dark)"/>
+  <path d="M 708 246 L 720 246 M 715 241 L 721 246 L 715 251" fill="none" stroke="#EAB366" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
 
-  <!-- ================= COLUMN 3: COMPOUNDING LOOP ================= -->
-  <g transform="translate(724, 90)">
-    <rect x="0" y="0" width="322" height="304" rx="12" fill="#161B22" stroke="#30363D" stroke-width="1.4"/>
-    <rect x="16" y="14" width="30" height="22" rx="6" fill="#0D1117" stroke="#30363D"/>
-    <text x="31" y="29" text-anchor="middle" fill="#8B949E" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="700">03</text>
-    <text x="56" y="30" fill="#F0F6FC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" font-weight="700">Compounding Loop</text>
-    <text x="16" y="54" fill="#9CA3AF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12" font-weight="600">Faster and sharper every session</text>
-    <line x1="16" y1="66" x2="306" y2="66" stroke="#262C36" stroke-width="1"/>
+  <!-- Panel 3: Lifecycle Loop -->
+  <g transform="translate(726, 90)">
+    <rect x="0" y="0" width="320" height="314" rx="12" fill="#161514" stroke="#2E2B27" stroke-width="1.3"/>
+    <rect x="16" y="16" width="32" height="22" rx="6" fill="#1D1B19" stroke="#2E2B27" stroke-width="1"/>
+    <text x="32" y="31" text-anchor="middle" fill="#A39B91" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="700">03</text>
+    <text x="58" y="32" fill="#FAF6F0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" font-weight="700">Archive &amp; Acceleration Loop</text>
+    <text x="16" y="56" fill="#A39B91" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12" font-weight="600">Explore once · Reuse on every run</text>
 
-    <!-- Step 1 -->
-    <rect x="18" y="78" width="286" height="58" rx="9" fill="#111C2D" stroke="#38BDF8" stroke-width="1.2"/>
-    <text x="32" y="100" fill="#7DD3FC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">Before Testing: Recall First</text>
-    <text x="32" y="122" fill="#9CA3AF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12">Query layout, shortest path &amp; domain rules</text>
+    <rect x="16" y="74" width="288" height="60" rx="9" fill="#15181F" stroke="#475569" stroke-width="1.2"/>
+    <text x="30" y="98" fill="#93C5FD" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">First Run: Explore &amp; Archive</text>
+    <text x="30" y="119" fill="#9E968C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11.8">Explores unfamiliar UI, then archives verified map</text>
 
-    <line x1="161" y1="138" x2="161" y2="152" stroke="#34D399" stroke-width="1.8" marker-end="url(#ar_en_dark)"/>
+    <path d="M 160 137 L 160 151 M 156 147 L 160 152 L 164 147" fill="none" stroke="#EAB366" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
 
-    <!-- Step 2 -->
-    <rect x="18" y="156" width="286" height="58" rx="9" fill="#0A1B19" stroke="#10B981" stroke-width="1.2"/>
-    <text x="32" y="178" fill="#34D399" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">After Testing: Incremental Sync</text>
-    <text x="32" y="200" fill="#9CA3AF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12">Add new screens &amp; clear unexplored items</text>
+    <rect x="16" y="156" width="288" height="60" rx="9" fill="#231A10" stroke="#D49A48" stroke-width="1.3"/>
+    <text x="30" y="180" fill="#F3C37A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">Next Runs: Recall &amp; Accelerate</text>
+    <text x="30" y="201" fill="#ECE6DF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11.8">Reuses routes, anchors &amp; constraints immediately</text>
 
-    <line x1="161" y1="216" x2="161" y2="230" stroke="#34D399" stroke-width="1.8" marker-end="url(#ar_en_dark)"/>
+    <path d="M 160 219 L 160 233 M 156 229 L 160 234 L 164 229" fill="none" stroke="#EAB366" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
 
-    <!-- Step 3 -->
-    <rect x="18" y="234" width="286" height="56" rx="9" fill="#231A0B" stroke="#D97706" stroke-width="1.2"/>
-    <text x="32" y="256" fill="#FCD34D" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">On UI Changes: Safe Refactor</text>
-    <text x="32" y="277" fill="#9CA3AF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12">Atomic moves, link rewrites &amp; lint checks</text>
+    <rect x="16" y="238" width="288" height="60" rx="9" fill="#1D1B19" stroke="#2E2B27" stroke-width="1.2"/>
+    <text x="30" y="262" fill="#FAF6F0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">App Updates: Sync &amp; Validate</text>
+    <text x="30" y="283" fill="#9E968C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11.8">Incremental migration checked by check_archive.py</text>
   </g>
 
-  <!-- ================= BOTTOM PHILOSOPHY STRIP ================= -->
-  <g transform="translate(34, 412)">
-    <rect x="0" y="0" width="1012" height="84" rx="11" fill="#161B22" stroke="#30363D" stroke-width="1.2"/>
-    <rect x="14" y="28" width="114" height="28" rx="7" fill="#21262D"/>
-    <text x="71" y="46" text-anchor="middle" fill="#E6EDF3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12" font-weight="700">Core Philosophy</text>
+  <!-- Bottom Principles Bar -->
+  <g transform="translate(34, 420)">
+    <rect x="0" y="0" width="1012" height="70" rx="11" fill="#161514" stroke="#2E2B27" stroke-width="1.2"/>
+    <rect x="16" y="21" width="76" height="28" rx="7" fill="#1D1B19" stroke="#2E2B27" stroke-width="1"/>
+    <text x="54" y="39" text-anchor="middle" fill="#F3C37A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700">Principles</text>
 
-    <!-- Pillar 1 -->
-    <g transform="translate(146, 16)">
-      <text x="0" y="18" fill="#7DD3FC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700">Plain Markdown + Wikilinks</text>
-      <text x="0" y="42" fill="#9CA3AF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12">Open directly in Obsidian graph — zero lock-in</text>
-    </g>
-    <line x1="430" y1="16" x2="430" y2="68" stroke="#262C36" stroke-width="1"/>
+    <text x="114" y="30" fill="#93C5FD" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700">Plain Markdown + Wikilinks</text>
+    <text x="114" y="51" fill="#9E968C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11.5">Opens directly in Obsidian with zero lock-in</text>
 
-    <!-- Pillar 2 -->
-    <g transform="translate(448, 16)">
-      <text x="0" y="18" fill="#34D399" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700">Single-Scope Ownership</text>
-      <text x="0" y="42" fill="#9CA3AF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12">Pages, features &amp; domain stay cleanly scoped</text>
-    </g>
-    <line x1="742" y1="16" x2="742" y2="68" stroke="#262C36" stroke-width="1"/>
+    <line x1="404" y1="16" x2="404" y2="54" stroke="#2A2724" stroke-width="1"/>
+    <text x="424" y="30" fill="#F3C37A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700">Single Source by Scope</text>
+    <text x="424" y="51" fill="#9E968C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11.5">Pages, features, and global rules never duplicate</text>
 
-    <!-- Pillar 3 -->
-    <g transform="translate(752, 16)">
-      <text x="0" y="18" fill="#D8B4FE" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700">Traceable &amp; Credential-Safe</text>
-      <text x="0" y="42" fill="#9CA3AF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12">Source-run provenance &amp; secret guard</text>
-    </g>
+    <line x1="708" y1="16" x2="708" y2="54" stroke="#2A2724" stroke-width="1"/>
+    <text x="728" y="30" fill="#C4B5FD" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700">Traceable &amp; Secret-Safe</text>
+    <text x="728" y="51" fill="#9E968C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11.5">Source-run provenance + plaintext credential guard</text>
   </g>
 </svg>

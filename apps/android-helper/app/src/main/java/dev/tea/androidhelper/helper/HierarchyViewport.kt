@@ -23,8 +23,9 @@ internal data class BoundsBox(val left: Int, val top: Int, val right: Int, val b
 /**
  * Identity key for identical-bounds ghost nodes within a single window.
  * Two nodes collapse ONLY when they are in the same window, have the same widget class,
- * carry at least one non-empty semantic attribute (`text`, `label`, or `resourceId`),
- * match on all semantic attributes, and share the exact same non-empty pixel bounds.
+ * share the same `visibleToUser` visibility state, carry at least one non-empty semantic
+ * attribute (`text`, `label`, or `resourceId`), match on all semantic attributes, and share
+ * the exact same non-empty pixel bounds.
  */
 internal data class GhostNodeKey(
     val windowId: Int?,
@@ -36,6 +37,7 @@ internal data class GhostNodeKey(
     val top: Int,
     val right: Int,
     val bottom: Int,
+    val visibleToUser: Boolean = true,
 ) {
     companion object {
         fun from(
@@ -48,6 +50,7 @@ internal data class GhostNodeKey(
             top: Int,
             right: Int,
             bottom: Int,
+            visibleToUser: Boolean = true,
         ): GhostNodeKey? {
             if (left >= right || top >= bottom) return null
             val normText = text?.toString()?.trim().orEmpty()
@@ -64,6 +67,7 @@ internal data class GhostNodeKey(
                 top = top,
                 right = right,
                 bottom = bottom,
+                visibleToUser = visibleToUser,
             )
         }
     }

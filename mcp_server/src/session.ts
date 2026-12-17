@@ -72,6 +72,7 @@ export class Session {
   private readonly closeController = new AbortController();
   private readonly issuedShots = new Map<string, IssuedShotMeta>();
   private readonly readinessWaitStartedAt = new Map<string, ReadinessWaitTracker>();
+  private readonly remindedMultiWindowSets = new Set<string>();
   private chain: Promise<unknown> = Promise.resolve();
   private disposePromise: Promise<void> | null = null;
 
@@ -109,6 +110,14 @@ export class Session {
 
   clearGeometry(): void {
     this.geometry = null;
+  }
+
+  markMultiWindowReminded(windowSetKey: string): boolean {
+    if (this.closed || this.remindedMultiWindowSets.has(windowSetKey)) {
+      return false;
+    }
+    this.remindedMultiWindowSets.add(windowSetKey);
+    return true;
   }
 
   toDeviceEpochMs(hostEpochMs: number): number {
@@ -205,6 +214,7 @@ export class Session {
     this.closed = true;
     this.issuedShots.clear();
     this.readinessWaitStartedAt.clear();
+    this.remindedMultiWindowSets.clear();
     this.closeController.abort(new Error("Session closed"));
     try {
       const p = runWithoutAbortSignal(() =>
