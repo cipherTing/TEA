@@ -1,4 +1,10 @@
-import ts from "typescript";
+import { createRequire } from "node:module";
+import type tsModule from "typescript";
+
+type TypeScriptApi = typeof tsModule;
+
+let cachedTs: TypeScriptApi | null = null;
+let loadingTsPromise: Promise<TypeScriptApi> | null = null;
 
 export class TranspileError extends Error {
   constructor(message: string) {
@@ -7,72 +13,38 @@ export class TranspileError extends Error {
   }
 }
 
-function formatLineCol(sf: ts.SourceFile, pos: number): string {
+/** Lazily loads the TypeScript compiler so server cold start pays zero TS memory/CPU cost. */
+async function ensureCompiler(): Promise<TypeScriptApi> {
+  if (cachedTs) return cachedTs;
+  if (!loadingTsPromise) {
+    loadingTsPromise = import("typescript")
+      .then((mod) => {
+        const resolved = (mod.default ?? mod) as TypeScriptApi;
+        cachedTs = resolved;
+        return resolved;
+      })
+      .catch((err) => {
+        loadingTsPromise = null;
+        throw err;
+      });
+  }
+  return loadingTsPromise;
+}
+
+function getCompilerSync(): TypeScriptApi {
+  if (cachedTs) return cachedTs;
+  const req = createRequire(import.meta.url);
+  const loaded = req("typescript") as TypeScriptApi;
+  cachedTs = loaded;
+  return loaded;
+}
+
+function formatLineCol(sf: tsModule.SourceFile, pos: number): string {
   const lc = sf.getLineAndCharacterOfPosition(Math.max(0, pos));
   return `line ${lc.line + 1}, column ${lc.character + 1}`;
 }
 
-function validateAst(sf: ts.SourceFile): void {
-  const withDiag = sf as ts.SourceFile & {
-    parseDiagnostics?: readonly ts.DiagnosticWithLocation[];
-  };
-  const parseDiags = withDiag.parseDiagnostics ?? [];
-  if (parseDiags.length > 0) {
-    const first = parseDiags[0]!;
-    const msg = ts.flattenDiagnosticMessageText(first.messageText, "\n");
-    const loc =
-      typeof first.start === "number"
-        ? formatLineCol(sf, first.start)
-        : "unknown location";
-    throw new TranspileError(`Syntax error at ${loc}: ${msg}`);
-  }
-
-  function visit(node: ts.Node, insideFunctionOrClass: boolean): void {
-    if (ts.isEnumDeclaration(node)) {
-      throw new TranspileError(
-        `Unsupported TypeScript syntax at ${formatLineCol(sf, node.getStart(sf))}: enum declarations are not supported in tea_run_code (use string literal unions or const objects instead).`,
-      );
-    }
-    if (ts.isModuleDeclaration(node)) {
-      throw new TranspileError(
-        `Unsupported syntax at ${formatLineCol(sf, node.getStart(sf))}: namespace/module declarations are not supported in tea_run_code.`,
-      );
-    }
-    if (ts.isImportDeclaration(node) || ts.isImportEqualsDeclaration(node)) {
-      throw new TranspileError(
-        `Unsupported syntax at ${formatLineCol(sf, node.getStart(sf))}: import statements are not supported in tea_run_code; use the pre-injected global tea and inspect directly.`,
-      );
-    }
-    if (ts.isExportDeclaration(node) || ts.isExportAssignment(node)) {
-      throw new TranspileError(
-        `Unsupported syntax at ${formatLineCol(sf, node.getStart(sf))}: export statements are not supported in tea_run_code; pass values to inspect(...) instead.`,
-      );
-    }
-    if (ts.canHaveModifiers(node)) {
-      const mods = ts.getModifiers(node);
-      if (mods?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) {
-        throw new TranspileError(
-          `Unsupported syntax at ${formatLineCol(sf, node.getStart(sf))}: export modifiers are not supported in tea_run_code; declare bindings without export and pass outputs to inspect(...).`,
-        );
-      }
-    }
-    if (!insideFunctionOrClass && ts.isReturnStatement(node)) {
-      throw new TranspileError(
-        `Unsupported top-level return at ${formatLineCol(sf, node.getStart(sf))}: pass outputs to inspect(...) or throw an Error to abort execution.`,
-      );
-    }
-
-    const nextInside =
-      insideFunctionOrClass ||
-      ts.isFunctionLike(node) ||
-      ts.isClassLike(node);
-    ts.forEachChild(node, (child) => visit(child, nextInside));
-  }
-
-  ts.forEachChild(sf, (stmt) => visit(stmt, false));
-}
-
-function collectBindingNames(name: ts.BindingName, out: string[]): void {
+function collectBindingNames(ts: TypeScriptApi, name: tsModule.BindingName, out: string[]): void {
   if (ts.isIdentifier(name)) {
     out.push(name.text);
     return;
@@ -80,113 +52,302 @@ function collectBindingNames(name: ts.BindingName, out: string[]): void {
   if (ts.isObjectBindingPattern(name) || ts.isArrayBindingPattern(name)) {
     for (const el of name.elements) {
       if (ts.isBindingElement(el)) {
-        collectBindingNames(el.name, out);
+        collectBindingNames(ts, el.name, out);
       }
     }
   }
 }
 
-/**
- * Validate TypeScript/JavaScript user code, erase TS types, and wrap into an
- * async runner that persists top-level bindings into `__global` after each
- * statement (so partial progress survives errors and re-declaring const/let
- * across calls never raises SyntaxError).
- */
-export function transpileUserCode(code: string): string {
-  const sourceFile = ts.createSourceFile(
-    "tea_run_code.ts",
-    code,
-    ts.ScriptTarget.ES2022,
-    true,
-    ts.ScriptKind.TS,
-  );
-  validateAst(sourceFile);
+function validateAndCollectIdentifiers(
+  ts: TypeScriptApi,
+  sf: tsModule.SourceFile,
+  usedIdentifiers: Set<string>,
+): TranspileError | null {
+  let firstError: TranspileError | null = null;
+  const record = (msg: string): void => {
+    if (!firstError) {
+      firstError = new TranspileError(msg);
+    }
+  };
 
-  const erased = ts.transpileModule(code, {
-    reportDiagnostics: true,
-    compilerOptions: {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.ESNext,
-      isolatedModules: false,
-      removeComments: false,
-      strict: false,
-    },
-  });
+  function visit(node: tsModule.Node, returnContext: "top" | "function" | "static_block"): void {
+    if (ts.isIdentifier(node)) {
+      usedIdentifiers.add(node.text);
+    }
 
-  if (erased.diagnostics && erased.diagnostics.length > 0) {
-    const first = erased.diagnostics[0]!;
-    const msg = ts.flattenDiagnosticMessageText(first.messageText, "\n");
-    throw new TranspileError(`Transpile error: ${msg}`);
+    if (firstError === null) {
+      if (ts.isEnumDeclaration(node)) {
+        record(
+          `Unsupported TypeScript syntax at ${formatLineCol(sf, node.getStart(sf))}: enum declarations are not supported in tea_run_code (use string literal unions or const objects instead).`,
+        );
+      } else if (ts.isModuleDeclaration(node)) {
+        record(
+          `Unsupported syntax at ${formatLineCol(sf, node.getStart(sf))}: namespace/module declarations are not supported in tea_run_code.`,
+        );
+      } else if (ts.isImportDeclaration(node) || ts.isImportEqualsDeclaration(node)) {
+        record(
+          `Unsupported syntax at ${formatLineCol(sf, node.getStart(sf))}: import statements are not supported in tea_run_code; use the pre-injected global tea and inspect directly.`,
+        );
+      } else if (ts.isExportDeclaration(node) || ts.isExportAssignment(node)) {
+        record(
+          `Unsupported syntax at ${formatLineCol(sf, node.getStart(sf))}: export statements are not supported in tea_run_code; pass values to inspect(...) instead.`,
+        );
+      } else if (ts.canHaveModifiers(node)) {
+        const mods = ts.getModifiers(node);
+        if (mods?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) {
+          record(
+            `Unsupported syntax at ${formatLineCol(sf, node.getStart(sf))}: export modifiers are not supported in tea_run_code; declare bindings without export and pass outputs to inspect(...).`,
+          );
+        }
+      }
+
+      if (firstError === null && ts.isReturnStatement(node)) {
+        if (returnContext === "top") {
+          record(
+            `Unsupported top-level return at ${formatLineCol(sf, node.getStart(sf))}: pass outputs to inspect(...) or throw an Error to abort execution.`,
+          );
+        } else if (returnContext === "static_block") {
+          record(
+            `Unsupported return inside class static block at ${formatLineCol(sf, node.getStart(sf))}: remove the return statement or move it into a function.`,
+          );
+        }
+      }
+    }
+
+    let nextContext = returnContext;
+    if (ts.isFunctionLike(node)) {
+      nextContext = "function";
+    } else if (ts.isClassStaticBlockDeclaration(node)) {
+      nextContext = "static_block";
+    } else if (ts.isClassLike(node)) {
+      nextContext = returnContext === "function" ? "function" : "top";
+    }
+
+    ts.forEachChild(node, (child) => visit(child, nextContext));
   }
 
-  const jsText = erased.outputText;
-  const jsFile = ts.createSourceFile(
-    "tea_run_code.js",
-    jsText,
-    ts.ScriptTarget.ES2022,
-    true,
-    ts.ScriptKind.JS,
+  ts.forEachChild(sf, (stmt) => visit(stmt, "top"));
+  return firstError;
+}
+
+function allocateHygienicTemp(usedIdentifiers: Set<string>, counter: { value: number }): string {
+  while (true) {
+    const candidate = `__tea_rhs_${counter.value}`;
+    counter.value += 1;
+    if (!usedIdentifiers.has(candidate)) {
+      usedIdentifiers.add(candidate);
+      return candidate;
+    }
+  }
+}
+
+function assignGlobalStatement(
+  ts: TypeScriptApi,
+  factory: tsModule.NodeFactory,
+  name: string,
+  rhs: tsModule.Expression,
+): tsModule.Statement {
+  return factory.createExpressionStatement(
+    factory.createBinaryExpression(
+      factory.createElementAccessExpression(
+        factory.createIdentifier("__global"),
+        factory.createStringLiteral(name),
+      ),
+      factory.createToken(ts.SyntaxKind.EqualsToken),
+      rhs,
+    ),
   );
+}
 
-  const hoistedFunctions: string[] = [];
-  const bodyLines: string[] = [];
-  let rhsSeq = 0;
+function transpileWithCompiler(ts: TypeScriptApi, code: string): string {
+  const usedIdentifiers = new Set<string>(["__global", "tea", "inspect"]);
+  const validation: { error: TranspileError | null } = { error: null };
+  const tempCounter = { value: 0 };
 
-  for (const stmt of jsFile.statements) {
-    if (ts.isEmptyStatement(stmt)) continue;
+  const beforeValidate: tsModule.TransformerFactory<tsModule.SourceFile> = () => (sf) => {
+    validation.error = validateAndCollectIdentifiers(ts, sf, usedIdentifiers);
+    return sf;
+  };
 
-    if (ts.isFunctionDeclaration(stmt) && stmt.name) {
-      const fnName = stmt.name.text;
-      const rawText = jsText.slice(stmt.getStart(jsFile), stmt.getEnd()).trim();
-      hoistedFunctions.push(`__global[${JSON.stringify(fnName)}] = (${rawText});`);
-      continue;
-    }
+  const afterWrap: tsModule.TransformerFactory<tsModule.SourceFile> = (ctx) => {
+    const { factory } = ctx;
+    return (sf) => {
+      const hoistedFunctions: tsModule.Statement[] = [];
+      const bodyStatements: tsModule.Statement[] = [];
 
-    if (ts.isClassDeclaration(stmt) && stmt.name) {
-      const clsName = stmt.name.text;
-      const rawText = jsText.slice(stmt.getStart(jsFile), stmt.getEnd()).trim();
-      bodyLines.push(`__global[${JSON.stringify(clsName)}] = (${rawText});`);
-      continue;
-    }
+      for (const stmt of sf.statements) {
+        if (ts.isEmptyStatement(stmt) || ts.isNotEmittedStatement(stmt)) continue;
 
-    if (ts.isVariableStatement(stmt)) {
-      for (const decl of stmt.declarationList.declarations) {
-        const names: string[] = [];
-        collectBindingNames(decl.name, names);
-        const bindingText = jsText
-          .slice(decl.name.getStart(jsFile), decl.name.getEnd())
-          .trim();
+        if (ts.isFunctionDeclaration(stmt) && stmt.name && stmt.body) {
+          const fnExpr = factory.createFunctionExpression(
+            ts.getModifiers(stmt),
+            stmt.asteriskToken,
+            stmt.name,
+            stmt.typeParameters,
+            stmt.parameters,
+            stmt.type,
+            stmt.body,
+          );
+          hoistedFunctions.push(
+            assignGlobalStatement(
+              ts,
+              factory,
+              stmt.name.text,
+              factory.createParenthesizedExpression(fnExpr),
+            ),
+          );
+          continue;
+        }
 
-        if (!decl.initializer) {
-          if (names.length > 0) {
-            bodyLines.push(
-              names
-                .map((n) => `__global[${JSON.stringify(n)}] = undefined;`)
-                .join(" "),
+        if (ts.isClassDeclaration(stmt) && stmt.name) {
+          const clsExpr = factory.createClassExpression(
+            ts.getModifiers(stmt),
+            stmt.name,
+            stmt.typeParameters,
+            stmt.heritageClauses,
+            stmt.members,
+          );
+          bodyStatements.push(
+            assignGlobalStatement(
+              ts,
+              factory,
+              stmt.name.text,
+              factory.createParenthesizedExpression(clsExpr),
+            ),
+          );
+          continue;
+        }
+
+        if (ts.isVariableStatement(stmt)) {
+          for (const decl of stmt.declarationList.declarations) {
+            const names: string[] = [];
+            collectBindingNames(ts, decl.name, names);
+
+            if (!decl.initializer) {
+              for (const n of names) {
+                bodyStatements.push(
+                  assignGlobalStatement(ts, factory, n, factory.createIdentifier("undefined")),
+                );
+              }
+              continue;
+            }
+
+            const tmpName = allocateHygienicTemp(usedIdentifiers, tempCounter);
+            const tmpDecl = factory.createVariableStatement(
+              undefined,
+              factory.createVariableDeclarationList(
+                [
+                  factory.createVariableDeclaration(
+                    factory.createIdentifier(tmpName),
+                    undefined,
+                    undefined,
+                    factory.createParenthesizedExpression(decl.initializer),
+                  ),
+                ],
+                ts.NodeFlags.Const,
+              ),
+            );
+            const bindingDecl = factory.createVariableStatement(
+              undefined,
+              factory.createVariableDeclarationList(
+                [
+                  factory.createVariableDeclaration(
+                    decl.name,
+                    undefined,
+                    undefined,
+                    factory.createIdentifier(tmpName),
+                  ),
+                ],
+                ts.NodeFlags.Const,
+              ),
+            );
+            const globalAssigns = names.map((n) =>
+              assignGlobalStatement(ts, factory, n, factory.createIdentifier(n)),
+            );
+            bodyStatements.push(
+              tmpDecl,
+              factory.createBlock([bindingDecl, ...globalAssigns], true),
             );
           }
           continue;
         }
 
-        const initText = jsText
-          .slice(decl.initializer.getStart(jsFile), decl.initializer.getEnd())
-          .trim();
-        const tmpVar = `__tea_rhs_${rhsSeq}`;
-        rhsSeq += 1;
-        const assigns = names
-          .map((n) => `__global[${JSON.stringify(n)}] = ${n};`)
-          .join(" ");
-        bodyLines.push(
-          `const ${tmpVar} = (${initText});\n{ const ${bindingText} = ${tmpVar}; ${assigns} }`,
-        );
+        bodyStatements.push(stmt);
       }
-      continue;
-    }
 
-    const rawStmt = jsText.slice(stmt.getStart(jsFile), stmt.getEnd()).trim();
-    if (rawStmt) bodyLines.push(rawStmt);
+      const strictDirective = factory.createExpressionStatement(
+        factory.createStringLiteral("use strict"),
+      );
+      const wrapperFn = factory.createFunctionExpression(
+        [factory.createToken(ts.SyntaxKind.AsyncKeyword)],
+        undefined,
+        undefined,
+        undefined,
+        [
+          factory.createParameterDeclaration(undefined, undefined, "__global"),
+          factory.createParameterDeclaration(undefined, undefined, "tea"),
+          factory.createParameterDeclaration(undefined, undefined, "inspect"),
+        ],
+        undefined,
+        factory.createBlock([strictDirective, ...hoistedFunctions, ...bodyStatements], true),
+      );
+
+      return factory.updateSourceFile(sf, [
+        factory.createExpressionStatement(factory.createParenthesizedExpression(wrapperFn)),
+      ]);
+    };
+  };
+
+  const erased = ts.transpileModule(code, {
+    fileName: "tea_run_code.ts",
+    reportDiagnostics: true,
+    compilerOptions: {
+      target: ts.ScriptTarget.ES2023,
+      module: ts.ModuleKind.ESNext,
+      isolatedModules: false,
+      removeComments: false,
+      strict: false,
+    },
+    transformers: {
+      before: [beforeValidate],
+      after: [afterWrap],
+    },
+  });
+
+  if (erased.diagnostics && erased.diagnostics.length > 0) {
+    const first = erased.diagnostics[0];
+    if (first) {
+      const msg = ts.flattenDiagnosticMessageText(first.messageText, "\n");
+      const loc =
+        first.file && typeof first.start === "number"
+          ? formatLineCol(first.file, first.start)
+          : null;
+      throw new TranspileError(loc ? `Syntax error at ${loc}: ${msg}` : `Transpile error: ${msg}`);
+    }
   }
 
-  const allLines = [...hoistedFunctions, ...bodyLines];
-  return `(async function(__global, tea, inspect) {\n"use strict";\n${allLines.join("\n")}\n})`;
+  if (validation.error !== null) {
+    throw validation.error;
+  }
+
+  return erased.outputText.trimEnd().replace(/;$/, "");
+}
+
+/**
+ * Validate TypeScript/JavaScript user code in a single parse pass, erase TS
+ * types targeting ES2023, and wrap into an async runner that persists top-level
+ * bindings into `__global` after each statement.
+ */
+export async function transpileUserCodeAsync(code: string): Promise<string> {
+  const ts = await ensureCompiler();
+  return transpileWithCompiler(ts, code);
+}
+
+/**
+ * Synchronous compatibility entry point for direct callers/tests. Lazily loads
+ * `typescript` via `createRequire` only on first invocation so module import
+ * stays free of TypeScript compiler startup overhead.
+ */
+export function transpileUserCode(code: string): string {
+  return transpileWithCompiler(getCompilerSync(), code);
 }

@@ -1,18 +1,21 @@
-import { closeSync, mkdirSync, openSync, readSync, statSync, writeSync } from "node:fs";
-import {
+import { type WriteStream, createWriteStream } from "node:fs";
+import fsp, {
   readFile as nodeReadFile,
   readdir as nodeReadDir,
   stat as nodeStat,
 } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { abortableSleep, currentAbortSignal, runWithoutAbortSignal } from "../../abort.js";
-import type { AppInfo } from "../../reply.js";
+import { currentAbortSignal, runWithoutAbortSignal } from "../../abort.js";
+import type { AppInfo } from "../../app-info.js";
+import { TeaError, isTimeoutOrCancelled } from "../../errors.js";
+import { abortableDeviceSleep } from "../helper-http.js";
 import {
   type ExecFileFn,
   type ExecFileResult,
   type FsOps,
   type SpawnFn,
+  type SpawnedProcess,
   asRecord,
   asTextOutput,
   defaultAllocatePort,
@@ -21,14 +24,15 @@ import {
   execFailureDetail,
   nonEmptyString,
   parseJsonObject,
+  terminatePid,
   terminateRunner,
 } from "../process.js";
 import {
   type Connection,
   DeviceError,
   type PrepareOptions,
-  PrepareResult,
-  ProviderRuntimeInfo,
+  type PrepareResult,
+  type ProviderRuntimeInfo,
   helperSetupRequiredError,
 } from "../types.js";
 import {
@@ -44,7 +48,7 @@ import { isPlistDict, parsePlistXml } from "./plist.js";
 import { getTeaPackageVersion } from "./release-assets.js";
 import { SIMULATOR_RUNNER_BUNDLE_ID, parsePlistShortVersion } from "./simulator-build.js";
 
-export const DEFAULT_SIMULATOR_RUNNER_EXECUTABLE = "TeaHelperUITests-Runner";
+const DEFAULT_SIMULATOR_RUNNER_EXECUTABLE = "TeaHelperUITests-Runner";
 
 const DEFAULT_LOG_TAIL_BYTES = 1024;
 const MAX_IN_MEMORY_LOG_BYTES = 8192;
@@ -52,7 +56,7 @@ const MAX_IN_MEMORY_LOG_BYTES = 8192;
 export type { BootedSimulator };
 export type IosSimulatorConnection = IosHostConnection;
 
-export interface IosPrepareResult extends PrepareResult {
+interface IosPrepareResult extends PrepareResult {
   connection: IosSimulatorConnection;
 }
 
@@ -70,25 +74,7 @@ export interface IosSimDeps extends FsOps {
   expectedVersion?: () => string;
   readLogTail?: (logPath: string, maxBytes?: number) => string;
   killPid?: (pid: number, signal?: NodeJS.Signals) => void;
-}
-
-export function defaultReadLogTail(logPath: string, maxBytes = DEFAULT_LOG_TAIL_BYTES): string {
-  try {
-    const st = statSync(logPath);
-    if (!st.isFile() || st.size <= 0) return "";
-    const len = Math.min(st.size, Math.max(1, maxBytes));
-    const offset = st.size - len;
-    const buf = Buffer.alloc(len);
-    const fd = openSync(logPath, "r");
-    try {
-      const bytesRead = readSync(fd, buf, 0, len, offset);
-      return buf.subarray(0, bytesRead).toString("utf8").trim();
-    } finally {
-      closeSync(fd);
-    }
-  } catch {
-    return "";
-  }
+  isPidAlive?: (pid: number) => boolean;
 }
 
 function sanitizeRunnerExecutable(raw: unknown): string | null {
@@ -123,7 +109,7 @@ export function parseMatchingRunnerPids(
   return out;
 }
 
-export function buildSimulatorDyldEnv(devDir: string): {
+function buildSimulatorDyldEnv(devDir: string): {
   dyldFrameworkPath: string;
   dyldLibraryPath: string;
 } {
@@ -151,15 +137,12 @@ function createDefaultSimDeps(): IosSimDeps {
       encoding ? nodeReadFile(filePath, encoding) : nodeReadFile(filePath),
     stat: (filePath) => nodeStat(filePath),
     allocatePort: defaultAllocatePort,
-    sleep: (ms, signal) =>
-      abortableSleep(ms, signal, () => DeviceError.timeout("Device operation cancelled.")),
+    sleep: (ms, signal) => abortableDeviceSleep(ms, signal),
     nowMs: () => Date.now(),
     homeDir: () => os.homedir(),
     arch: () => process.arch,
     env: () => process.env,
     expectedVersion: getTeaPackageVersion,
-    readLogTail: defaultReadLogTail,
-    killPid: (pid, signal) => process.kill(pid, signal),
   };
 }
 
@@ -201,15 +184,10 @@ export function parseBootedSimulators(rawJson: string): BootedSimulator[] {
  * Parses JSON produced by `xcrun simctl listapps <udid> | plutil -convert json -o - -`
  * into platform-neutral `{ appId, name }` records (never populating `entries`).
  */
-export function parseSimctlAppsPlistJson(
-  rawJson: string,
-  includeSystemApps: boolean,
-): AppInfo[] {
+export function parseSimctlAppsPlistJson(rawJson: string, includeSystemApps: boolean): AppInfo[] {
   const parsed = parseJsonObject(rawJson);
   if (!parsed) {
-    throw DeviceError.command(
-      "xcrun simctl listapps returned invalid application inventory JSON.",
-    );
+    throw DeviceError.command("xcrun simctl listapps returned invalid application inventory JSON.");
   }
 
   const apps: AppInfo[] = [];
@@ -246,9 +224,7 @@ export function resolveHardwareKeyboardConnected(
   const trimmedUdid = udid.trim();
   const devicePrefs = asRecord(prefs.DevicePreferences);
   if (trimmedUdid && devicePrefs) {
-    let entry = Object.prototype.hasOwnProperty.call(devicePrefs, trimmedUdid)
-      ? asRecord(devicePrefs[trimmedUdid])
-      : null;
+    let entry = Object.hasOwn(devicePrefs, trimmedUdid) ? asRecord(devicePrefs[trimmedUdid]) : null;
     if (!entry) {
       const lowerUdid = trimmedUdid.toLowerCase();
       for (const [key, val] of Object.entries(devicePrefs)) {
@@ -268,7 +244,7 @@ export function resolveHardwareKeyboardConnected(
   return topLevel !== null ? topLevel : true;
 }
 
-export class SimulatorHostAdapter implements IosHostAdapter {
+class SimulatorHostAdapter implements IosHostAdapter {
   readonly platform = "ios-simulator" as const;
   readonly platformLabel = "iOS Simulator";
   readonly ipsPlatformCode = 7 as const;
@@ -277,7 +253,7 @@ export class SimulatorHostAdapter implements IosHostAdapter {
   readonly fsOps: FsOps;
   readonly nowMs?: () => number;
   private readonly deps: IosSimDeps;
-  private readonly logClosers = new WeakMap<Connection, () => void>();
+  private readonly logClosers = new WeakMap<Connection, () => Promise<void>>();
   private readonly runnerExecutables = new WeakMap<Connection, string>();
 
   constructor(deps?: Partial<IosSimDeps>) {
@@ -294,14 +270,14 @@ export class SimulatorHostAdapter implements IosHostAdapter {
 
   async runtimeInfo(c: IosHostConnection): Promise<ProviderRuntimeInfo> {
     const extSignal = currentAbortSignal();
-    if (extSignal?.aborted) throw DeviceError.timeout("Device command cancelled.");
+    if (extSignal?.aborted) throw TeaError.cancelled("Device command cancelled.");
     try {
       const exportOut = await this.deps.execFile(
         "defaults",
         ["export", "com.apple.iphonesimulator", "-"],
         { encoding: "buffer", timeout: 3_000, signal: extSignal },
       );
-      if (extSignal?.aborted) throw DeviceError.timeout("Device command cancelled.");
+      if (extSignal?.aborted) throw TeaError.cancelled("Device command cancelled.");
       const rawText = asTextOutput(exportOut.stdout);
       if (!exportOut.success || rawText.trim().length === 0) {
         return { hardwareKeyboardConnected: null };
@@ -312,7 +288,9 @@ export class SimulatorHostAdapter implements IosHostAdapter {
       };
     } catch (err) {
       if (extSignal?.aborted) {
-        throw err instanceof DeviceError ? err : DeviceError.timeout("Device command cancelled.");
+        throw err instanceof TeaError
+          ? err
+          : TeaError.cancelled("Device command cancelled.", { cause: err });
       }
       return { hardwareKeyboardConnected: null };
     }
@@ -373,9 +351,9 @@ export class SimulatorHostAdapter implements IosHostAdapter {
       }
     } catch (err) {
       if (extSignal?.aborted) {
-        throw err instanceof DeviceError
+        throw err instanceof TeaError
           ? err
-          : DeviceError.timeout("iOS Simulator preparation cancelled.");
+          : TeaError.cancelled("iOS Simulator preparation cancelled.", { cause: err });
       }
     }
 
@@ -392,9 +370,9 @@ export class SimulatorHostAdapter implements IosHostAdapter {
         }
       } catch (err) {
         if (extSignal?.aborted) {
-          throw err instanceof DeviceError
+          throw err instanceof TeaError
             ? err
-            : DeviceError.timeout("iOS Simulator preparation cancelled.");
+            : TeaError.cancelled("iOS Simulator preparation cancelled.", { cause: err });
         }
       }
     }
@@ -417,23 +395,21 @@ export class SimulatorHostAdapter implements IosHostAdapter {
       });
     } catch (err) {
       if (extSignal?.aborted) {
-        throw err instanceof DeviceError
+        throw err instanceof TeaError
           ? err
-          : DeviceError.timeout("iOS Simulator preparation cancelled.");
+          : TeaError.cancelled("iOS Simulator preparation cancelled.", { cause: err });
       }
       return 0;
     }
     if (!psOut.success) return 0;
     const pids = parseMatchingRunnerPids(asTextOutput(psOut.stdout), runnerExecutablePath);
-    const killFn = this.deps.killPid ?? ((pid, signal) => process.kill(pid, signal));
     let killed = 0;
     for (const pid of pids) {
-      try {
-        killFn(pid, "SIGTERM");
-        killed += 1;
-      } catch {
-        // Process already exited or cannot be signaled
-      }
+      const ok = await terminatePid(pid, {
+        ...(this.deps.killPid ? { killPid: this.deps.killPid } : {}),
+        ...(this.deps.isPidAlive ? { isAlive: this.deps.isPidAlive } : {}),
+      });
+      if (ok) killed += 1;
     }
     return killed;
   }
@@ -446,12 +422,16 @@ export class SimulatorHostAdapter implements IosHostAdapter {
     const extSignal = currentAbortSignal();
     let listOut: ExecFileResult;
     try {
-      listOut = await this.deps.execFile("xcrun", ["simctl", "list", "devices", "booted", "--json"], {
-        timeout: 20_000,
-        signal: extSignal,
-      });
+      listOut = await this.deps.execFile(
+        "xcrun",
+        ["simctl", "list", "devices", "booted", "--json"],
+        {
+          timeout: 20_000,
+          signal: extSignal,
+        },
+      );
     } catch (err) {
-      if (err instanceof DeviceError && err.kind === "timeout") throw err;
+      if (isTimeoutOrCancelled(err)) throw err;
       throw DeviceError.unreachable(err instanceof Error ? err.message : String(err));
     }
     if (!listOut.success) {
@@ -460,7 +440,10 @@ export class SimulatorHostAdapter implements IosHostAdapter {
       );
     }
 
-    const selected = selectBootedSimulator(parseBootedSimulators(asTextOutput(listOut.stdout)), requested);
+    const selected = selectBootedSimulator(
+      parseBootedSimulators(asTextOutput(listOut.stdout)),
+      requested,
+    );
 
     let containerOut: ExecFileResult;
     try {
@@ -470,7 +453,7 @@ export class SimulatorHostAdapter implements IosHostAdapter {
         { timeout: 20_000, signal: extSignal },
       );
     } catch (err) {
-      if (err instanceof DeviceError && err.kind === "timeout") throw err;
+      if (isTimeoutOrCancelled(err)) throw err;
       throw DeviceError.unreachable(err instanceof Error ? err.message : String(err));
     }
     if (!containerOut.success) {
@@ -507,7 +490,7 @@ export class SimulatorHostAdapter implements IosHostAdapter {
         signal: extSignal,
       });
     } catch (err) {
-      if (err instanceof DeviceError && err.kind === "timeout") throw err;
+      if (isTimeoutOrCancelled(err)) throw err;
       throw DeviceError.unreachable(
         `Xcode developer tools are required (xcode-select -p failed): ${err instanceof Error ? err.message : String(err)}`,
       );
@@ -529,9 +512,9 @@ export class SimulatorHostAdapter implements IosHostAdapter {
       );
     } catch (err) {
       if (extSignal?.aborted) {
-        throw err instanceof DeviceError
+        throw err instanceof TeaError
           ? err
-          : DeviceError.timeout("iOS Simulator preparation cancelled.");
+          : TeaError.cancelled("iOS Simulator preparation cancelled.", { cause: err });
       }
     }
     const killedStale = await this.terminateStaleSpawnedRunners(runnerExecutablePath, extSignal);
@@ -541,39 +524,54 @@ export class SimulatorHostAdapter implements IosHostAdapter {
 
     const port = await this.deps.allocatePort();
     let logPath: string | undefined;
-    let logFd: number | null = null;
+    let logStream: WriteStream | null = null;
     if (opts?.logsDir) {
       logPath = path.join(opts.logsDir, "ios-helper.log");
       try {
-        mkdirSync(opts.logsDir, { recursive: true });
-        logFd = openSync(logPath, "w");
+        await fsp.mkdir(opts.logsDir, { recursive: true });
+        logStream = createWriteStream(logPath, { flags: "w" });
+        logStream.on("error", () => {
+          // Best-effort log persistence; stop writing to failed stream
+          logStream = null;
+        });
       } catch {
-        logFd = null;
+        logStream = null;
       }
     }
 
-    const closeLogFd = () => {
-      if (logFd !== null) {
-        const fd = logFd;
-        logFd = null;
-        try {
-          closeSync(fd);
-        } catch {
-          // Ignore close error
-        }
+    let logClosePromise: Promise<void> | null = null;
+    const closeLogStream = (): Promise<void> => {
+      if (logClosePromise !== null) return logClosePromise;
+      const stream = logStream;
+      logStream = null;
+      if (!stream || stream.destroyed) {
+        logClosePromise = Promise.resolve();
+        return logClosePromise;
       }
+      logClosePromise = new Promise<void>((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          stream.removeListener("finish", finish);
+          stream.removeListener("close", finish);
+          stream.removeListener("error", finish);
+          resolve();
+        };
+        stream.once("finish", finish);
+        stream.once("close", finish);
+        stream.once("error", finish);
+        stream.end();
+      });
+      return logClosePromise;
     };
 
     let logRing = "";
     const appendLogChunk = (chunk: unknown) => {
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8");
       if (buf.length === 0) return;
-      if (logFd !== null) {
-        try {
-          writeSync(logFd, buf);
-        } catch {
-          // Best-effort log persistence
-        }
+      if (logStream && !logStream.destroyed && !logStream.writableEnded) {
+        logStream.write(buf);
       }
       const text = buf.toString("utf8");
       logRing += text;
@@ -585,25 +583,20 @@ export class SimulatorHostAdapter implements IosHostAdapter {
     const getLogTail = (maxBytes = DEFAULT_LOG_TAIL_BYTES): string => {
       const ringTail = (logRing.length > maxBytes ? logRing.slice(-maxBytes) : logRing).trim();
       if (ringTail) return ringTail;
-      if (logPath) {
-        return (this.deps.readLogTail ?? defaultReadLogTail)(logPath, maxBytes);
+      if (this.deps.readLogTail) {
+        return this.deps.readLogTail(logPath ?? "", maxBytes).trim();
       }
-      return (this.deps.readLogTail?.("", maxBytes) ?? "").trim();
+      return "";
     };
 
     // Launch the installed runner binary directly via `simctl spawn` so it starts in the background
     // instead of activating foreground UI (which triggers XCTest's Home-button backgrounding and
     // deadlocks with Code=10300 whenever a SpringBoard modal alert is on screen).
-    let runnerProcess;
+    let runnerProcess: SpawnedProcess;
     try {
       runnerProcess = this.deps.spawn(
         "xcrun",
-        [
-          "simctl",
-          "spawn",
-          selected.udid,
-          runnerExecutablePath,
-        ],
+        ["simctl", "spawn", selected.udid, runnerExecutablePath],
         {
           stdio: ["ignore", "pipe", "pipe"],
           env: {
@@ -615,8 +608,8 @@ export class SimulatorHostAdapter implements IosHostAdapter {
         },
       );
     } catch (err) {
-      closeLogFd();
-      if (err instanceof DeviceError && err.kind === "timeout") throw err;
+      await closeLogStream();
+      if (isTimeoutOrCancelled(err)) throw err;
       throw DeviceError.unreachable(
         `Failed to launch iOS Simulator helper: ${err instanceof Error ? err.message : String(err)}`,
       );
@@ -627,21 +620,39 @@ export class SimulatorHostAdapter implements IosHostAdapter {
     let runnerExitSignal: string | null = null;
     let runnerSpawnError: string | null = null;
 
-    runnerProcess.stdout?.on("data", (chunk: unknown) => {
+    const onStdoutData = (chunk: unknown) => {
       appendLogChunk(chunk);
-    });
-    runnerProcess.stderr?.on("data", (chunk: unknown) => {
+    };
+    const onStderrData = (chunk: unknown) => {
       appendLogChunk(chunk);
-    });
-    runnerProcess.on?.("error", (err: unknown) => {
+    };
+    const onRunnerError = (err: unknown) => {
       runnerSpawnError = err instanceof Error ? err.message : String(err);
       runnerExited = true;
-    });
-    runnerProcess.on?.("exit", (code: unknown, signal: unknown) => {
+    };
+    const onRunnerExit = (code: unknown, signal: unknown) => {
       runnerExited = true;
       runnerExitCode = typeof code === "number" ? code : null;
       runnerExitSignal = typeof signal === "string" ? signal : null;
-    });
+    };
+    const ignoreLateError = (err: unknown) => {
+      void err;
+    };
+
+    runnerProcess.stdout?.on("data", onStdoutData);
+    runnerProcess.stderr?.on("data", onStderrData);
+    runnerProcess.on?.("error", onRunnerError);
+    runnerProcess.on?.("exit", onRunnerExit);
+
+    const stopRunnerMonitor = () => {
+      runnerProcess.on?.("error", ignoreLateError);
+      runnerProcess.removeListener?.("error", onRunnerError);
+      runnerProcess.removeListener?.("exit", onRunnerExit);
+      runnerProcess.stdout?.removeListener?.("data", onStdoutData);
+      runnerProcess.stderr?.removeListener?.("data", onStderrData);
+      runnerProcess.stdout?.resume?.();
+      runnerProcess.stderr?.resume?.();
+    };
 
     const getRunnerExitDetail = (): string | null => {
       if (runnerSpawnError) {
@@ -692,48 +703,64 @@ export class SimulatorHostAdapter implements IosHostAdapter {
         ...(logPath ? { helperLogPath: logPath } : {}),
         runnerExitDetail: getRunnerExitDetail,
         helperFailureDetail: getHelperFailureDetail,
+        stopRunnerMonitor,
         name: selected.name,
       };
-      this.logClosers.set(connection, closeLogFd);
+      this.logClosers.set(connection, closeLogStream);
       this.runnerExecutables.set(connection, runnerExecutablePath);
       return { connection, warnings: [] };
     } catch (err) {
       await runWithoutAbortSignal(async () => {
-        await terminateRunner(runnerProcess);
-        await this.deps
-          .execFile("xcrun", ["simctl", "terminate", selected.udid, SIMULATOR_RUNNER_BUNDLE_ID], {
-            timeout: 5_000,
-          })
-          .catch(() => {});
-        await this.terminateStaleSpawnedRunners(runnerExecutablePath).catch(() => {});
+        try {
+          await terminateRunner(runnerProcess);
+          await this.deps
+            .execFile("xcrun", ["simctl", "terminate", selected.udid, SIMULATOR_RUNNER_BUNDLE_ID], {
+              timeout: 5_000,
+            })
+            .catch((e: unknown) => {
+              void e;
+            });
+          await this.terminateStaleSpawnedRunners(runnerExecutablePath).catch((e: unknown) => {
+            void e;
+          });
+        } finally {
+          stopRunnerMonitor();
+          await closeLogStream();
+        }
       });
-      closeLogFd();
       throw err;
     }
   }
 
   async disposeHost(c: IosHostConnection): Promise<void> {
-    if (c.runnerProcess) {
-      await terminateRunner(c.runnerProcess);
-    }
-    try {
-      await this.deps.execFile(
-        "xcrun",
-        ["simctl", "terminate", c.serial, SIMULATOR_RUNNER_BUNDLE_ID],
-        { timeout: 5_000 },
-      );
-    } catch {
-      // Best-effort cleanup
-    }
-    const execPath = this.runnerExecutables.get(c);
-    if (execPath) {
-      this.runnerExecutables.delete(c);
-      await this.terminateStaleSpawnedRunners(execPath).catch(() => {});
-    }
     const closeLog = this.logClosers.get(c);
-    if (closeLog) {
-      this.logClosers.delete(c);
-      closeLog();
+    this.logClosers.delete(c);
+    try {
+      if (c.runnerProcess) {
+        await terminateRunner(c.runnerProcess);
+      }
+      try {
+        await this.deps.execFile(
+          "xcrun",
+          ["simctl", "terminate", c.serial, SIMULATOR_RUNNER_BUNDLE_ID],
+          { timeout: 5_000 },
+        );
+      } catch (err) {
+        // Best-effort cleanup
+        void err;
+      }
+      const execPath = this.runnerExecutables.get(c);
+      if (execPath) {
+        this.runnerExecutables.delete(c);
+        await this.terminateStaleSpawnedRunners(execPath).catch((err: unknown) => {
+          void err;
+        });
+      }
+    } finally {
+      c.stopRunnerMonitor?.();
+      if (closeLog) {
+        await closeLog();
+      }
     }
   }
 

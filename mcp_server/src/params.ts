@@ -1,18 +1,23 @@
 import type { StandardSchemaWithJSON } from "@modelcontextprotocol/server";
 import { z } from "zod/v4";
-import { DeviceError, EXPOSED_PLATFORMS } from "./device/types.js";
+import { TeaError } from "./errors.js";
+import {
+  LandingReasonSchema,
+  MATCH_MODES,
+  type MatchMode,
+  PlatformSchema,
+  PressKeySchema,
+} from "./protocol/schemas.js";
 import { portablePattern } from "./text.js";
 
-export const PlatformSchema = z.enum(EXPOSED_PLATFORMS);
+export { type MatchMode, PressKeySchema };
 
 export function validateOpenUrl(raw: string): string {
   const url = raw.trim();
-  if (
-    !url ||
-    /[\s\x00-\x1f\x7f]/.test(url) ||
-    !/^[A-Za-z][A-Za-z0-9+.-]*:/.test(url)
-  ) {
-    throw DeviceError.failure(
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: reject ASCII control characters in URIs
+  const hasInvalidChar = /[\s\x00-\x1f\x7f]/.test(url);
+  if (!url || hasInvalidChar || !/^[A-Za-z][A-Za-z0-9+.-]*:/.test(url)) {
+    throw TeaError.failure(
       "invalid_argument",
       `Invalid URL ${JSON.stringify(raw)}: expected a non-empty URI with scheme and no whitespace or control characters.`,
     );
@@ -20,35 +25,7 @@ export function validateOpenUrl(raw: string): string {
   return url;
 }
 
-export const MATCH_MODES = ["exact", "contains", "regex"] as const;
-export type MatchMode = (typeof MATCH_MODES)[number];
-const MATCH_MODE_SET = new Set<string>(MATCH_MODES);
-
-export const SwipeDirectionSchema = z.enum(["up", "down", "left", "right"]);
-export type SwipeDirection = z.infer<typeof SwipeDirectionSchema>;
-
-export const PressKeySchema = z.enum([
-  "home",
-  "enter",
-  "backspace",
-  "paste",
-  "back",
-  "recents",
-  "notifications",
-]);
-export type PressKey = z.infer<typeof PressKeySchema>;
-
-export const LandingReasonSchema = z.enum(["completed", "blocked"]);
-
-export const SELECTOR_KEYS = [
-  "matchText",
-  "matchLabel",
-  "matchType",
-  "matchId",
-  "anchorText",
-  "matchIndex",
-  "matchMode",
-] as const;
+const MATCH_MODE_SET: ReadonlySet<string> = new Set(MATCH_MODES);
 
 export interface MatchCriteria {
   matchText?: string;
@@ -73,7 +50,7 @@ export function assertAllowedKeys(
   const unknown = Object.keys(obj).filter((k) => !allowedSet.has(k));
   if (unknown.length > 0) {
     const allowedText = allowed.length > 0 ? allowed.join(", ") : "(none)";
-    throw DeviceError.failure(
+    throw TeaError.failure(
       "invalid_argument",
       `Unknown option(s) for ${opLabel}: ${unknown.join(", ")}. Allowed keys: ${allowedText}.`,
     );
@@ -82,17 +59,11 @@ export function assertAllowedKeys(
 
 export function extractSelector(raw: Record<string, unknown>): MatchCriteria {
   const out: MatchCriteria = {};
-  for (const field of [
-    "matchText",
-    "matchLabel",
-    "matchType",
-    "matchId",
-    "anchorText",
-  ] as const) {
+  for (const field of ["matchText", "matchLabel", "matchType", "matchId", "anchorText"] as const) {
     const val = raw[field];
     if (val !== undefined) {
       if (typeof val !== "string") {
-        throw new DeviceError("command", "invalid_selector", `${field} must be a string.`);
+        throw new TeaError("command", "invalid_selector", `${field} must be a string.`);
       }
       out[field] = val;
     }
@@ -103,7 +74,7 @@ export function extractSelector(raw: Record<string, unknown>): MatchCriteria {
       !Number.isInteger(raw.matchIndex) ||
       raw.matchIndex < 0
     ) {
-      throw new DeviceError(
+      throw new TeaError(
         "command",
         "invalid_selector",
         "matchIndex must be a non-negative integer.",
@@ -113,7 +84,7 @@ export function extractSelector(raw: Record<string, unknown>): MatchCriteria {
   }
   if (raw.matchMode !== undefined) {
     if (typeof raw.matchMode !== "string" || !MATCH_MODE_SET.has(raw.matchMode)) {
-      throw new DeviceError(
+      throw new TeaError(
         "command",
         "invalid_selector",
         'matchMode must be "contains", "exact", or "regex".',
@@ -124,7 +95,7 @@ export function extractSelector(raw: Record<string, unknown>): MatchCriteria {
   return out;
 }
 
-export function isCriteriaEmpty(c: MatchCriteria): boolean {
+function isCriteriaEmpty(c: MatchCriteria): boolean {
   return (
     c.matchText === undefined &&
     c.matchLabel === undefined &&
@@ -137,10 +108,7 @@ export function isCriteriaEmpty(c: MatchCriteria): boolean {
  * Validates and translates platform-neutral regex patterns before dispatching
  * to the platform helper layer.
  */
-export function translatePattern(
-  raw: string | undefined,
-  mode: MatchMode,
-): string | null {
+export function translatePattern(raw: string | undefined, mode: MatchMode): string | null {
   if (raw === undefined) return null;
   if (mode === "regex") {
     return portablePattern(raw);

@@ -1,3 +1,6 @@
+import type { FailureCode } from "./errors.js";
+import type { TimelineCallOp } from "./protocol/method-specs.js";
+
 export type EventKind =
   | "user_interaction"
   | "page_changed"
@@ -18,62 +21,68 @@ export type EventKind =
   | "heads_up_shown";
 
 export interface TimelineEvent {
-  epochMs: number;
-  kind: EventKind;
-  pkg: string | null;
-  component: string | null;
-  pid: number | null;
-  detail: string;
+  readonly epochMs: number;
+  readonly kind: EventKind;
+  readonly pkg: string | null;
+  readonly component: string | null;
+  readonly pid: number | null;
+  readonly detail: string;
 }
 
 export interface SequencedEvent extends TimelineEvent {
-  seq: number;
+  readonly seq: number;
 }
 
-export type TimelineCallOp =
-  | "isAccessibilityReady"
-  | "uiTree"
-  | "screenshot"
-  | "waitTransient"
-  | "fastFindByImage";
-
 export interface ReadinessTimingSummary {
-  elapsedMs: number;
-  remainingMs?: number;
+  readonly elapsedMs: number;
+  readonly remainingMs?: number;
+}
+
+export type RunTimelineActionEntry =
+  | {
+      readonly kind: "action";
+      readonly epochMs: number;
+      readonly orderSeq: number;
+      readonly label: string;
+      readonly ok: true;
+      readonly warning?: string;
+      readonly durationMs: number;
+    }
+  | {
+      readonly kind: "action";
+      readonly epochMs: number;
+      readonly orderSeq: number;
+      readonly label: string;
+      readonly ok: false;
+      readonly errorCode: FailureCode;
+      readonly durationMs: number;
+    };
+
+export interface RunTimelineCallEntry {
+  readonly kind: "call";
+  readonly epochMs: number;
+  readonly orderSeq: number;
+  readonly op: TimelineCallOp;
+  readonly detail: string;
+  readonly durationMs?: number;
+  readonly collapsedCount?: number;
+  readonly readinessTiming?: ReadinessTimingSummary;
 }
 
 export type RunTimelineEntry =
+  | RunTimelineActionEntry
+  | RunTimelineCallEntry
   | {
-      kind: "action";
-      epochMs: number;
-      orderSeq: number;
-      label: string;
-      ok: boolean;
-      errorCode?: string;
-      warning?: string;
-      durationMs: number;
+      readonly kind: "inspect";
+      readonly epochMs: number;
+      readonly orderSeq: number;
+      readonly text: string;
     }
   | {
-      kind: "call";
-      epochMs: number;
-      orderSeq: number;
-      op: TimelineCallOp;
-      detail: string;
-      durationMs?: number;
-      collapsedCount?: number;
-      readinessTiming?: ReadinessTimingSummary;
-    }
-  | {
-      kind: "inspect";
-      epochMs: number;
-      orderSeq: number;
-      text: string;
-    }
-  | {
-      kind: "device";
-      epochMs: number;
-      orderSeq: number;
-      event: TimelineEvent;
+      readonly kind: "device";
+      readonly epochMs: number;
+      readonly orderSeq: number;
+      readonly event: TimelineEvent;
     };
 
 export function simpleTimelineEvent(
@@ -91,7 +100,9 @@ export function simpleTimelineEvent(
   };
 }
 
-function splitComponent(raw: string): { pkg: string; act: string } | null {
+// Android `pkg/Activity` component naming helpers (used for compact page transition formatting
+// and window-change echo suppression when events follow Android component syntax).
+function splitAndroidComponent(raw: string): { readonly pkg: string; readonly act: string } | null {
   const slash = raw.indexOf("/");
   if (slash <= 0) return null;
   const pkg = raw.slice(0, slash).trim();
@@ -100,8 +111,16 @@ function splitComponent(raw: string): { pkg: string; act: string } | null {
   return { pkg, act };
 }
 
+function canonicalizeAndroidActivity(act: string, pkg: string | null): string {
+  const trimmed = act.trim();
+  if (trimmed.startsWith(".") && pkg) {
+    return `${pkg}${trimmed}`;
+  }
+  return trimmed;
+}
+
 export function shortenActivityName(component: string, contextPkg?: string): string {
-  const parts = splitComponent(component);
+  const parts = splitAndroidComponent(component);
   if (!parts) return component;
   const act = parts.act.startsWith(`${parts.pkg}.`)
     ? `.${parts.act.slice(parts.pkg.length + 1)}`
@@ -116,13 +135,11 @@ export function formatPageTransition(
   prevPage: string | null | undefined,
   nextComp: string,
 ): string {
-  const nextParts = splitComponent(nextComp);
+  const nextParts = splitAndroidComponent(nextComp);
   if (!prevPage) {
-    return nextParts
-      ? shortenActivityName(nextComp, nextParts.pkg)
-      : nextComp;
+    return nextParts ? shortenActivityName(nextComp, nextParts.pkg) : nextComp;
   }
-  const prevParts = splitComponent(prevPage);
+  const prevParts = splitAndroidComponent(prevPage);
   if (prevParts && nextParts && prevParts.pkg === nextParts.pkg) {
     const from = shortenActivityName(prevPage, prevParts.pkg);
     const to = shortenActivityName(nextComp, nextParts.pkg);
@@ -131,18 +148,10 @@ export function formatPageTransition(
   return `${shortenActivityName(prevPage)} -> ${shortenActivityName(nextComp)}`;
 }
 
-function canonicalizeActivity(act: string, pkg: string | null): string {
-  const trimmed = act.trim();
-  if (trimmed.startsWith(".") && pkg) {
-    return `${pkg}${trimmed}`;
-  }
-  return trimmed;
-}
-
 interface KnownPageIdentity {
-  full: string;
-  pkg: string | null;
-  canonicalAct: string;
+  readonly full: string;
+  readonly pkg: string | null;
+  readonly canonicalAct: string;
 }
 
 function buildKnownPageIdentities(
@@ -156,13 +165,13 @@ function buildKnownPageIdentities(
     const trimmed = raw?.trim();
     if (!trimmed || seen.has(trimmed)) return;
     seen.add(trimmed);
-    const parts = splitComponent(trimmed);
+    const parts = splitAndroidComponent(trimmed);
     const pkg = parts ? parts.pkg : null;
     const rawAct = parts ? parts.act : trimmed;
     out.push({
       full: trimmed,
       pkg,
-      canonicalAct: canonicalizeActivity(rawAct, pkg),
+      canonicalAct: canonicalizeAndroidActivity(rawAct, pkg),
     });
   };
 
@@ -185,12 +194,9 @@ function windowMatchesKnownPage(
   if (knownPages.length === 0) return false;
   const rawComp = ev.component?.trim() || (ev.detail.split(' ("')[0] ?? "").trim();
   if (!rawComp) return false;
-  const winParts = splitComponent(rawComp);
+  const winParts = splitAndroidComponent(rawComp);
   const winPkg = ev.pkg ?? (winParts ? winParts.pkg : null);
-  const winCanonicalAct = canonicalizeActivity(
-    winParts ? winParts.act : rawComp,
-    winPkg,
-  );
+  const winCanonicalAct = canonicalizeAndroidActivity(winParts ? winParts.act : rawComp, winPkg);
 
   for (const kp of knownPages) {
     if (rawComp === kp.full) return true;
@@ -202,6 +208,10 @@ function windowMatchesKnownPage(
     }
   }
   return false;
+}
+
+function assertNever(value: never): never {
+  throw new Error(`Unhandled EventKind: ${String(value)}`);
 }
 
 function eventTieOrder(kind: EventKind): number {
@@ -236,7 +246,7 @@ function eventTieOrder(kind: EventKind): number {
     case "process_died":
       return 11;
     default:
-      return 12;
+      return assertNever(kind);
   }
 }
 
@@ -255,8 +265,19 @@ function stateFamily(kind: EventKind): string | null {
       return "screen";
     case "network_changed":
       return "network";
-    default:
+    case "user_interaction":
+    case "window_changed":
+    case "toast":
+    case "notification":
+    case "process_started":
+    case "process_died":
+    case "crash":
+    case "anr":
+    case "watchdog":
+    case "heads_up_shown":
       return null;
+    default:
+      return assertNever(kind);
   }
 }
 
@@ -266,13 +287,20 @@ export function mergeAndDedupe(
   currentPage?: string | null,
   knownPages?: Iterable<string>,
 ): { events: TimelineEvent[] } {
-  const events: TimelineEvent[] = rawEvents.map((e) => ({ ...e }));
+  const events: Array<{
+    epochMs: number;
+    kind: EventKind;
+    pkg: string | null;
+    component: string | null;
+    pid: number | null;
+    detail: string;
+  }> = rawEvents.map((e) => ({ ...e }));
   events.sort((a, b) => {
     if (a.epochMs !== b.epochMs) return a.epochMs - b.epochMs;
     return eventTieOrder(a.kind) - eventTieOrder(b.kind);
   });
 
-  const crashPids: Array<[number, number]> = [];
+  const crashPids: Array<readonly [number, number]> = [];
   for (const e of events) {
     if (e.kind === "crash" && e.pid !== null) {
       crashPids.push([e.pid, e.epochMs]);
@@ -282,20 +310,15 @@ export function mergeAndDedupe(
   // 1. Merge HeadsUpShown into nearby same-package Notification.
   const consumedHeadsUp = new Array<boolean>(events.length).fill(false);
   for (let hIdx = 0; hIdx < events.length; hIdx += 1) {
-    const hEv = events[hIdx]!;
-    if (hEv.kind !== "heads_up_shown" || !hEv.pkg) continue;
-    const matchIdx = events.findIndex(
+    const hEv = events[hIdx];
+    if (hEv?.kind !== "heads_up_shown" || !hEv.pkg) continue;
+    const target = events.find(
       (e) =>
-        e.kind === "notification" &&
-        e.pkg === hEv.pkg &&
-        Math.abs(e.epochMs - hEv.epochMs) <= 1500,
+        e.kind === "notification" && e.pkg === hEv.pkg && Math.abs(e.epochMs - hEv.epochMs) <= 1500,
     );
-    if (matchIdx >= 0) {
-      const target = events[matchIdx]!;
+    if (target) {
       if (!target.detail.includes("(heads_up)")) {
-        target.detail = target.detail
-          ? `${target.detail} (heads_up)`
-          : "(heads_up)";
+        target.detail = target.detail ? `${target.detail} (heads_up)` : "(heads_up)";
       }
       consumedHeadsUp[hIdx] = true;
     }
@@ -305,8 +328,8 @@ export function mergeAndDedupe(
 
   const filtered: TimelineEvent[] = [];
   for (let idx = 0; idx < events.length; idx += 1) {
-    const ev = events[idx]!;
-    if (consumedHeadsUp[idx]) continue;
+    const ev = events[idx];
+    if (!ev || consumedHeadsUp[idx]) continue;
 
     if (
       ev.kind === "process_died" &&
@@ -329,7 +352,8 @@ export function mergeAndDedupe(
     const evFamily = stateFamily(ev.kind);
     let isDup = false;
     for (let j = deduped.length - 1; j >= 0; j -= 1) {
-      const prev = deduped[j]!;
+      const prev = deduped[j];
+      if (!prev) continue;
       if (ev.epochMs - prev.epochMs > 1500) {
         break;
       }
@@ -368,7 +392,7 @@ export function formatTimelineDelta(anchorMs: number, eventMs: number): string {
 
 export const TIMELINE_CONTENT_INDENT = "  ";
 
-export function formatDeviceEventLine(tsLabel: string, e: TimelineEvent): string {
+function formatDeviceEventLine(tsLabel: string, e: TimelineEvent): string {
   const paddedTs = tsLabel.padStart(6, " ");
   if (!e.detail) {
     return `  ${paddedTs}  ${e.kind}`;
@@ -376,18 +400,15 @@ export function formatDeviceEventLine(tsLabel: string, e: TimelineEvent): string
   return `  ${paddedTs}  ${e.kind.padEnd(20, " ")}  ${e.detail}`;
 }
 
-export function formatRunTimelineEntry(
-  tsLabel: string,
-  entry: RunTimelineEntry,
-): string {
+export function formatRunTimelineEntry(tsLabel: string, entry: RunTimelineEntry): string {
   const paddedTs = tsLabel.padStart(6, " ");
   switch (entry.kind) {
     case "action": {
-      const outcome = entry.ok
-        ? `ok ${formatDurationSec(entry.durationMs)}`
-        : `error ${entry.errorCode ?? "error"} ${formatDurationSec(entry.durationMs)}`;
-      const warningPart = entry.warning ? `  [warning: ${entry.warning}]` : "";
-      return `  ${paddedTs}  >>> ${entry.label}  ${outcome}${warningPart}`;
+      if (entry.ok) {
+        const warningPart = entry.warning ? `  [warning: ${entry.warning}]` : "";
+        return `  ${paddedTs}  >>> ${entry.label}  ok ${formatDurationSec(entry.durationMs)}${warningPart}`;
+      }
+      return `  ${paddedTs}  >>> ${entry.label}  error ${entry.errorCode} ${formatDurationSec(entry.durationMs)}`;
     }
     case "call": {
       if (entry.collapsedCount !== undefined && entry.collapsedCount > 1) {
@@ -429,9 +450,7 @@ function entrySortRank(entry: RunTimelineEntry): number {
   }
 }
 
-export function sortRunTimelineEntries(
-  entries: readonly RunTimelineEntry[],
-): RunTimelineEntry[] {
+export function sortRunTimelineEntries(entries: readonly RunTimelineEntry[]): RunTimelineEntry[] {
   return [...entries].sort((a, b) => {
     if (a.epochMs !== b.epochMs) return a.epochMs - b.epochMs;
     if (a.kind === "device" && b.kind === "device") {
@@ -448,9 +467,7 @@ export function sortRunTimelineEntries(
   });
 }
 
-function isNotReadyAccessibilityPoll(
-  entry: RunTimelineEntry,
-): entry is Extract<RunTimelineEntry, { kind: "call" }> {
+function isNotReadyAccessibilityPoll(entry: RunTimelineEntry): entry is RunTimelineCallEntry {
   return (
     entry.kind === "call" &&
     entry.op === "isAccessibilityReady" &&
@@ -470,21 +487,29 @@ export function collapseRunTimelineEntries(
   const out: RunTimelineEntry[] = [];
   let i = 0;
   while (i < sortedEntries.length) {
-    const entry = sortedEntries[i]!;
+    const entry = sortedEntries[i];
+    if (!entry) {
+      i += 1;
+      continue;
+    }
     if (!isNotReadyAccessibilityPoll(entry)) {
       out.push(entry);
       i += 1;
       continue;
     }
+    let last: RunTimelineCallEntry = entry;
+    let count = 1;
     let j = i + 1;
-    while (j < sortedEntries.length && isNotReadyAccessibilityPoll(sortedEntries[j]!)) {
+    while (j < sortedEntries.length) {
+      const candidate = sortedEntries[j];
+      if (!candidate || !isNotReadyAccessibilityPoll(candidate)) break;
+      last = candidate;
+      count += 1;
       j += 1;
     }
-    const count = j - i;
     if (count === 1) {
       out.push(entry);
     } else {
-      const last = sortedEntries[j - 1] as Extract<RunTimelineEntry, { kind: "call" }>;
       const spanMs = Math.max(0, last.epochMs + (last.durationMs ?? 0) - entry.epochMs);
       const timing = last.readinessTiming;
       const timingNote = timing
@@ -509,22 +534,30 @@ export function collapseRunTimelineEntries(
 
 const DEFAULT_MAX_EVENTS = 10_000;
 
+/** Fixed-capacity O(1) ring buffer of monotonically sequenced timeline events. */
 export class TimelineBuffer {
-  private events: SequencedEvent[] = [];
-  private nextSeq = 1;
+  private readonly ring: Array<SequencedEvent | undefined>;
   private readonly maxEvents: number;
+  private head = 0;
+  private count = 0;
+  private nextSeq = 1;
 
   constructor(maxEvents = DEFAULT_MAX_EVENTS) {
     this.maxEvents = Math.max(100, maxEvents);
+    this.ring = new Array<SequencedEvent | undefined>(this.maxEvents);
   }
 
   push(event: TimelineEvent): SequencedEvent {
     const seq = this.nextSeq;
     this.nextSeq += 1;
     const item: SequencedEvent = { ...event, seq };
-    this.events.push(item);
-    if (this.events.length > this.maxEvents) {
-      this.events.splice(0, this.events.length - this.maxEvents);
+    if (this.count < this.maxEvents) {
+      const idx = (this.head + this.count) % this.maxEvents;
+      this.ring[idx] = item;
+      this.count += 1;
+    } else {
+      this.ring[this.head] = item;
+      this.head = (this.head + 1) % this.maxEvents;
     }
     return item;
   }
@@ -538,10 +571,16 @@ export class TimelineBuffer {
   }
 
   since(cursorSeq = 0): {
-    events: SequencedEvent[];
-    nextCursor: number;
+    readonly events: readonly SequencedEvent[];
+    readonly nextCursor: number;
   } {
-    const filtered = this.events.filter((e) => e.seq > cursorSeq);
+    const filtered: SequencedEvent[] = [];
+    for (let i = 0; i < this.count; i += 1) {
+      const item = this.ring[(this.head + i) % this.maxEvents];
+      if (item && item.seq > cursorSeq) {
+        filtered.push(item);
+      }
+    }
     return {
       events: filtered,
       nextCursor: this.latestSeq(),

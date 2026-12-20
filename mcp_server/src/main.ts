@@ -18,8 +18,13 @@ const handle = serveStdio(
   { onerror: reportError },
 );
 
+let shuttingDown = false;
 const shutdown = (): void => {
-  void handle.close();
+  if (shuttingDown) return;
+  shuttingDown = true;
+  void handle.close().catch((err: unknown) => {
+    reportError(err instanceof Error ? err : new Error(String(err)));
+  });
 };
 
 process.once("SIGINT", shutdown);

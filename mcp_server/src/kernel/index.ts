@@ -1,25 +1,15 @@
-import {
-  DeviceError,
-  isIosPlatform,
-} from "../device/types.js";
+import { isIosPlatform } from "../device/types.js";
+import { TeaError } from "../errors.js";
 import { errorDetail } from "../failure.js";
-import type { TeaServer } from "../server.js";
+import { getMethodSpec } from "../protocol/method-specs.js";
 import type { Session } from "../session.js";
-import {
-  executeClick,
-  executePressKey,
-  executeSetClipboard,
-  executeTypeText,
-} from "./actions.js";
-import {
-  executeDirectionalOrExplicitGesture,
-  executeDrag,
-} from "./gestures.js";
+import { executeClick, executePressKey, executeSetClipboard, executeTypeText } from "./actions.js";
 import {
   finalizeRun as finalizeRunImpl,
   flushInFlightAsAborted as flushInFlightAsAbortedImpl,
   recordCallOutcome,
 } from "./dispatch.js";
+import { executeDirectionalOrExplicitGesture, executeDrag } from "./gestures.js";
 import {
   executeCloseApp,
   executeGetCapabilities,
@@ -36,42 +26,32 @@ import {
   executeUiTree,
   executeWaitTransient,
 } from "./observe.js";
-import { KernelRunScope } from "./scope.js";
+import { KernelRunScope, type TraceCallContext } from "./scope.js";
 import {
-  ActionResult,
+  type ActionResult,
   DEFAULT_UI_TREE_MIN_INTERVAL_MS,
-  KernelActionSpec,
-  KernelContext,
-  ScreenshotHandle,
-  TraceCallContext,
   extractLeadingBracketCode,
+  type KernelActionSpec,
+  type KernelContext,
+  type KernelHostPort,
+  sanitizeTraceValue,
 } from "./types.js";
 
-export { KernelRunScope } from "./scope.js";
 export {
-  DEFAULT_UI_TREE_MIN_INTERVAL_MS,
-  TEA_METHOD_NAMES,
-  attachUiTreeWireMeta,
   extractExpandedWindows,
   formatDelaySec,
-  formatUiTreeThrottleDelay,
   readUiTreeWireMeta,
   sanitizeTraceValue,
-  type ExpandedWindowSummary,
-  type InFlightCallRecord,
-  type RunCallRecord,
-  type ScreenshotHandle,
-  type TraceCallContext,
-  type UiTreeWireMeta,
 } from "./types.js";
+export { KernelRunScope };
 
 export class TeaKernel implements KernelContext {
-  readonly server: TeaServer;
+  readonly host: KernelHostPort;
   activeScope: KernelRunScope | null = null;
   uiTreeMinIntervalMs: number;
 
-  constructor(server: TeaServer, opts?: { uiTreeMinIntervalMs?: number }) {
-    this.server = server;
+  constructor(host: KernelHostPort, opts?: { uiTreeMinIntervalMs?: number }) {
+    this.host = host;
     this.uiTreeMinIntervalMs = opts?.uiTreeMinIntervalMs ?? DEFAULT_UI_TREE_MIN_INTERVAL_MS;
   }
 
@@ -80,7 +60,7 @@ export class TeaKernel implements KernelContext {
     externalSignal?: AbortSignal,
     runDeadlineHostMs: number | null = null,
   ): KernelRunScope {
-    const active = this.server.sessions.getActive();
+    const active = this.host.sessions.getActive();
     const boundSession = active && !active.closed ? active : null;
     const resolvedRunCodeId = boundSession ? runCodeId : null;
     const scope = new KernelRunScope({
@@ -110,7 +90,7 @@ export class TeaKernel implements KernelContext {
   }
 
   requireSession(): Session {
-    return this.server.sessions.requireActive();
+    return this.host.sessions.requireActive();
   }
 
   markTouched(): void {
@@ -120,15 +100,17 @@ export class TeaKernel implements KernelContext {
   }
 
   kernelError(
-    devErr: DeviceError,
+    devErr: TeaError,
     opName: string,
     selectorNote?: string,
     opts?: { includeInvisible?: boolean },
   ): Error {
     const err = new Error(
       errorDetail(devErr, opName, selectorNote, {
-        visionConfigured: this.server.hasJevService(),
-        ...(opts?.includeInvisible !== undefined ? { includeInvisible: opts.includeInvisible } : {}),
+        visionConfigured: this.host.hasJevService(),
+        ...(opts?.includeInvisible !== undefined
+          ? { includeInvisible: opts.includeInvisible }
+          : {}),
       }),
     ) as Error & { code?: string };
     err.code = devErr.code ?? devErr.kind;
@@ -136,7 +118,7 @@ export class TeaKernel implements KernelContext {
   }
 
   invalidArg(opName: string, message: string): Error {
-    return this.kernelError(DeviceError.failure("invalid_argument", message), opName);
+    return this.kernelError(TeaError.failure("invalid_argument", message), opName);
   }
 
   serializeSession<T>(
@@ -162,29 +144,29 @@ export class TeaKernel implements KernelContext {
     opts?: {
       selectorNote?: string;
       includeInvisible?: boolean;
-      defaultError?: (msg: string) => DeviceError;
-      onError?: (devErr: DeviceError) => void;
+      defaultError?: (msg: string) => TeaError;
+      onError?: (devErr: TeaError) => void;
     },
   ): Promise<T> {
     try {
       return await fn();
     } catch (err) {
       const devErr =
-        err instanceof DeviceError
+        err instanceof TeaError
           ? err
-          : (opts?.defaultError ?? DeviceError.command)(
+          : (opts?.defaultError ?? TeaError.command)(
               err instanceof Error ? err.message : String(err),
             );
       opts?.onError?.(devErr);
       throw this.kernelError(devErr, opName, opts?.selectorNote, {
-        ...(opts?.includeInvisible !== undefined ? { includeInvisible: opts.includeInvisible } : {}),
+        ...(opts?.includeInvisible !== undefined
+          ? { includeInvisible: opts.includeInvisible }
+          : {}),
       });
     }
   }
 
-  async ensureDisplayGeometry(
-    session: Session,
-  ): Promise<{ width: number; height: number }> {
+  async ensureDisplayGeometry(session: Session): Promise<{ width: number; height: number }> {
     if (session.provider.displayMetrics) {
       const metrics = await session.provider.displayMetrics(session.connection);
       if (metrics && metrics.width > 0 && metrics.height > 0) {
@@ -195,7 +177,7 @@ export class TeaKernel implements KernelContext {
     if (cached && cached.width > 0 && cached.height > 0) {
       return cached;
     }
-    throw DeviceError.failure(
+    throw TeaError.failure(
       "display_metrics_unavailable",
       "Display dimensions are unavailable; ensure the screen is active or call tea.uiTree() / tea.screenshot() first.",
     );
@@ -216,31 +198,48 @@ export class TeaKernel implements KernelContext {
       opName,
       async () => {
         let rawResult: string;
-        if (action.kind === "device") {
-          rawResult = await session.provider.perform(session.connection, action.op, action.body);
-        } else if (action.kind === "set_clipboard") {
-          rawResult = await session.provider.setClipboard(session.connection, action.text);
-        } else if (action.kind === "press_key") {
-          rawResult = await session.provider.pressKey(session.connection, action.key, action.count);
-        } else if (action.kind === "launch") {
-          const launchStartedAtMs = Date.now();
-          if (!isIosPlatform(session.platform)) {
-            session.trackPackage(action.appId);
+        switch (action.kind) {
+          case "device":
+            rawResult = await session.provider.perform(session.connection, action.op, action.body);
+            break;
+          case "set_clipboard":
+            rawResult = await session.provider.setClipboard(session.connection, action.text);
+            break;
+          case "press_key":
+            rawResult = await session.provider.pressKey(
+              session.connection,
+              action.key,
+              action.count,
+            );
+            break;
+          case "launch": {
+            const launchStartedAtMs = Date.now();
+            if (!isIosPlatform(session.platform)) {
+              session.trackPackage(action.appId);
+            }
+            const started = await session.provider.launch(
+              session.connection,
+              action.appId,
+              action.entry,
+            );
+            if (isIosPlatform(session.platform)) {
+              session.recordAppLaunch(started || action.appId, launchStartedAtMs);
+            }
+            rawResult = `launched: ${started}`;
+            break;
           }
-          const started = await session.provider.launch(session.connection, action.appId, action.entry);
-          if (isIosPlatform(session.platform)) {
-            session.recordAppLaunch(started || action.appId, launchStartedAtMs);
+          case "stop":
+            await session.provider.stop(session.connection, action.appId);
+            if (isIosPlatform(session.platform)) {
+              session.clearReadinessWait(action.appId);
+            }
+            rawResult = `stopped: ${action.appId}`;
+            break;
+          case "open_url": {
+            const opened = await session.provider.openUrl(session.connection, action.url);
+            rawResult = `opened: ${opened}`;
+            break;
           }
-          rawResult = `launched: ${started}`;
-        } else if (action.kind === "stop") {
-          await session.provider.stop(session.connection, action.appId);
-          if (isIosPlatform(session.platform)) {
-            session.clearReadinessWait(action.appId);
-          }
-          rawResult = `stopped: ${action.appId}`;
-        } else {
-          const opened = await session.provider.openUrl(session.connection, action.url);
-          rawResult = `opened: ${opened}`;
         }
 
         if (action.kind !== "set_clipboard") {
@@ -263,7 +262,7 @@ export class TeaKernel implements KernelContext {
               }
             }
           } catch {
-            // Ignore malformed JSON response body
+            // Non-JSON response body ignored
           }
         } else if (trimmed.length > 0) {
           detail = trimmed;
@@ -296,7 +295,7 @@ export class TeaKernel implements KernelContext {
 
   finalizeRun(
     scope: KernelRunScope,
-    opts?: { timedOut?: boolean; cancelled?: boolean },
+    opts?: { timedOut?: boolean; cancelled?: boolean; timeoutMs?: number },
   ): Promise<void> {
     return finalizeRunImpl(scope, opts);
   }
@@ -309,15 +308,24 @@ export class TeaKernel implements KernelContext {
     flushInFlightAsAbortedImpl(scope, errorCode, errorMsg);
   }
 
-  async invoke(method: string, args: readonly unknown[]): Promise<unknown> {
+  invoke(method: string, args: readonly unknown[]): Promise<unknown> {
+    return this.invokeWithTrace(method, args);
+  }
+
+  private async invokeWithTrace(
+    method: string,
+    args: readonly unknown[],
+    traceCtxOverride?: TraceCallContext,
+  ): Promise<unknown> {
     const scope = this.activeScope;
-    if (scope && (scope.ended || scope.aborted)) {
-      throw DeviceError.timeout("Run already aborted.");
+    if (scope && (scope.ended || scope.isCancelled())) {
+      throw TeaError.cancelled("Run already aborted.");
     }
+    const spec = getMethodSpec(method);
     const started = Date.now();
     const orderSeq = scope ? scope.allocateOrderSeq() : 0;
-    const boundSession = scope ? scope.session : this.server.sessions.getActive();
-    const traceCtx: TraceCallContext = {};
+    const boundSession = scope ? scope.session : this.host.sessions.getActive();
+    const traceCtx: TraceCallContext = traceCtxOverride ?? {};
     if (scope) {
       scope.inFlightCalls.set(orderSeq, {
         orderSeq,
@@ -330,6 +338,14 @@ export class TeaKernel implements KernelContext {
     }
     try {
       const result = await this.dispatch(method, args, traceCtx);
+      // Centralize default traceCtx.result recording once instead of repeating in every action handler.
+      if (
+        traceCtx.result === undefined &&
+        result !== undefined &&
+        spec?.name !== "getCapabilities"
+      ) {
+        traceCtx.result = sanitizeTraceValue(result);
+      }
       const shouldRecord = !scope || (scope.inFlightCalls.delete(orderSeq) && !scope.ended);
       if (shouldRecord) {
         const execStart = traceCtx.execStartedAtMs ?? started;
@@ -348,7 +364,7 @@ export class TeaKernel implements KernelContext {
       return result;
     } catch (rawErr) {
       const err =
-        rawErr instanceof DeviceError && !rawErr.message.startsWith("[")
+        rawErr instanceof TeaError && !rawErr.message.startsWith("[")
           ? this.kernelError(rawErr, method)
           : rawErr;
       const errMsg = err instanceof Error ? err.message : String(err);
@@ -381,8 +397,12 @@ export class TeaKernel implements KernelContext {
     method: string,
     args: readonly unknown[],
     traceCtx: TraceCallContext,
-  ): Promise<unknown> | Record<string, unknown> {
-    switch (method) {
+  ): Promise<unknown> {
+    const spec = getMethodSpec(method);
+    if (!spec) {
+      throw new Error(`Unknown tea method: ${method}`);
+    }
+    switch (spec.name) {
       case "getCapabilities":
         return executeGetCapabilities(this, traceCtx);
       case "listApps":
@@ -425,78 +445,14 @@ export class TeaKernel implements KernelContext {
         return executeMapInspect(this, args[0], traceCtx);
       case "map.route":
         return executeMapRoute(this, args[0], traceCtx);
-      default:
-        throw new Error(`Unknown tea method: ${method}`);
     }
   }
 
-  // Convenience direct methods preserved for tests & internal callers.
-  getCapabilities(traceCtx?: TraceCallContext) {
-    return executeGetCapabilities(this, traceCtx);
-  }
-  listApps(rawOpts?: unknown, traceCtx?: TraceCallContext) {
-    return executeListApps(this, rawOpts, traceCtx);
-  }
-  openApp(rawAppId: unknown, rawOpts?: unknown, traceCtx?: TraceCallContext) {
-    return executeOpenApp(this, rawAppId, rawOpts, traceCtx);
-  }
-  closeApp(rawAppId: unknown, traceCtx?: TraceCallContext) {
-    return executeCloseApp(this, rawAppId, traceCtx);
-  }
-  openUrl(rawUrl: unknown, traceCtx?: TraceCallContext) {
-    return executeOpenUrl(this, rawUrl, traceCtx);
+  // Routed through invokeWithTrace for unified scope, error, and trace handling.
+  uiTree(rawOpts?: unknown, traceCtx?: TraceCallContext) {
+    return this.invokeWithTrace("uiTree", [rawOpts], traceCtx);
   }
   isAccessibilityReady(args: readonly unknown[], traceCtx?: TraceCallContext) {
-    return executeIsAccessibilityReady(this, args, traceCtx);
-  }
-  uiTree(rawOpts?: unknown, traceCtx?: TraceCallContext) {
-    return executeUiTree(this, rawOpts, traceCtx);
-  }
-  screenshot(rawOpts?: unknown, traceCtx?: TraceCallContext): Promise<ScreenshotHandle> {
-    return executeScreenshot(this, rawOpts, traceCtx);
-  }
-  click(rawTarget: unknown, rawOpts?: unknown, traceCtx?: TraceCallContext) {
-    return executeClick(this, rawTarget, rawOpts, traceCtx);
-  }
-  typeText(rawText: unknown, rawOpts?: unknown, traceCtx?: TraceCallContext) {
-    return executeTypeText(this, rawText, rawOpts, traceCtx);
-  }
-  setClipboard(rawText: unknown, traceCtx?: TraceCallContext) {
-    return executeSetClipboard(this, rawText, traceCtx);
-  }
-  scroll(rawOpts: unknown, traceCtx?: TraceCallContext) {
-    return executeDirectionalOrExplicitGesture(this, "scroll", rawOpts, traceCtx);
-  }
-  swipe(rawOpts: unknown, traceCtx?: TraceCallContext) {
-    return executeDirectionalOrExplicitGesture(this, "swipe", rawOpts, traceCtx);
-  }
-  drag(rawFrom: unknown, rawTo: unknown, rawOpts?: unknown, traceCtx?: TraceCallContext) {
-    return executeDrag(this, rawFrom, rawTo, rawOpts, traceCtx);
-  }
-  pressKey(rawKey: unknown, rawOpts?: unknown, traceCtx?: TraceCallContext) {
-    return executePressKey(this, rawKey, rawOpts, traceCtx);
-  }
-  fastFindByImage(
-    rawArg1: unknown,
-    rawArg2?: unknown,
-    rawArg3?: unknown,
-    traceCtx?: TraceCallContext,
-  ) {
-    return executeFastFindByImage(this, rawArg1, rawArg2, rawArg3, traceCtx);
-  }
-  waitTransient(rawOpts: unknown, traceCtx?: TraceCallContext) {
-    return executeWaitTransient(this, rawOpts, traceCtx);
-  }
-  sleep(rawMs: unknown, traceCtx?: TraceCallContext) {
-    return executeSleep(this, rawMs, traceCtx);
-  }
-  mapOverview(rawOpts?: unknown, traceCtx?: TraceCallContext) {
-    return executeMapOverview(this, rawOpts, traceCtx);
-  }
-  mapInspect(rawOpts: unknown, traceCtx?: TraceCallContext) {
-    return executeMapInspect(this, rawOpts, traceCtx);
-  }
-  mapRoute(rawOpts: unknown, traceCtx?: TraceCallContext) {
-    return executeMapRoute(this, rawOpts, traceCtx);
+    return this.invokeWithTrace("isAccessibilityReady", args, traceCtx);
   }
 }

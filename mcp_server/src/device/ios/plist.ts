@@ -1,11 +1,5 @@
 export type PlistValue =
-  | string
-  | number
-  | boolean
-  | Date
-  | Buffer
-  | PlistValue[]
-  | { [key: string]: PlistValue };
+  string | number | boolean | Date | Buffer | PlistValue[] | { [key: string]: PlistValue };
 
 export function normalizeIosUdid(raw: string): string {
   return raw.trim().replace(/-/g, "").toLowerCase();
@@ -22,19 +16,30 @@ export function isPlistDict(val: PlistValue | undefined): val is { [key: string]
   );
 }
 
+const XML_ENTITY_RE = /&(?:#x([0-9a-fA-F]+)|#(\d+)|(lt|gt|quot|apos|amp));/g;
+const NAMED_XML_ENTITIES: Readonly<Record<string, string>> = {
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  amp: "&",
+};
+
+function decodeCodePoint(raw: string, radix: 10 | 16): string {
+  const codePoint = Number.parseInt(raw, radix);
+  if (!Number.isInteger(codePoint) || codePoint < 0 || codePoint > 0x10ffff) {
+    throw new Error(`Invalid plist XML: numeric character reference out of range (${raw}).`);
+  }
+  return String.fromCodePoint(codePoint);
+}
+
 function decodeXmlEntities(text: string): string {
-  return text
-    .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex: string) =>
-      String.fromCodePoint(parseInt(hex, 16)),
-    )
-    .replace(/&#(\d+);/g, (_m, dec: string) =>
-      String.fromCodePoint(parseInt(dec, 10)),
-    )
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&amp;/g, "&");
+  return text.replace(XML_ENTITY_RE, (_m, hex?: string, dec?: string, named?: string) => {
+    if (hex !== undefined) return decodeCodePoint(hex, 16);
+    if (dec !== undefined) return decodeCodePoint(dec, 10);
+    if (named !== undefined) return NAMED_XML_ENTITIES[named] ?? _m;
+    return _m;
+  });
 }
 
 function encodeXmlEntities(text: string): string {
@@ -46,22 +51,29 @@ function encodeXmlEntities(text: string): string {
     .replace(/'/g, "&apos;");
 }
 
+function createPlistDict(): { [key: string]: PlistValue } {
+  return Object.create(null) as { [key: string]: PlistValue };
+}
+
 class PlistXmlScanner {
+  private readonly src: string;
   private pos = 0;
 
-  constructor(private readonly src: string) {}
+  constructor(src: string) {
+    this.src = src;
+  }
 
   parseDocument(): PlistValue {
     this.skipPrologAndTrivia();
     const open = this.readTag();
-    if (!open || open.kind !== "open" || open.name !== "plist") {
+    if (open?.kind !== "open" || open.name !== "plist") {
       throw new Error("Invalid plist XML: expected <plist> root element.");
     }
     this.skipTrivia();
     const value = this.parseValue();
     this.skipTrivia();
     const close = this.readTag();
-    if (!close || close.kind !== "close" || close.name !== "plist") {
+    if (close?.kind !== "close" || close.name !== "plist") {
       throw new Error("Invalid plist XML: expected closing </plist> tag.");
     }
     return value;
@@ -86,7 +98,7 @@ class PlistXmlScanner {
         let depth = 0;
         let i = this.pos + 9;
         while (i < this.src.length) {
-          const ch = this.src[i]!;
+          const ch = this.src[i];
           if (ch === "[") depth++;
           else if (ch === "]") depth = Math.max(0, depth - 1);
           else if (ch === ">" && depth === 0) {
@@ -118,7 +130,9 @@ class PlistXmlScanner {
   }
 
   private skipWhitespace(): void {
-    while (this.pos < this.src.length && /\s/.test(this.src[this.pos]!)) {
+    while (this.pos < this.src.length) {
+      const ch = this.src[this.pos];
+      if (ch === undefined || !/\s/.test(ch)) break;
       this.pos++;
     }
   }
@@ -163,8 +177,8 @@ class PlistXmlScanner {
     }
     switch (tag.name) {
       case "dict": {
-        if (tag.kind === "self") return {};
-        const result: Record<string, PlistValue> = {};
+        if (tag.kind === "self") return createPlistDict();
+        const result = createPlistDict();
         while (true) {
           const next = this.peekTag();
           if (!next) throw new Error("Invalid plist XML: unterminated <dict>.");
@@ -173,7 +187,7 @@ class PlistXmlScanner {
             return result;
           }
           const keyTag = this.readTag();
-          if (!keyTag || keyTag.name !== "key") {
+          if (keyTag?.name !== "key") {
             throw new Error(
               `Invalid plist XML: expected <key> inside <dict>, got <${keyTag?.name ?? "eof"}>.`,
             );

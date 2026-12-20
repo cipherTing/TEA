@@ -1,20 +1,14 @@
 import { spawn as nodeSpawn } from "node:child_process";
+import type { SpawnedProcess } from "./process.js";
 
-export const DEFAULT_USER_INPUT_DEBOUNCE_MS = 1000;
-export const MAX_BUFFERED_USER_INTERACTIONS = 64;
+const DEFAULT_USER_INPUT_DEBOUNCE_MS = 1000;
+const MAX_BUFFERED_USER_INTERACTIONS = 64;
 const MAX_PARTIAL_LINE_CHARS = 4096;
 const STOP_SIGKILL_GRACE_MS = 500;
 
-export interface SpawnedInputProcess {
-  pid?: number;
-  killed?: boolean;
-  exitCode?: number | null;
-  signalCode?: NodeJS.Signals | null;
+export interface SpawnedInputProcess extends SpawnedProcess {
   stdout?: (NodeJS.ReadableStream & { unref?: () => void; destroy?: () => void }) | null;
-  kill(signal?: NodeJS.Signals | number): boolean;
   unref?(): void;
-  on?(event: "exit" | "error", listener: (...args: unknown[]) => void): this;
-  once?(event: "exit" | "error", listener: (...args: unknown[]) => void): this;
 }
 
 export type InputProcessSpawner = (
@@ -28,11 +22,7 @@ export interface BufferedUserInteraction {
   detail: string;
 }
 
-const TOUCH_KEY_CODES = new Set([
-  "BTN_TOUCH",
-  "BTN_LEFT",
-  "BTN_STYLUS",
-]);
+const TOUCH_KEY_CODES = new Set(["BTN_TOUCH", "BTN_LEFT", "BTN_STYLUS"]);
 
 const MANUAL_PHYSICAL_KEY_CODES = new Set([
   "KEY_BACK",
@@ -93,9 +83,8 @@ export function parseGeteventLine(rawLine: string): string | null {
   const match = GETEVENT_LINE_RE.exec(line);
   if (!match) return null;
 
-  const type = match[1]!;
-  const code = match[2]!;
-  const value = match[3]!;
+  const [, type, code, value] = match;
+  if (!type || !code || !value) return null;
 
   if (type === "EV_KEY") {
     if (value !== "DOWN" && value !== "00000001") {

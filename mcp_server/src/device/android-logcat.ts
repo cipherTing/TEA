@@ -1,10 +1,10 @@
-import { TimelineEvent, formatPageTransition, simpleTimelineEvent } from "../timeline.js";
-import { CrashReport, EnvBaseline, basePackageName } from "./types.js";
+import { type TimelineEvent, formatPageTransition, simpleTimelineEvent } from "../timeline.js";
+import { type CrashReport, type EnvBaseline, basePackageName } from "./types.js";
 
 export const HELPER_PKG = "dev.tea.androidhelper";
 export const PRE_CRASH_LOG_LINES = 200;
-export const CRASH_STACK_MAX_LINES = 80;
-export const MAX_CRASHES_PER_POLL = 3;
+const CRASH_STACK_MAX_LINES = 80;
+const MAX_CRASHES_PER_POLL = 3;
 export const MAX_ANRS_PER_POLL = 3;
 export const MAX_EXIT_INFO_PKGS_PER_POLL = 2;
 export const NATIVE_TOMBSTONE_GRACE_MS = 700;
@@ -28,17 +28,13 @@ export const EVENT_LOG_TAGS = [
   "sysui_heads_up_status",
 ] as const;
 
-export function pkgMatchesTracked(procOrPkg: string, tracked: ReadonlySet<string>): boolean {
+function pkgMatchesTracked(procOrPkg: string, tracked: ReadonlySet<string>): boolean {
   if (tracked.size === 0) return true;
   return tracked.has(basePackageName(procOrPkg));
 }
 
 export function normalizeComponent(raw: string): [string, string] | null {
-  const trimmed = raw
-    .trim()
-    .replace(/^\{+/, "")
-    .replace(/\}+$/, "")
-    .replace(/\]+$/, "");
+  const trimmed = raw.trim().replace(/^\{+/, "").replace(/\}+$/, "").replace(/\]+$/, "");
   const slash = trimmed.indexOf("/");
   if (slash <= 0) return null;
   const pkg = trimmed.slice(0, slash);
@@ -50,21 +46,18 @@ export function normalizeComponent(raw: string): [string, string] | null {
 
 function parseEventTuple(msg: string): string[] {
   const trimmed = msg.trim();
-  const inner =
-    trimmed.startsWith("[") && trimmed.endsWith("]")
-      ? trimmed.slice(1, -1)
-      : trimmed;
+  const inner = trimmed.startsWith("[") && trimmed.endsWith("]") ? trimmed.slice(1, -1) : trimmed;
   return inner.split(",").map((s) => s.trim());
 }
 
-export interface ProcDiedCandidate {
+interface ProcDiedCandidate {
   ts: number;
   pid: number;
   proc: string;
   killReason: string | null;
 }
 
-export interface AnrCandidate {
+interface AnrCandidate {
   ts: number;
   pid: number;
   app: string;
@@ -94,11 +87,9 @@ function parseInputFocusWindow(msg: string): string | null {
   const afterReason = after.split(",reason=")[0] ?? after;
   const candidate = afterReason.trim().replace(/\]+$/, "").trim();
   const wsMatch = candidate.match(/^(\S+)\s+(.+)$/);
-  const first = wsMatch ? wsMatch[1]! : candidate;
+  const first = wsMatch?.[1] ?? candidate;
   const win =
-    !first.includes("/") && !first.startsWith("<") && wsMatch
-      ? wsMatch[2]!.trim()
-      : candidate;
+    !first.includes("/") && !first.startsWith("<") && wsMatch?.[2] ? wsMatch[2].trim() : candidate;
   if (
     !win ||
     win.includes("<null>") ||
@@ -162,8 +153,7 @@ function mapConnectivityEvent(fields: readonly string[]): string | null {
     }
   })();
   if (!netType) return null;
-  const state =
-    fields[2] === "1" ? "connected" : fields[2] === "4" ? "disconnected" : null;
+  const state = fields[2] === "1" ? "connected" : fields[2] === "4" ? "disconnected" : null;
   return state ? `${netType}_${state}` : null;
 }
 
@@ -174,21 +164,13 @@ function mapWifiStateEvent(raw: string): string | null {
   return null;
 }
 
-function updateEnvState(
-  env: EnvBaseline,
-  key: keyof EnvBaseline,
-  next: string,
-): boolean {
+function updateEnvState(env: EnvBaseline, key: keyof EnvBaseline, next: string): boolean {
   if (env[key] === next) return false;
   env[key] = next;
   return true;
 }
 
-function recordDiscoveredPkg(
-  set: Set<string>,
-  list: string[],
-  pkg: string,
-): void {
+function recordDiscoveredPkg(set: Set<string>, list: string[], pkg: string): void {
   const base = basePackageName(pkg);
   if (base && base !== HELPER_PKG && !set.has(base)) {
     set.add(base);
@@ -232,13 +214,14 @@ export function parseEventLogcat(
       case "wm_create_activity":
       case "wm_new_intent": {
         const fields = parseEventTuple(entry.msg);
-        if (fields.length >= 7) {
-          const norm = normalizeComponent(fields[3]!);
+        const rawComp = fields[3];
+        if (fields.length >= 7 && rawComp !== undefined) {
+          const norm = normalizeComponent(rawComp);
           if (norm) {
             const [pkg, comp] = norm;
             if (pkg === HELPER_PKG) continue;
             recordDiscoveredPkg(discoveredSet, discoveredPackages, pkg);
-            const uri = fields[6]!;
+            const uri = fields[6] ?? "";
             if (uri && uri.toLowerCase() !== "null") {
               pendingUris.set(comp, [entry.epochMs, uri]);
               if (entry.tag === "wm_new_intent" && runningPage === comp) {
@@ -264,8 +247,9 @@ export function parseEventLogcat(
       }
       case "wm_set_resumed_activity": {
         const fields = parseEventTuple(entry.msg);
-        if (fields.length >= 2) {
-          const norm = normalizeComponent(fields[1]!);
+        const rawComp = fields[1];
+        if (fields.length >= 2 && rawComp !== undefined) {
+          const norm = normalizeComponent(rawComp);
           if (norm) {
             const [pkg, comp] = norm;
             if (pkg === HELPER_PKG) continue;
@@ -298,15 +282,17 @@ export function parseEventLogcat(
       }
       case "wm_activity_launch_time": {
         const fields = parseEventTuple(entry.msg);
-        if (fields.length >= 4) {
-          const norm = normalizeComponent(fields[2]!);
-          const ms = /^\d+$/.test(fields[3]!) ? Number.parseInt(fields[3]!, 10) : 0;
+        const rawComp = fields[2];
+        const rawMs = fields[3];
+        if (fields.length >= 4 && rawComp !== undefined && rawMs !== undefined) {
+          const norm = normalizeComponent(rawComp);
+          const ms = /^\d+$/.test(rawMs) ? Number.parseInt(rawMs, 10) : 0;
           if (norm && ms > 0) {
             const pageHit = lastPageIdx.get(norm[1]);
             if (pageHit && entry.epochMs - pageHit[0] <= 5000) {
               const ev = events[pageHit[1]];
               if (ev) {
-                ev.detail += ` (launch=${ms}ms)`;
+                events[pageHit[1]] = { ...ev, detail: `${ev.detail} (launch=${ms}ms)` };
               }
             }
           }
@@ -349,9 +335,16 @@ export function parseEventLogcat(
       }
       case "am_anr": {
         const fields = parseEventTuple(entry.msg);
-        if (fields.length >= 5 && /^\d+$/.test(fields[1]!)) {
-          const pid = Number.parseInt(fields[1]!, 10);
-          const app = fields[2]!;
+        const pidField = fields[1];
+        const appField = fields[2];
+        if (
+          fields.length >= 5 &&
+          pidField !== undefined &&
+          appField !== undefined &&
+          /^\d+$/.test(pidField)
+        ) {
+          const pid = Number.parseInt(pidField, 10);
+          const app = appField;
           if (basePackageName(app) !== HELPER_PKG) {
             rawAnrs.push({
               ts: entry.epochMs,
@@ -365,18 +358,32 @@ export function parseEventLogcat(
       }
       case "am_kill": {
         const fields = parseEventTuple(entry.msg);
-        if (fields.length >= 5 && /^\d+$/.test(fields[1]!)) {
-          const pid = Number.parseInt(fields[1]!, 10);
-          const reason = fields[4]!.trim();
+        const pidField = fields[1];
+        const reasonField = fields[4];
+        if (
+          fields.length >= 5 &&
+          pidField !== undefined &&
+          reasonField !== undefined &&
+          /^\d+$/.test(pidField)
+        ) {
+          const pid = Number.parseInt(pidField, 10);
+          const reason = reasonField.trim();
           if (reason) killReasons.set(pid, reason);
         }
         break;
       }
       case "am_proc_died": {
         const fields = parseEventTuple(entry.msg);
-        if (fields.length >= 3 && /^\d+$/.test(fields[1]!)) {
-          const pid = Number.parseInt(fields[1]!, 10);
-          const proc = fields[2]!;
+        const pidField = fields[1];
+        const procField = fields[2];
+        if (
+          fields.length >= 3 &&
+          pidField !== undefined &&
+          procField !== undefined &&
+          /^\d+$/.test(pidField)
+        ) {
+          const pid = Number.parseInt(pidField, 10);
+          const proc = procField;
           if (basePackageName(proc) !== HELPER_PKG) {
             rawDied.push({
               ts: entry.epochMs,
@@ -390,13 +397,11 @@ export function parseEventLogcat(
       }
       case "am_proc_start": {
         const fields = parseEventTuple(entry.msg);
-        if (fields.length >= 6) {
-          const proc = fields[3]!;
-          const kind = fields[4]!;
+        const proc = fields[3];
+        const kind = fields[4];
+        if (fields.length >= 6 && proc !== undefined && kind !== undefined) {
           if (
-            (kind === "activity" ||
-              kind === "top-activity" ||
-              kind === "next-top-activity") &&
+            (kind === "activity" || kind === "top-activity" || kind === "next-top-activity") &&
             basePackageName(proc) !== HELPER_PKG
           ) {
             rawStarts.push({ ts: entry.epochMs, proc, kind });
@@ -406,20 +411,16 @@ export function parseEventLogcat(
       }
       case "wm_set_requested_orientation": {
         const fields = parseEventTuple(entry.msg);
-        if (fields.length >= 2) {
-          const orient = mapRequestedOrientation(fields[0]!);
+        const orientField = fields[0];
+        const pkgField = fields[1];
+        if (fields.length >= 2 && orientField !== undefined && pkgField !== undefined) {
+          const orient = mapRequestedOrientation(orientField);
           if (orient) {
-            const pkg = basePackageName(fields[1]!);
-            if (
-              trackedPackages.size === 0 ||
-              trackedPackages.has(pkg) ||
-              discoveredSet.has(pkg)
-            ) {
+            const pkg = basePackageName(pkgField);
+            if (trackedPackages.size === 0 || trackedPackages.has(pkg) || discoveredSet.has(pkg)) {
               if (updateEnvState(env, "orientation", orient)) {
                 lastOrientTs = entry.epochMs;
-                events.push(
-                  simpleTimelineEvent(entry.epochMs, "orientation_changed", orient),
-                );
+                events.push(simpleTimelineEvent(entry.epochMs, "orientation_changed", orient));
               }
             }
           }
@@ -436,11 +437,7 @@ export function parseEventLogcat(
           ) {
             lastOrientTs = entry.epochMs;
             events.push(
-              simpleTimelineEvent(
-                entry.epochMs,
-                "orientation_changed",
-                "orientation_changed",
-              ),
+              simpleTimelineEvent(entry.epochMs, "orientation_changed", "orientation_changed"),
             );
           }
         }
@@ -451,9 +448,7 @@ export function parseEventLogcat(
         if (fields[0]) {
           const nextState = mapScreenStateToggled(fields[0]);
           if (nextState && updateEnvState(env, "screenState", nextState)) {
-            events.push(
-              simpleTimelineEvent(entry.epochMs, "screen_state_changed", nextState),
-            );
+            events.push(simpleTimelineEvent(entry.epochMs, "screen_state_changed", nextState));
           }
         }
         break;
@@ -463,15 +458,9 @@ export function parseEventLogcat(
         if (fields.length >= 4) {
           const showing = fields[1] === "1";
           const goingAway = fields[3] === "1";
-          const mapped = showing
-            ? "lockscreen_shown"
-            : goingAway
-              ? "unlocked"
-              : null;
+          const mapped = showing ? "lockscreen_shown" : goingAway ? "unlocked" : null;
           if (mapped && updateEnvState(env, "screenState", mapped)) {
-            events.push(
-              simpleTimelineEvent(entry.epochMs, "screen_state_changed", mapped),
-            );
+            events.push(simpleTimelineEvent(entry.epochMs, "screen_state_changed", mapped));
           }
         }
         break;
@@ -496,8 +485,9 @@ export function parseEventLogcat(
       }
       case "sysui_heads_up_status": {
         const fields = parseEventTuple(entry.msg);
-        if (fields.length >= 2 && fields[1] === "1") {
-          const pkg = (fields[0]!.split("|")[1] ?? "").trim();
+        const firstField = fields[0];
+        if (fields.length >= 2 && fields[1] === "1" && firstField !== undefined) {
+          const pkg = (firstField.split("|")[1] ?? "").trim();
           if (pkg && pkg !== HELPER_PKG) {
             events.push({
               epochMs: entry.epochMs,
@@ -517,12 +507,8 @@ export function parseEventLogcat(
   const effectiveTracked = new Set<string>(trackedPackages);
   for (const pkg of discoveredSet) effectiveTracked.add(pkg);
 
-  const procDied = rawDied.filter((d) =>
-    pkgMatchesTracked(d.proc, effectiveTracked),
-  );
-  const anrCandidates = rawAnrs.filter((a) =>
-    pkgMatchesTracked(a.app, effectiveTracked),
-  );
+  const procDied = rawDied.filter((d) => pkgMatchesTracked(d.proc, effectiveTracked));
+  const anrCandidates = rawAnrs.filter((a) => pkgMatchesTracked(a.app, effectiveTracked));
   for (const start of rawStarts) {
     if (pkgMatchesTracked(start.proc, effectiveTracked)) {
       events.push({
@@ -582,9 +568,7 @@ function mapExitReasonCode(code: number, rawLine: string): [string, boolean] {
     case 12:
     case 13:
       return [
-        lower.includes("mem_pressure") ||
-        lower.includes("low memory") ||
-        lower.includes("lmk")
+        lower.includes("mem_pressure") || lower.includes("low memory") || lower.includes("lmk")
           ? "low_memory"
           : "system_kill",
         false,
@@ -630,12 +614,12 @@ export function parseExitInfo(raw: string): Map<number, ExitInfoEntry> {
       curLines.push(trimmed);
     }
     const pidMatch = trimmed.match(/\bpid=(\d+)\b/);
-    if (pidMatch) {
-      curPid = Number.parseInt(pidMatch[1]!, 10);
+    if (pidMatch?.[1]) {
+      curPid = Number.parseInt(pidMatch[1], 10);
     }
     const reasonMatch = trimmed.match(/\breason=(\d+)\b/);
-    if (reasonMatch) {
-      const code = Number.parseInt(reasonMatch[1]!, 10);
+    if (reasonMatch?.[1]) {
+      const code = Number.parseInt(reasonMatch[1], 10);
       const [label, iso] = mapExitReasonCode(code, trimmed);
       curReason = label;
       curIsolated = curIsolated || iso;
@@ -705,7 +689,7 @@ function parseEpochLogLine(line: string): EpochLogLine | null {
   if (!t3) return null;
 
   const t4 = nextWsToken(t3[1]);
-  if (!t4 || t4[0].length !== 1) return null;
+  if (t4?.[0].length !== 1) return null;
   const level = t4[0];
 
   const rest = t4[1].trimStart();
@@ -726,9 +710,9 @@ type RawCrashBlock =
 
 function isNativeRegisterLine(trimmed: string): boolean {
   const parts = trimmed.split(/\s+/);
-  if (parts.length < 2) return false;
-  const first = parts[0]!;
-  const second = parts[1]!;
+  const first = parts[0];
+  const second = parts[1];
+  if (!first || !second) return false;
   const isRegName =
     first.startsWith("x") ||
     first.startsWith("r") ||
@@ -820,10 +804,7 @@ function finalizeJavaBlock(
   };
 }
 
-function finalizeNativeTombstone(
-  ts: number,
-  lines: readonly string[],
-): CrashReport | null {
+function finalizeNativeTombstone(ts: number, lines: readonly string[]): CrashReport | null {
   if (lines.length === 0) return null;
   let app = "";
   let pid: number | null = null;
@@ -909,15 +890,11 @@ function finalizeNativeTombstone(
   };
 }
 
-function finalizeNativeSignal(
-  ts: number,
-  entryPid: number,
-  msg: string,
-): CrashReport {
+function finalizeNativeSignal(ts: number, entryPid: number, msg: string): CrashReport {
   let pid: number | null = entryPid;
   const pidMatch = msg.match(/\bpid\s+(\d+)/);
-  if (pidMatch) {
-    pid = Number.parseInt(pidMatch[1]!, 10);
+  if (pidMatch?.[1]) {
+    pid = Number.parseInt(pidMatch[1], 10);
   }
   const openParen = msg.lastIndexOf("(");
   let app = "unknown";
@@ -960,36 +937,38 @@ export function parseCrashLogcat(
         const idx = blocks.length;
         blocks.push({ kind: "java", ts: entry.epochMs, pid: entry.pid, lines: [trimmed] });
         activeJava.set(entry.pid, idx);
-      } else if (activeJava.has(entry.pid)) {
-        const block = blocks[activeJava.get(entry.pid)!];
-        if (block?.kind === "java") block.lines.push(entry.msg);
-      } else if (trimmed.startsWith("Process: ")) {
-        const idx = blocks.length;
-        blocks.push({ kind: "java", ts: entry.epochMs, pid: entry.pid, lines: [trimmed] });
-        activeJava.set(entry.pid, idx);
+      } else {
+        const existingJavaIdx = activeJava.get(entry.pid);
+        if (existingJavaIdx !== undefined) {
+          const block = blocks[existingJavaIdx];
+          if (block?.kind === "java") block.lines.push(entry.msg);
+        } else if (trimmed.startsWith("Process: ")) {
+          const idx = blocks.length;
+          blocks.push({ kind: "java", ts: entry.epochMs, pid: entry.pid, lines: [trimmed] });
+          activeJava.set(entry.pid, idx);
+        }
       }
     } else if (entry.level === "F" && entry.tag === "DEBUG") {
       if (trimmed.startsWith("*** *** ***")) {
         const idx = blocks.length;
         blocks.push({ kind: "native_tombstone", ts: entry.epochMs, lines: [entry.msg] });
         activeNative.set(entry.pid, idx);
-      } else if (activeNative.has(entry.pid)) {
-        const block = blocks[activeNative.get(entry.pid)!];
-        if (block?.kind === "native_tombstone") block.lines.push(entry.msg);
-      } else if (
-        trimmed.startsWith("Build fingerprint:") ||
-        trimmed.startsWith("Cmdline:") ||
-        trimmed.startsWith("pid: ")
-      ) {
-        const idx = blocks.length;
-        blocks.push({ kind: "native_tombstone", ts: entry.epochMs, lines: [entry.msg] });
-        activeNative.set(entry.pid, idx);
+      } else {
+        const existingNativeIdx = activeNative.get(entry.pid);
+        if (existingNativeIdx !== undefined) {
+          const block = blocks[existingNativeIdx];
+          if (block?.kind === "native_tombstone") block.lines.push(entry.msg);
+        } else if (
+          trimmed.startsWith("Build fingerprint:") ||
+          trimmed.startsWith("Cmdline:") ||
+          trimmed.startsWith("pid: ")
+        ) {
+          const idx = blocks.length;
+          blocks.push({ kind: "native_tombstone", ts: entry.epochMs, lines: [entry.msg] });
+          activeNative.set(entry.pid, idx);
+        }
       }
-    } else if (
-      entry.level === "F" &&
-      entry.tag === "libc" &&
-      trimmed.startsWith("Fatal signal")
-    ) {
+    } else if (entry.level === "F" && entry.tag === "libc" && trimmed.startsWith("Fatal signal")) {
       blocks.push({
         kind: "native_signal",
         ts: entry.epochMs,

@@ -355,7 +355,7 @@ describe("JEV multi-provider configuration, image prep, wire adapters, and error
     ).rejects.toMatchObject({ kind: "timeout", code: "timeout", message: expect.stringContaining("40ms") });
     expect(callerAc.signal.aborted).toBe(false);
 
-    // Caller abort reason propagates as DeviceError.timeout
+    // Caller abort reason propagates as TeaError.cancelled (wire code "timeout")
     const abortAc = new AbortController();
     setTimeout(() => abortAc.abort(new Error("Session closed")), 15);
     await expect(
@@ -363,7 +363,7 @@ describe("JEV multi-provider configuration, image prep, wire adapters, and error
         { shot: { ref: "screen", bytes: png, width: 320, height: 320 }, targets: { btn: { target: "ok" } } },
         abortAc.signal,
       ),
-    ).rejects.toMatchObject({ kind: "timeout", code: "timeout", message: expect.stringContaining("Session closed") });
+    ).rejects.toMatchObject({ kind: "cancelled", code: "timeout", message: expect.stringContaining("Session closed") });
 
     // Custom secret redacted on HTTP 500 with zero retries (attempts === 1)
     const customSecret = "my-custom-proxy-secret-8842";
@@ -494,7 +494,7 @@ describe("JEV multi-provider configuration, image prep, wire adapters, and error
         { shot: { ref: "screen", bytes: png, width: 320, height: 320 }, targets: { ok: { target: "ok" } } },
         ac.signal,
       ),
-    ).rejects.toMatchObject({ kind: "timeout", code: "timeout" });
+    ).rejects.toMatchObject({ kind: "cancelled", code: "timeout" });
 
     // JevService.fromEnv()
     const envSvc = JevService.fromEnv({

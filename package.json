@@ -9,13 +9,20 @@
     "mcp_server"
   ],
   "scripts": {
+    "lint": "biome lint --error-on-warnings mcp_server/src mcp_server/test scripts",
+    "format:check": "biome format mcp_server/src scripts",
+    "check:arch": "depcruise mcp_server/src --config .dependency-cruiser.cjs",
+    "check:dead-code": "knip",
     "typecheck": "npm run typecheck --workspace=tea-mcp",
     "build": "npm run build --workspace=tea-mcp",
     "test": "npm run test --workspace=tea-mcp",
-    "verify": "npm run typecheck && npm run build && npm test && python3 -B skills/tea-archive/scripts/check_archive.py skills/tea && python3 -B skills/tea-archive/scripts/check_archive.py skills/tea-archive && python3 -B -m unittest discover -s tests -v"
+    "verify": "npm run lint && npm run check:arch && npm run check:dead-code && npm run typecheck && npm run build && npm test && python3 -B skills/tea-archive/scripts/check_archive.py skills/tea && python3 -B skills/tea-archive/scripts/check_archive.py skills/tea-archive && python3 -B -m unittest discover -s tests -v"
   },
   "devDependencies": {
+    "@biomejs/biome": "^2.6.11",
     "@types/node": "^22.15.0",
+    "dependency-cruiser": "^18.9.1",
+    "knip": "^6.57.0",
     "typescript": "^5.8.3",
     "vitest": "^3.2.4"
   }

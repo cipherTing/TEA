@@ -1,8 +1,26 @@
-import type { PressKey } from "../params.js";
-import type { AppInfo } from "../reply.js";
-import { TimelineEvent } from "../timeline.js";
+import type { AppInfo } from "../app-info.js";
+import { TeaError } from "../errors.js";
+import {
+  EXPOSED_PLATFORMS,
+  type ExposedPlatform,
+  type OsFamily,
+  type PressKey,
+  TARGET_PLATFORMS,
+  type TargetPlatform,
+  isIosPlatform,
+} from "../protocol/index.js";
+import type { TimelineEvent } from "../timeline.js";
 
-export interface FrameMeta {
+export {
+  EXPOSED_PLATFORMS,
+  TARGET_PLATFORMS,
+  TeaError as DeviceError,
+  isIosPlatform,
+  type OsFamily,
+  type TargetPlatform,
+};
+
+interface FrameMeta {
   width: number;
   height: number;
   format: string;
@@ -15,20 +33,8 @@ export interface Frame {
 
 export const HOLD_MS = 700;
 
-export const TARGET_PLATFORMS = ["android", "ios-simulator", "ios-device"] as const;
-export type TargetPlatform = (typeof TARGET_PLATFORMS)[number];
-export const EXPOSED_PLATFORMS = ["android", "ios-simulator"] as const;
-export type ExposedPlatform = (typeof EXPOSED_PLATFORMS)[number];
-export type OsFamily = "android" | "ios";
-
 export function platformOsFamily(platform: TargetPlatform | OsFamily): OsFamily {
   return platform === "android" ? "android" : "ios";
-}
-
-export function isIosPlatform(
-  platform: TargetPlatform | OsFamily | null | undefined,
-): boolean {
-  return platform === "ios" || platform === "ios-simulator" || platform === "ios-device";
 }
 
 export function foregroundHeader(
@@ -76,8 +82,8 @@ export interface PrepareOptions {
   logsDir?: string;
 }
 
-export interface PrepareResult {
-  connection: Connection;
+export interface PrepareResult<TConn extends Connection = Connection> {
+  connection: TConn;
   warnings: string[];
 }
 
@@ -114,51 +120,9 @@ export interface TransientWaitResult {
   elapsedMs: number;
 }
 
-export type DeviceErrorKind =
-  | "command"
-  | "unreachable"
-  | "authentication"
-  | "timeout"
-  | "failure";
+const HELPER_SETUP_SCRIPT_REL_PATH = "<tea_skill_dir>/scripts/setup-helper.mjs";
 
-export class DeviceError extends Error {
-  readonly kind: DeviceErrorKind;
-  readonly code: string;
-
-  constructor(kind: DeviceErrorKind, code: string, message: string) {
-    super(message);
-    this.name = "DeviceError";
-    this.kind = kind;
-    this.code = code;
-  }
-
-  static command(message: string): DeviceError {
-    return new DeviceError("command", "command_failed", message);
-  }
-
-  static unreachable(message: string): DeviceError {
-    return new DeviceError("unreachable", "device_unreachable", message);
-  }
-
-  static authentication(message: string): DeviceError {
-    return new DeviceError("authentication", "authentication_failed", message);
-  }
-
-  static timeout(message: string): DeviceError {
-    return new DeviceError("timeout", "timeout", message);
-  }
-
-  static failure(code: string, message: string): DeviceError {
-    return new DeviceError("failure", code, message);
-  }
-}
-
-export const HELPER_SETUP_SCRIPT_REL_PATH = "<tea_skill_dir>/scripts/setup-helper.mjs";
-
-export function formatHelperSetupCommand(
-  platform: ExposedPlatform,
-  deviceId?: string | null,
-): string {
+function formatHelperSetupCommand(platform: ExposedPlatform, deviceId?: string | null): string {
   const trimmedDevice = deviceId?.trim();
   const deviceArg = trimmedDevice
     ? ` --device ${/\s/.test(trimmedDevice) ? JSON.stringify(trimmedDevice) : trimmedDevice}`
@@ -170,20 +134,17 @@ export function helperSetupRequiredError(
   platform: TargetPlatform,
   reason: string,
   deviceId?: string | null,
-): DeviceError {
+): TeaError {
   if (platform === "ios-device") {
     const trimmedDevice = deviceId?.trim();
-    const deviceArg = trimmedDevice ? `, device: ${JSON.stringify(trimmedDevice)}` : "";
-    return DeviceError.failure(
+    const deviceSuffix = trimmedDevice ? ` for device ${trimmedDevice}` : "";
+    return TeaError.failure(
       "helper_setup_required",
-      `${reason} Build the unsigned device helper via \`apps/ios-helper/scripts/build-device-unsigned.sh\` and run internal \`runHelperSetup({ platform: "ios-device"${deviceArg} })\` in \`mcp_server/src/device/setup.ts\` (\`ios-device\` is not exposed in \`setup-helper.mjs\`).`,
+      `${reason} Reinstall or resign the physical iOS device helper${deviceSuffix} via the iOS device helper setup workflow and retry.`,
     );
   }
   const cmd = formatHelperSetupCommand(platform, deviceId);
-  return DeviceError.failure(
-    "helper_setup_required",
-    `${reason} Setup command: \`${cmd}\``,
-  );
+  return TeaError.failure("helper_setup_required", `${reason} Setup command: \`${cmd}\``);
 }
 
 export interface EnvBaseline {
@@ -343,44 +304,41 @@ export interface TreeCaptureResult {
   page?: string | null;
 }
 
-export interface DeviceProvider {
+export interface DeviceProvider<TConn extends Connection = Connection> {
   readonly platform: TargetPlatform;
   capabilities(): PlatformCapabilities;
-  prepare(requested?: string | null, opts?: PrepareOptions): Promise<PrepareResult>;
-  dispose?(c: Connection): Promise<void>;
-  isHelperReachable?(c: Connection, timeoutMs?: number): Promise<boolean>;
-  runtimeInfo?(c: Connection): Promise<ProviderRuntimeInfo | null>;
-  displayMetrics?(c: Connection): Promise<DisplayMetrics | null>;
-  drainBufferedEvents?(
-    c: Connection,
-    toDeviceEpochMs: (hostEpochMs: number) => number,
-  ): TimelineEvent[];
-  deviceEpochMs(c: Connection): Promise<number | null>;
-  page(c: Connection): Promise<string | null>;
+  prepare(requested?: string | null, opts?: PrepareOptions): Promise<PrepareResult<TConn>>;
+  dispose?(c: TConn): Promise<void>;
+  isHelperReachable?(c: TConn, timeoutMs?: number): Promise<boolean>;
+  runtimeInfo?(c: TConn): Promise<ProviderRuntimeInfo | null>;
+  displayMetrics?(c: TConn): Promise<DisplayMetrics | null>;
+  drainBufferedEvents?(c: TConn, toDeviceEpochMs: (hostEpochMs: number) => number): TimelineEvent[];
+  deviceEpochMs(c: TConn): Promise<number | null>;
+  page(c: TConn): Promise<string | null>;
   isAccessibilityReady?(
-    c: Connection,
+    c: TConn,
     targetAppId?: string | null,
   ): Promise<AccessibilityReadinessResult>;
-  tree(c: Connection, system?: boolean, opts?: TreeCaptureOptions): Promise<TreeCaptureResult>;
-  shot(c: Connection): Promise<Frame>;
-  apps(c: Connection, includeSystemApps: boolean): Promise<AppInfo[]>;
-  launch(c: Connection, appId: string, entry?: string): Promise<string>;
-  stop(c: Connection, appId: string): Promise<void>;
-  openUrl(c: Connection, rawUrl: string): Promise<string>;
-  setClipboard(c: Connection, text: string): Promise<string>;
-  pressKey(c: Connection, key: PressKey, count?: number): Promise<string>;
-  perform(c: Connection, op: DeviceOp, body: Record<string, unknown>): Promise<string>;
+  tree(c: TConn, system?: boolean, opts?: TreeCaptureOptions): Promise<TreeCaptureResult>;
+  shot(c: TConn): Promise<Frame>;
+  apps(c: TConn, includeSystemApps: boolean): Promise<AppInfo[]>;
+  launch(c: TConn, appId: string, entry?: string): Promise<string>;
+  stop(c: TConn, appId: string): Promise<void>;
+  openUrl(c: TConn, rawUrl: string): Promise<string>;
+  setClipboard(c: TConn, text: string): Promise<string>;
+  pressKey(c: TConn, key: PressKey, count?: number): Promise<string>;
+  perform(c: TConn, op: DeviceOp, body: Record<string, unknown>): Promise<string>;
   waitTransient(
-    c: Connection,
+    c: TConn,
     body: { text: string; match_mode: string; timeout_ms: number },
   ): Promise<TransientWaitResult>;
-  uiSignals(c: Connection): Promise<UiSignals>;
+  uiSignals(c: TConn): Promise<UiSignals>;
   pollCrashes(
-    c: Connection,
+    c: TConn,
     sinceEpochMs: number,
   ): Promise<{ reports: CrashReport[]; maxEpochMs: number | null }>;
   pollSystemEvents(
-    c: Connection,
+    c: TConn,
     sinceEpochMs: number,
     trackedPackages: ReadonlySet<string>,
     lastKnownPage: string | null,
@@ -389,5 +347,6 @@ export interface DeviceProvider {
 }
 
 export function basePackageName(procOrPkg: string): string {
-  return (procOrPkg.split("/")[0] ?? procOrPkg).split(":")[0]!.trim();
+  const pkgPart = procOrPkg.split("/")[0] ?? procOrPkg;
+  return (pkgPart.split(":")[0] ?? pkgPart).trim();
 }

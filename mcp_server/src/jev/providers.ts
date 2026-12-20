@@ -1,19 +1,17 @@
-import { HTTPClient, OpenRouter, type Fetcher } from "@openrouter/sdk";
+import type { Fetcher, OpenRouter } from "@openrouter/sdk";
 import type {
   DecisionsImageAsset,
   DecisionsRequest,
   Questions as OrQuestion,
 } from "@openrouter/sdk/models";
-import {
+import type {
+  Fetch as TsFetch,
+  Questions as TsQuestions,
+  SystemOneRequest as TsSystemOneRequest,
   TypeSafeClient,
-  image as toTsImage,
-  type Fetch as TsFetch,
-  type Questions as TsQuestions,
-  type SystemOneRequest as TsSystemOneRequest,
 } from "@typesafe-ai/sdk";
-import sharp from "sharp";
-import { asRecord } from "../device/process.js";
-import { DeviceError } from "../device/types.js";
+import { createScopedTimeout, isPlainObject } from "../abort.js";
+import { TeaError } from "../errors.js";
 import {
   type McpJevConfig,
   normalizeOpenRouterServerUrl,
@@ -23,10 +21,10 @@ import {
 
 export type ImageFormat = "png" | "jpeg" | "unknown";
 
-export const MIN_IMAGE_SIDE = 280;
+const MIN_IMAGE_SIDE = 280;
 export const MAX_IMAGE_SIDE = 1568;
 export const MAX_IMAGE_PIXELS = 2_458_624;
-export const MAX_IMAGE_BYTES = 16 * 1024 * 1024;
+const MAX_IMAGE_BYTES = 16 * 1024 * 1024;
 const RESAMPLE_JPEG_QUALITY = 90;
 const MAX_ERROR_BODY = 200;
 
@@ -36,8 +34,7 @@ export interface PreparedVisionImage {
 }
 
 export type LocateQuestion =
-  | { type: "noul"; instructions: string }
-  | { type: "box"; instructions: string };
+  { type: "noul"; instructions: string } | { type: "box"; instructions: string };
 
 export type LocateAnswer =
   | { type: "noul"; probability: number }
@@ -48,7 +45,7 @@ export type LocateAnswer =
     }
   | { type: "refusal" };
 
-export interface VisionLocateRequest {
+interface VisionLocateRequest {
   imageRef: string;
   image: PreparedVisionImage;
   questions: Record<string, LocateQuestion>;
@@ -58,6 +55,79 @@ export interface VisionLocateRequest {
 export type VisionLocateRunner = (
   request: VisionLocateRequest,
 ) => Promise<Record<string, LocateAnswer>>;
+
+type SharpFn = typeof import("sharp");
+type OpenRouterModule = typeof import("@openrouter/sdk");
+type TypeSafeModule = typeof import("@typesafe-ai/sdk");
+
+let sharpFnPromise: Promise<SharpFn> | undefined;
+let openRouterModulePromise: Promise<OpenRouterModule> | undefined;
+let typeSafeModulePromise: Promise<TypeSafeModule> | undefined;
+
+async function loadSharp(): Promise<SharpFn> {
+  sharpFnPromise ??= import("sharp")
+    .then((mod) => mod.default)
+    .catch((err) => {
+      sharpFnPromise = undefined;
+      throw err;
+    });
+  return sharpFnPromise;
+}
+
+async function loadOpenRouter(): Promise<OpenRouterModule> {
+  openRouterModulePromise ??= import("@openrouter/sdk").catch((err) => {
+    openRouterModulePromise = undefined;
+    throw err;
+  });
+  return openRouterModulePromise;
+}
+
+async function loadTypeSafe(): Promise<TypeSafeModule> {
+  typeSafeModulePromise ??= import("@typesafe-ai/sdk").catch((err) => {
+    typeSafeModulePromise = undefined;
+    throw err;
+  });
+  return typeSafeModulePromise;
+}
+
+function asZeroCopyUint8Array(bytes: Uint8Array): Uint8Array {
+  return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+}
+
+function asZeroCopyBuffer(bytes: Uint8Array): Buffer {
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+}
+
+function extractCauseDetail(err: unknown, maxDepth = 4): string | undefined {
+  if (typeof err === "string") return err.trim() || undefined;
+  if (!err || typeof err !== "object") return undefined;
+  const seen = new WeakSet<object>();
+  const parts: string[] = [];
+  let cursor: unknown = err;
+  for (let depth = 0; depth < maxDepth && cursor && typeof cursor === "object"; depth += 1) {
+    if (seen.has(cursor)) break;
+    seen.add(cursor);
+    const rec = cursor as Record<string, unknown>;
+    const code = typeof rec.code === "string" ? rec.code.trim() : "";
+    const msg = typeof rec.message === "string" ? rec.message.trim() : "";
+    const entry = code && msg ? (msg.includes(code) ? msg : `${code}: ${msg}`) : msg || code;
+    if (entry && !parts.some((existing) => existing === entry || existing.includes(entry))) {
+      parts.push(entry);
+    }
+    cursor = rec.cause;
+  }
+  return parts.length > 0 ? parts.join(" <- ") : undefined;
+}
+
+function cancelledFromSignal(signal: AbortSignal, secrets?: readonly string[]): TeaError {
+  const reason = redactSensitiveText(
+    extractCauseDetail(signal.reason) ?? "Request cancelled.",
+    secrets,
+  );
+  return TeaError.cancelled(`Vision service request cancelled: ${reason}`, {
+    cause: signal.reason,
+  });
+}
 
 export function detectImageFormat(bytes: Uint8Array): ImageFormat {
   if (
@@ -87,38 +157,53 @@ export function fitScale(width: number, height: number): number {
 
 /**
  * Fits an image inside upstream vision API bounds in one pass without altering in-range bytes.
+ * Fails fast on decode errors rather than forwarding corrupt bytes upstream.
  */
-export async function prepareVisionImage(bytes: Uint8Array): Promise<PreparedVisionImage> {
+export async function prepareVisionImage(
+  bytes: Uint8Array,
+  signal?: AbortSignal,
+): Promise<PreparedVisionImage> {
+  if (signal?.aborted) throw cancelledFromSignal(signal);
   const format = detectImageFormat(bytes);
   if (bytes.byteLength > MAX_IMAGE_BYTES) {
-    throw DeviceError.failure(
+    throw TeaError.failure(
       "invalid_argument",
       `image is ${bytes.byteLength} bytes; the API limit is ${MAX_IMAGE_BYTES} bytes`,
     );
   }
+  const sharp = await loadSharp();
+  if (signal?.aborted) throw cancelledFromSignal(signal);
+
   let width: number | undefined;
   let height: number | undefined;
   try {
     const meta = await sharp(bytes).metadata();
     width = meta.width;
     height = meta.height;
-  } catch {
-    return { data: bytes, format };
+  } catch (err) {
+    throw TeaError.failure(
+      "invalid_argument",
+      `image cannot be decoded: ${err instanceof Error ? err.message : String(err)}`,
+      { cause: err },
+    );
   }
-  if (!width || !height) return { data: bytes, format };
+  if (signal?.aborted) throw cancelledFromSignal(signal);
+  if (!width || !height) {
+    throw TeaError.failure("invalid_argument", "image metadata is missing valid pixel dimensions");
+  }
   if (width < MIN_IMAGE_SIDE || height < MIN_IMAGE_SIDE) {
-    throw DeviceError.failure(
+    throw TeaError.failure(
       "invalid_argument",
       `image is ${width}x${height}; the API requires at least ${MIN_IMAGE_SIDE} pixels on every side`,
     );
   }
   const scale = fitScale(width, height);
-  if (scale >= 1.0) return { data: bytes, format };
+  if (scale >= 1.0) return { data: asZeroCopyUint8Array(bytes), format };
 
   const targetWidth = Math.round(width * scale);
   const targetHeight = Math.round(height * scale);
   if (targetWidth < MIN_IMAGE_SIDE || targetHeight < MIN_IMAGE_SIDE) {
-    throw DeviceError.failure(
+    throw TeaError.failure(
       "invalid_argument",
       `image is ${width}x${height}; fitting it under the ${MAX_IMAGE_SIDE}-pixel limit would make it ${targetWidth}x${targetHeight}, below the ${MIN_IMAGE_SIDE}-pixel minimum on every side`,
     );
@@ -131,18 +216,20 @@ export async function prepareVisionImage(bytes: Uint8Array): Promise<PreparedVis
       .jpeg({ quality: RESAMPLE_JPEG_QUALITY })
       .toBuffer();
   } catch (err) {
-    throw DeviceError.failure(
+    throw TeaError.failure(
       "invalid_argument",
       `image cannot be resized: ${err instanceof Error ? err.message : String(err)}`,
+      { cause: err },
     );
   }
+  if (signal?.aborted) throw cancelledFromSignal(signal);
   if (outBuf.byteLength > MAX_IMAGE_BYTES) {
-    throw DeviceError.failure(
+    throw TeaError.failure(
       "invalid_argument",
       `image is ${outBuf.byteLength} bytes after fitting it to ${targetWidth}x${targetHeight}; the API limit is ${MAX_IMAGE_BYTES} bytes`,
     );
   }
-  return { data: new Uint8Array(outBuf), format: "jpeg" };
+  return { data: asZeroCopyUint8Array(outBuf), format: "jpeg" };
 }
 
 function getHeader(
@@ -177,24 +264,24 @@ export function parseRetryAfterMs(
   return Number.isNaN(dateMs) ? undefined : Math.max(0, dateMs - nowMs);
 }
 
-export function extractErrorMessage(body: unknown): string | undefined {
+function extractErrorMessage(body: unknown): string | undefined {
   if (typeof body === "string") return body.length > 0 ? body : undefined;
-  const obj = asRecord(body);
-  if (!obj) return undefined;
-  if (typeof obj.error === "string") return obj.error;
-  const errRec = asRecord(obj.error);
-  if (typeof errRec?.message === "string") return errRec.message;
-  if (typeof obj.message === "string") return obj.message;
-  if (typeof obj.detail === "string") return obj.detail;
-  const detailRec = asRecord(obj.detail);
-  if (typeof detailRec?.message === "string") return detailRec.message;
-  if (Array.isArray(obj.detail)) {
-    const parts = obj.detail
+  if (!isPlainObject(body)) return undefined;
+  if (typeof body.error === "string") return body.error;
+  if (isPlainObject(body.error) && typeof body.error.message === "string") {
+    return body.error.message;
+  }
+  if (typeof body.message === "string") return body.message;
+  if (typeof body.detail === "string") return body.detail;
+  if (isPlainObject(body.detail) && typeof body.detail.message === "string") {
+    return body.detail.message;
+  }
+  if (Array.isArray(body.detail)) {
+    const parts = body.detail
       .map((entry) => {
-        const rec = asRecord(entry);
-        if (!rec || typeof rec.msg !== "string") return null;
-        const loc = Array.isArray(rec.loc)
-          ? rec.loc
+        if (!isPlainObject(entry) || typeof entry.msg !== "string") return null;
+        const loc = Array.isArray(entry.loc)
+          ? entry.loc
               .filter(
                 (item): item is string | number =>
                   (typeof item === "string" && item !== "body") || typeof item === "number",
@@ -202,33 +289,12 @@ export function extractErrorMessage(body: unknown): string | undefined {
               .map(String)
               .join(".")
           : "";
-        return loc ? `${loc}: ${rec.msg}` : rec.msg;
+        return loc ? `${loc}: ${entry.msg}` : entry.msg;
       })
       .filter((s): s is string => Boolean(s));
     if (parts.length > 0) return parts.join("; ");
   }
   return undefined;
-}
-
-function extractCauseDetail(err: unknown, maxDepth = 4): string | undefined {
-  if (typeof err === "string") return err.trim() || undefined;
-  if (!err || typeof err !== "object") return undefined;
-  const seen = new WeakSet<object>();
-  const parts: string[] = [];
-  let cursor: unknown = err;
-  for (let depth = 0; depth < maxDepth && cursor && typeof cursor === "object"; depth += 1) {
-    if (seen.has(cursor)) break;
-    seen.add(cursor);
-    const rec = cursor as Record<string, unknown>;
-    const code = typeof rec.code === "string" ? rec.code.trim() : "";
-    const msg = typeof rec.message === "string" ? rec.message.trim() : "";
-    const entry = code && msg ? (msg.includes(code) ? msg : `${code}: ${msg}`) : msg || code;
-    if (entry && !parts.some((existing) => existing === entry || existing.includes(entry))) {
-      parts.push(entry);
-    }
-    cursor = rec.cause;
-  }
-  return parts.length > 0 ? parts.join(" <- ") : undefined;
 }
 
 function tryParseJson(raw: unknown): unknown {
@@ -248,7 +314,7 @@ export function formatApiDeviceError(opts: {
   requestId?: string;
   retryAfterMs?: number;
   secrets?: readonly string[];
-}): DeviceError {
+}): TeaError {
   const rawMsg =
     extractErrorMessage(opts.body) ??
     (opts.body === null || opts.body === undefined
@@ -265,72 +331,82 @@ export function formatApiDeviceError(opts: {
   ].join(", ");
 
   if (opts.status === 400 || opts.status === 422) {
-    return DeviceError.failure("invalid_argument", `Vision service rejected the request (${metaText})`);
+    return TeaError.failure(
+      "invalid_argument",
+      `Vision service rejected the request (${metaText})`,
+    );
   }
   if (opts.status === 401) {
-    return DeviceError.failure(
+    return TeaError.failure(
       "vision_error",
       `[AUTHENTICATION_ERROR] Vision service authentication failed (${metaText})`,
     );
   }
   if (opts.status === 403) {
-    return DeviceError.failure(
+    return TeaError.failure(
       "vision_error",
       `[ACCESS_DENIED] Vision service denied access (${metaText}; check region, account policy, or key permissions)`,
     );
   }
   if (opts.status === 429) {
-    return DeviceError.failure(
+    return TeaError.failure(
       "vision_error",
       `[RATE_LIMITED] Vision service rate limited the request (${metaText})`,
     );
   }
   if (opts.status === 529) {
-    return DeviceError.failure(
+    return TeaError.failure(
       "vision_error",
       `[UPSTREAM_OVERLOADED] Vision service temporarily overloaded (${metaText})`,
     );
   }
-  return DeviceError.failure(
+  return TeaError.failure(
     "vision_error",
     `[UPSTREAM_ERROR] Vision service returned an error (${metaText})`,
   );
 }
 
-export function normalizeVisionSdkError(
-  err: unknown,
-  secrets?: readonly string[],
-): DeviceError {
-  if (err instanceof DeviceError) return err;
-  const rec = asRecord(err);
+export function normalizeVisionSdkError(err: unknown, secrets?: readonly string[]): TeaError {
+  if (err instanceof TeaError) return err;
+  const rec = isPlainObject(err) ? err : null;
   const name = typeof rec?.name === "string" ? rec.name : "";
   const causeText = redactSensitiveText(extractCauseDetail(err) ?? String(err), secrets);
 
-  if (
-    name === "APITimeoutError" ||
-    name === "APIUserAbortError" ||
-    name === "RequestTimeoutError" ||
-    name === "RequestAbortedError" ||
-    name === "AbortError" ||
-    name === "TimeoutError"
-  ) {
-    return DeviceError.timeout(
-      causeText ? `Vision service request timed out: ${causeText}` : "Vision service request timed out.",
+  if (name === "APITimeoutError" || name === "RequestTimeoutError" || name === "TimeoutError") {
+    return TeaError.timeout(
+      causeText
+        ? `Vision service request timed out: ${causeText}`
+        : "Vision service request timed out.",
+      { cause: err },
     );
   }
-  if (name === "APIConnectionError" || name === "ConnectionError" || name === "UnexpectedClientError") {
-    return DeviceError.failure(
+  if (name === "APIUserAbortError" || name === "RequestAbortedError" || name === "AbortError") {
+    return TeaError.cancelled(
+      causeText
+        ? `Vision service request cancelled: ${causeText}`
+        : "Vision service request cancelled.",
+      { cause: err },
+    );
+  }
+  if (
+    name === "APIConnectionError" ||
+    name === "ConnectionError" ||
+    name === "UnexpectedClientError"
+  ) {
+    return TeaError.failure(
       "vision_error",
       `[UPSTREAM_ERROR] Could not connect to vision service${causeText ? `: ${causeText}` : "."}`,
+      { cause: err },
     );
   }
   if (name === "TypeSafeError" || name === "InvalidRequestError" || name === "SDKValidationError") {
-    return DeviceError.failure("invalid_argument", causeText);
+    return TeaError.failure("invalid_argument", causeText, { cause: err });
   }
   if (name === "ResponseValidationError") {
-    return DeviceError.failure(
+    return TeaError.failure(
       "vision_error",
       `[INVALID_RESPONSE] Vision service returned an invalid response${causeText ? `: ${causeText}` : "."}`,
+      { cause: err },
     );
   }
   const status =
@@ -350,29 +426,30 @@ export function normalizeVisionSdkError(
     const requestId =
       typeof rec?.requestId === "string"
         ? rec.requestId
-        : getHeader(headers, "x-request-id") ?? getHeader(headers, "x-typesafe-request-id");
+        : (getHeader(headers, "x-request-id") ?? getHeader(headers, "x-typesafe-request-id"));
     const retryAfterMs =
       typeof rec?.retryAfterMs === "number" ? rec.retryAfterMs : parseRetryAfterMs(headers);
     return formatApiDeviceError({ status, body, requestId, retryAfterMs, secrets });
   }
-  return DeviceError.failure(
+  return TeaError.failure(
     "vision_error",
     `[UPSTREAM_ERROR] Could not connect to vision service${causeText ? `: ${causeText}` : "."}`,
+    { cause: err },
   );
 }
 
 function parseLocateAnswers(raw: Record<string, unknown> | null): Record<string, LocateAnswer> {
   if (!raw) {
-    throw DeviceError.failure(
+    throw TeaError.failure(
       "vision_error",
       "[INVALID_RESPONSE] Vision service returned an invalid response: missing answers object.",
     );
   }
-  const out: Record<string, LocateAnswer> = {};
+  const out = Object.create(null) as Record<string, LocateAnswer>;
   for (const [id, value] of Object.entries(raw)) {
-    const item = asRecord(value);
+    const item = isPlainObject(value) ? value : null;
     if (!item || typeof item.type !== "string") {
-      throw DeviceError.failure(
+      throw TeaError.failure(
         "vision_error",
         `[INVALID_RESPONSE] Vision answer "${id}" has an unexpected shape.`,
       );
@@ -384,7 +461,7 @@ function parseLocateAnswers(raw: Record<string, unknown> | null): Record<string,
     if (item.type === "noul") {
       const prob = typeof item.noul === "number" ? item.noul : item.probability;
       if (typeof prob !== "number" || !Number.isFinite(prob) || prob < 0 || prob > 1) {
-        throw DeviceError.failure(
+        throw TeaError.failure(
           "vision_error",
           `[INVALID_RESPONSE] Vision noul answer "${id}" has invalid probability.`,
         );
@@ -393,7 +470,11 @@ function parseLocateAnswers(raw: Record<string, unknown> | null): Record<string,
       continue;
     }
     if (item.type === "box") {
-      const box = asRecord(item.box) ?? asRecord(item.edges);
+      const box = isPlainObject(item.box)
+        ? item.box
+        : isPlainObject(item.edges)
+          ? item.edges
+          : null;
       const left = box?.left;
       const top = box?.top;
       const right = box?.right;
@@ -414,7 +495,7 @@ function parseLocateAnswers(raw: Record<string, unknown> | null): Record<string,
         left >= right ||
         top >= bottom
       ) {
-        throw DeviceError.failure(
+        throw TeaError.failure(
           "vision_error",
           `[INVALID_RESPONSE] Vision box answer "${id}" has invalid normalized edges.`,
         );
@@ -430,7 +511,7 @@ function parseLocateAnswers(raw: Record<string, unknown> | null): Record<string,
       };
       continue;
     }
-    throw DeviceError.failure(
+    throw TeaError.failure(
       "vision_error",
       `[INVALID_RESPONSE] Vision answer "${id}" has unsupported type "${item.type}".`,
     );
@@ -438,68 +519,116 @@ function parseLocateAnswers(raw: Record<string, unknown> | null): Record<string,
   return out;
 }
 
-export function createVisionRunner(config: McpJevConfig): VisionLocateRunner {
-  const secrets = [config.apiKey];
-  const dangerHeaders: Record<string, string> = {
-    "TypeSafe-Danger-Zone-Images": "true",
-    ...(config.longContext ? { "TypeSafe-Danger-Zone-Long-Context": "true" } : {}),
+function createTypeSafeRunner(
+  config: McpJevConfig,
+  dangerHeaders: Record<string, string>,
+  secrets: readonly string[],
+): VisionLocateRunner {
+  let statePromise:
+    | Promise<{ client: TypeSafeClient; toTsImage: TypeSafeModule["image"] }>
+    | undefined;
+
+  const ensureClient = () => {
+    statePromise ??= loadTypeSafe()
+      .then((mod) => ({
+        client: new mod.TypeSafeClient({
+          apiKey: config.apiKey,
+          baseURL: normalizeTypeSafeBaseUrl(config.baseUrl),
+          defaultModel: config.model,
+          timeout: config.timeoutMs,
+          retry: { maxRetries: 0 },
+          defaultHeaders: dangerHeaders,
+          logLevel: "off",
+          ...(config.fetch ? { fetch: config.fetch as unknown as TsFetch } : {}),
+        }),
+        toTsImage: mod.image,
+      }))
+      .catch((err) => {
+        statePromise = undefined;
+        throw err;
+      });
+    return statePromise;
   };
 
-  if (config.provider === "typesafe") {
-    const client = new TypeSafeClient({
-      apiKey: config.apiKey,
-      baseURL: normalizeTypeSafeBaseUrl(config.baseUrl),
-      defaultModel: config.model,
-      timeout: config.timeoutMs,
-      retry: { maxRetries: 0 },
-      defaultHeaders: dangerHeaders,
-      logLevel: "off",
-      ...(config.fetch ? { fetch: config.fetch as unknown as TsFetch } : {}),
-    });
+  return async (request) => {
+    if (request.signal?.aborted) throw cancelledFromSignal(request.signal, secrets);
+    const { client, toTsImage } = await ensureClient();
+    if (request.signal?.aborted) throw cancelledFromSignal(request.signal, secrets);
 
-    return async (request) => {
-      const tsQuestions: TsQuestions = {};
-      for (const [id, q] of Object.entries(request.questions)) {
-        tsQuestions[id] = { type: q.type, instructions: q.instructions };
-      }
-      const tsReq: TsSystemOneRequest = {
-        state: { image: request.imageRef },
-        questions: tsQuestions,
-        model: config.model,
-        assets: { [request.imageRef]: toTsImage(new Uint8Array(request.image.data)) },
-      };
-      try {
-        const res = await client.systemOne(tsReq, {
-          ...(request.signal ? { signal: request.signal } : {}),
-        });
-        return parseLocateAnswers(asRecord(res.answers));
-      } catch (err) {
-        throw normalizeVisionSdkError(err, secrets);
-      }
+    const tsQuestions: TsQuestions = {};
+    for (const [id, q] of Object.entries(request.questions)) {
+      tsQuestions[id] = { type: q.type, instructions: q.instructions };
+    }
+    const tsReq: TsSystemOneRequest = {
+      state: { image: request.imageRef },
+      questions: tsQuestions,
+      model: config.model,
+      assets: { [request.imageRef]: toTsImage(asZeroCopyUint8Array(request.image.data)) },
     };
-  }
+    const timeout = createScopedTimeout(config.timeoutMs, request.signal);
+    try {
+      const res = await client.systemOne(tsReq, { signal: timeout.signal });
+      return parseLocateAnswers(isPlainObject(res.answers) ? res.answers : null);
+    } catch (err) {
+      if (timeout.timedOut()) {
+        throw TeaError.timeout(`Vision service request timed out after ${config.timeoutMs}ms.`, {
+          cause: err,
+        });
+      }
+      if (request.signal?.aborted) {
+        throw cancelledFromSignal(request.signal, secrets);
+      }
+      throw normalizeVisionSdkError(err, secrets);
+    } finally {
+      timeout.dispose();
+    }
+  };
+}
 
-  const client = new OpenRouter({
-    apiKey: config.apiKey,
-    serverURL: normalizeOpenRouterServerUrl(config.baseUrl),
-    timeoutMs: config.timeoutMs,
-    retryConfig: { strategy: "none" },
-    ...(config.fetch ? { httpClient: new HTTPClient({ fetcher: config.fetch as unknown as Fetcher }) } : {}),
-  });
+function createOpenRouterRunner(
+  config: McpJevConfig,
+  dangerHeaders: Record<string, string>,
+  secrets: readonly string[],
+): VisionLocateRunner {
+  let clientPromise: Promise<OpenRouter> | undefined;
+
+  const ensureClient = () => {
+    clientPromise ??= loadOpenRouter()
+      .then(
+        (mod) =>
+          new mod.OpenRouter({
+            apiKey: config.apiKey,
+            serverURL: normalizeOpenRouterServerUrl(config.baseUrl),
+            retryConfig: { strategy: "none" },
+            ...(config.fetch
+              ? { httpClient: new mod.HTTPClient({ fetcher: config.fetch as unknown as Fetcher }) }
+              : {}),
+          }),
+      )
+      .catch((err) => {
+        clientPromise = undefined;
+        throw err;
+      });
+    return clientPromise;
+  };
 
   return async (request) => {
+    if (request.signal?.aborted) throw cancelledFromSignal(request.signal, secrets);
     const apiFormat =
       request.image.format === "png" ? "png" : request.image.format === "jpeg" ? "jpg" : undefined;
     if (!apiFormat) {
-      throw DeviceError.failure(
+      throw TeaError.failure(
         "invalid_argument",
         `image asset ${JSON.stringify(request.imageRef)} has unsupported format; expected PNG or JPEG.`,
       );
     }
+    const client = await ensureClient();
+    if (request.signal?.aborted) throw cancelledFromSignal(request.signal, secrets);
+
     const assets: Record<string, DecisionsImageAsset> = {
       [request.imageRef]: {
         type: "image",
-        dataBase64: Buffer.from(request.image.data).toString("base64"),
+        dataBase64: asZeroCopyBuffer(request.image.data).toString("base64"),
         format: apiFormat,
       },
     };
@@ -514,32 +643,37 @@ export function createVisionRunner(config: McpJevConfig): VisionLocateRunner {
       assets,
     };
 
-    const timeoutSignal = AbortSignal.timeout(config.timeoutMs);
-    const signal = request.signal
-      ? AbortSignal.any([request.signal, timeoutSignal])
-      : timeoutSignal;
-
+    // Single timeout budget via createScopedTimeout; OpenRouter SDK skips internal timeout when signal is set.
+    const timeout = createScopedTimeout(config.timeoutMs, request.signal);
     try {
       const res = await client.alpha.decisions.create(
         { decisionsRequest },
-        {
-          timeoutMs: config.timeoutMs,
-          fetchOptions: { headers: dangerHeaders, signal },
-        },
+        { fetchOptions: { headers: dangerHeaders, signal: timeout.signal } },
       );
-      return parseLocateAnswers(asRecord(res.answers));
+      return parseLocateAnswers(isPlainObject(res.answers) ? res.answers : null);
     } catch (err) {
-      if (timeoutSignal.aborted) {
-        throw DeviceError.timeout(`Vision service request timed out after ${config.timeoutMs}ms.`);
+      if (timeout.timedOut()) {
+        throw TeaError.timeout(`Vision service request timed out after ${config.timeoutMs}ms.`, {
+          cause: err,
+        });
       }
       if (request.signal?.aborted) {
-        const reason = redactSensitiveText(
-          extractCauseDetail(request.signal.reason) ?? "Request aborted.",
-          secrets,
-        );
-        throw DeviceError.timeout(`Vision service request timed out: ${reason}`);
+        throw cancelledFromSignal(request.signal, secrets);
       }
       throw normalizeVisionSdkError(err, secrets);
+    } finally {
+      timeout.dispose();
     }
   };
+}
+
+export function createVisionRunner(config: McpJevConfig): VisionLocateRunner {
+  const secrets = [config.apiKey];
+  const dangerHeaders: Record<string, string> = {
+    "TypeSafe-Danger-Zone-Images": "true",
+    ...(config.longContext ? { "TypeSafe-Danger-Zone-Long-Context": "true" } : {}),
+  };
+  return config.provider === "typesafe"
+    ? createTypeSafeRunner(config, dangerHeaders, secrets)
+    : createOpenRouterRunner(config, dangerHeaders, secrets);
 }

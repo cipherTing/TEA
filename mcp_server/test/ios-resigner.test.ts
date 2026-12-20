@@ -12,6 +12,7 @@ import {
   resolveProvisioningProfileAndIdentity,
 } from "../src/device/ios/device/resigner.js";
 import { parsePlistXml, serializePlistXml } from "../src/device/ios/plist.js";
+import { buildStoreZip } from "./helpers/zip-fixture.js";
 
 const SYNTHETIC_UDID_1 = "00008030-0000000000000001";
 const SYNTHETIC_UDID_2 = "00008030-0000000000000002";
@@ -101,7 +102,7 @@ describe("resigner plist codec", () => {
     expect(parsed.Disabled).toBe(false);
     expect((parsed.Expires as Date).toISOString()).toBe("2030-06-15T12:30:00.000Z");
     expect(Buffer.isBuffer((parsed.Certs as unknown[])[0])).toBe(true);
-    expect(((parsed.Certs as Buffer[])[0]).equals(Buffer.from([0xde, 0xad, 0xbe, 0xef]))).toBe(true);
+    expect((parsed.Certs as Buffer[])[0]!.equals(Buffer.from([0xde, 0xad, 0xbe, 0xef]))).toBe(true);
     expect(parsed.Nested).toEqual({ EmptyArr: [], EmptyDict: {}, EmptyStr: "" });
   });
 });
@@ -354,7 +355,7 @@ describe("resolveProvisioningProfileAndIdentity", () => {
         if (file === "security" && args[0] === "cms") {
           const inputIdx = args.indexOf("-i");
           const target = args[inputIdx + 1];
-          const xml = xmlByPath.get(target);
+          const xml = target ? xmlByPath.get(target) : undefined;
           if (!xml) return { success: false, stdout: "", stderr: "not found" };
           return { success: true, stdout: xml, stderr: "" };
         }
@@ -419,7 +420,10 @@ describe("ensureResignedDeviceRunner", () => {
     const ipaPath = path.join(tmp, "TeaHelper-unsigned-arm64.ipa");
     const profilePath = path.join(tmp, "dev.mobileprovision");
     const cacheRootDir = path.join(tmp, "resign-cache");
-    await fsp.writeFile(ipaPath, "FAKE-UNSIGNED-IPA-BYTES-v1");
+    await fsp.writeFile(
+      ipaPath,
+      buildStoreZip({ "Payload/TeaHelperUITests-Runner.app/Info.plist": "<plist/>" }),
+    );
     await fsp.writeFile(profilePath, "RAW-MOBILEPROVISION-BYTES");
 
     const validCert = makeFakeCert("e2e-dev");
@@ -449,8 +453,8 @@ describe("ensureResignedDeviceRunner", () => {
       if (file === "security" && args[0] === "cms") {
         return { success: true, stdout: profileXml, stderr: "" };
       }
-      if (file === "unzip") {
-        const destDir = args[args.indexOf("-d") + 1]!;
+      if (file === "ditto" || file === "unzip") {
+        const destDir = file === "ditto" ? args.at(-1)! : args[args.indexOf("-d") + 1]!;
         const appDir = path.join(destDir, "Payload", "TeaHelperUITests-Runner.app");
         await fsp.mkdir(path.join(appDir, "Frameworks", "TeaIosCore.framework"), {
           recursive: true,
@@ -570,7 +574,10 @@ describe("ensureResignedDeviceRunner", () => {
     const tmp = makeTempDir("tea-resign-badipa-");
     const ipaPath = path.join(tmp, "bad.ipa");
     const profilePath = path.join(tmp, "dev.mobileprovision");
-    await fsp.writeFile(ipaPath, "BAD-IPA");
+    await fsp.writeFile(
+      ipaPath,
+      buildStoreZip({ "Payload/TeaHelperUITests-Runner.app/Info.plist": "<plist/>" }),
+    );
     await fsp.writeFile(profilePath, "RAW-PROFILE");
 
     const validCert = makeFakeCert("badipa-dev");
@@ -600,8 +607,8 @@ describe("ensureResignedDeviceRunner", () => {
           if (file === "security" && args[0] === "cms") {
             return { success: true, stdout: profileXml, stderr: "" };
           }
-          if (file === "unzip") {
-            const destDir = args[args.indexOf("-d") + 1]!;
+          if (file === "ditto" || file === "unzip") {
+            const destDir = file === "ditto" ? args.at(-1)! : args[args.indexOf("-d") + 1]!;
             const appDir = path.join(destDir, "Payload", "TeaHelperUITests-Runner.app");
             await fsp.mkdir(path.join(appDir, "Frameworks", "XCTest.framework"), {
               recursive: true,
@@ -620,7 +627,10 @@ describe("ensureResignedDeviceRunner", () => {
     const ipaPath = path.join(tmp, "helper.ipa");
     const profilePath = path.join(tmp, "enterprise.mobileprovision");
     const cacheRootDir = path.join(tmp, "cache");
-    await fsp.writeFile(ipaPath, "IPA-V1");
+    await fsp.writeFile(
+      ipaPath,
+      buildStoreZip({ "Payload/TeaHelperUITests-Runner.app/Info.plist": "<plist>v1</plist>" }),
+    );
     await fsp.writeFile(profilePath, "ENTERPRISE-PROFILE");
 
     const validCert = makeFakeCert("ent-dev");
@@ -645,8 +655,8 @@ describe("ensureResignedDeviceRunner", () => {
       if (file === "security" && args[0] === "cms") {
         return { success: true, stdout: profileXml, stderr: "" };
       }
-      if (file === "unzip") {
-        const destDir = args[args.indexOf("-d") + 1]!;
+      if (file === "ditto" || file === "unzip") {
+        const destDir = file === "ditto" ? args.at(-1)! : args[args.indexOf("-d") + 1]!;
         const appDir = path.join(destDir, "Payload", "TeaHelperUITests-Runner.app");
         await fsp.mkdir(path.join(appDir, "PlugIns", "TeaHelperUITests.xctest"), {
           recursive: true,
@@ -690,7 +700,10 @@ describe("ensureResignedDeviceRunner", () => {
     expect(v1.reusedCache).toBe(false);
 
     // Updating the .ipa invalidates the cache key
-    await fsp.writeFile(ipaPath, "IPA-V2-UPDATED");
+    await fsp.writeFile(
+      ipaPath,
+      buildStoreZip({ "Payload/TeaHelperUITests-Runner.app/Info.plist": "<plist>v2</plist>" }),
+    );
     const v2 = await ensureResignedDeviceRunner({
       udid: SYNTHETIC_UDID_1,
       ipaPath,
@@ -708,7 +721,10 @@ describe("ensureResignedDeviceRunner", () => {
     const ipaPath = path.join(tmp, "TeaHelper-unsigned-arm64.ipa");
     const profilePath = path.join(tmp, "dev.mobileprovision");
     const cacheRootDir = path.join(tmp, "resign-cache");
-    await fsp.writeFile(ipaPath, "FAKE-UNSIGNED-WDA-IPA-BYTES");
+    await fsp.writeFile(
+      ipaPath,
+      buildStoreZip({ "Payload/TeaHelperUITests-Runner.app/Info.plist": "<plist>wda</plist>" }),
+    );
     await fsp.writeFile(profilePath, "RAW-MOBILEPROVISION-BYTES");
 
     const validCert = makeFakeCert("wda-dev");
@@ -737,8 +753,8 @@ describe("ensureResignedDeviceRunner", () => {
       if (file === "security" && args[0] === "cms") {
         return { success: true, stdout: profileXml, stderr: "" };
       }
-      if (file === "unzip") {
-        const destDir = args[args.indexOf("-d") + 1]!;
+      if (file === "ditto" || file === "unzip") {
+        const destDir = file === "ditto" ? args.at(-1)! : args[args.indexOf("-d") + 1]!;
         const appDir = path.join(destDir, "Payload", "TeaHelperUITests-Runner.app");
         const appWdaDir = path.join(appDir, "Frameworks", "WebDriverAgentLib.framework");
         const xctestWdaDir = path.join(

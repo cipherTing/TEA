@@ -1,10 +1,61 @@
 import { combineAbortSignals } from "../abort.js";
+import type { FailureCode } from "../errors.js";
+import type { TimelineCallOp } from "../protocol/method-specs.js";
 import type { Session } from "../session.js";
-import type { TimelineEvent } from "../timeline.js";
-import type {
-  InFlightCallRecord,
-  RunCallRecord,
-} from "./types.js";
+import type { ReadinessTimingSummary, TimelineEvent } from "../timeline.js";
+
+export interface TraceCallContext {
+  args?: unknown;
+  page?: string | null;
+  shot?: string;
+  tree?: string;
+  delayedMs?: number;
+  execStartedAtMs?: number;
+  queueWaitMs?: number;
+  result?: unknown;
+  actionLabel?: string;
+  actionWarning?: string;
+  callSummary?: string;
+  readinessTiming?: ReadinessTimingSummary;
+}
+
+export interface InFlightCallRecord {
+  orderSeq: number;
+  method: string;
+  hostEpochMs: number;
+  args: readonly unknown[];
+  traceCtx: TraceCallContext;
+  boundSession: Session | null;
+}
+
+export type RunCallRecord =
+  | {
+      kind: "action";
+      hostEpochMs: number;
+      orderSeq: number;
+      label: string;
+      ok: true;
+      warning?: string;
+      durationMs: number;
+    }
+  | {
+      kind: "action";
+      hostEpochMs: number;
+      orderSeq: number;
+      label: string;
+      ok: false;
+      errorCode: FailureCode;
+      durationMs: number;
+    }
+  | {
+      kind: "call";
+      hostEpochMs: number;
+      orderSeq: number;
+      op: TimelineCallOp;
+      detail: string;
+      durationMs?: number;
+      readinessTiming?: ReadinessTimingSummary;
+    };
 
 export class KernelRunScope {
   readonly crashes: string[] = [];
@@ -50,6 +101,10 @@ export class KernelRunScope {
     this.signal =
       combineAbortSignals(this.abortController.signal, this.externalCancelSignal) ??
       this.abortController.signal;
+  }
+
+  isCancelled(): boolean {
+    return this.aborted || this.signal.aborted;
   }
 
   allocateOrderSeq(): number {

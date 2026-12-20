@@ -1,7 +1,7 @@
 import { execFile as nodeExecFile, spawn as nodeSpawn } from "node:child_process";
 import net from "node:net";
-import { currentAbortSignal, isAbortLikeError } from "../abort.js";
-import { DeviceError } from "./types.js";
+import { currentAbortSignal, isAbortLikeError, isPlainObject } from "../abort.js";
+import { TeaError } from "../errors.js";
 
 const RUNNER_SIGKILL_GRACE_MS = 2000;
 const RUNNER_SIGKILL_FALLBACK_MS = 1000;
@@ -74,7 +74,7 @@ export function defaultExecFile(
 ): Promise<ExecFileResult> {
   const signal = opts.signal ?? currentAbortSignal();
   if (signal?.aborted) {
-    return Promise.reject(DeviceError.timeout("Device command cancelled."));
+    return Promise.reject(TeaError.cancelled("Device command cancelled."));
   }
   const timeoutMs = opts.timeout ?? 15_000;
   const encoding = opts.encoding ?? "utf8";
@@ -95,7 +95,7 @@ export function defaultExecFile(
         const stderrText = Buffer.isBuffer(stderr) ? stderr.toString("utf8") : (stderr ?? "");
         if (error) {
           if (signal?.aborted || isAbortLikeError(error)) {
-            reject(DeviceError.timeout("Device command cancelled."));
+            reject(TeaError.cancelled("Device command cancelled.", { cause: error }));
             return;
           }
           const errAny = error as NodeJS.ErrnoException & { killed?: boolean; signal?: string };
@@ -105,8 +105,9 @@ export function defaultExecFile(
               .filter((arg) => /^[A-Za-z0-9_.-]+$/.test(arg))
               .join(" ");
             reject(
-              DeviceError.timeout(
+              TeaError.timeout(
                 `Command ${subcmd ? `${file} ${subcmd}` : file} timed out after ${timeoutMs} ms.`,
+                { cause: error },
               ),
             );
             return;
@@ -119,7 +120,11 @@ export function defaultExecFile(
             });
             return;
           }
-          reject(new Error(error.message));
+          const wrapped = new Error(error.message, { cause: error }) as NodeJS.ErrnoException;
+          if (typeof errAny.code === "string") {
+            wrapped.code = errAny.code;
+          }
+          reject(wrapped);
           return;
         }
         resolve({
@@ -130,7 +135,9 @@ export function defaultExecFile(
       },
     );
     if (opts.input !== undefined && child.stdin) {
-      child.stdin.on("error", () => {});
+      child.stdin.on("error", (err: unknown) => {
+        void err;
+      });
       child.stdin.end(opts.input);
     }
   });
@@ -215,13 +222,103 @@ export async function terminateRunner(proc: SpawnedProcess | undefined): Promise
   }
 }
 
+export async function terminatePid(
+  pid: number,
+  opts?: {
+    killPid?: (pid: number, signal?: NodeJS.Signals) => void;
+    isAlive?: (pid: number) => boolean;
+  },
+): Promise<boolean> {
+  const killFn = opts?.killPid ?? ((targetPid, signal) => process.kill(targetPid, signal));
+  const checkAlive =
+    opts?.isAlive ??
+    (opts?.killPid
+      ? null
+      : (targetPid: number) => {
+          try {
+            process.kill(targetPid, 0);
+            return true;
+          } catch (err) {
+            return (err as NodeJS.ErrnoException).code === "EPERM";
+          }
+        });
+
+  if (!checkAlive) {
+    try {
+      killFn(pid, "SIGTERM");
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  let signaledAny = false;
+  let exitListener: (() => void) | null = null;
+  let pollTimer: ReturnType<typeof setInterval> | null = null;
+
+  const stopPolling = () => {
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+  };
+
+  const procAdapter: SpawnedProcess = {
+    pid,
+    get exitCode() {
+      return checkAlive(pid) ? null : 0;
+    },
+    kill(signal?: NodeJS.Signals | number): boolean {
+      try {
+        killFn(pid, typeof signal === "string" ? signal : "SIGTERM");
+        signaledAny = true;
+        if (!checkAlive(pid)) {
+          stopPolling();
+          exitListener?.();
+        }
+        return true;
+      } catch {
+        stopPolling();
+        exitListener?.();
+        return false;
+      }
+    },
+    once(event: "exit" | "error", listener: (...args: unknown[]) => void) {
+      if (event === "exit") {
+        exitListener = () => listener(null, null);
+        pollTimer = setInterval(() => {
+          if (!checkAlive(pid)) {
+            stopPolling();
+            exitListener?.();
+          }
+        }, 50);
+        pollTimer.unref?.();
+      }
+      return this;
+    },
+    removeListener(event: "exit" | "error") {
+      if (event === "exit") {
+        stopPolling();
+        exitListener = null;
+      }
+      return this;
+    },
+  };
+
+  try {
+    await terminateRunner(procAdapter);
+  } finally {
+    stopPolling();
+  }
+  return signaledAny;
+}
+
 export function asTextOutput(val: string | Buffer): string {
   return Buffer.isBuffer(val) ? val.toString("utf8") : val;
 }
 
 export function asRecord(val: unknown): Record<string, unknown> | null {
-  if (!val || typeof val !== "object" || Array.isArray(val)) return null;
-  return val as Record<string, unknown>;
+  return isPlainObject(val) ? val : null;
 }
 
 export function nonEmptyString(val: unknown): string | null {

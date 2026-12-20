@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import { runWithAbortSignal } from "../src/abort.js";
 import type { ApkVersionInfo } from "../src/device/android-config.js";
 import {
-  AndroidConnection,
+  type AndroidConnection,
   AndroidProvider,
   AndroidUserInputMonitor,
   DEVICE_HELPER_PORT,
@@ -1069,7 +1069,7 @@ describe("Android adapter parsers and guards", () => {
     await expect(
       adbCmdWithTimeout(["-e", "setTimeout(() => {}, 10_000)"], 0.15),
     ).rejects.toMatchObject({
-      name: "DeviceError",
+      name: "TeaError",
       kind: "timeout",
       code: "timeout",
     });
@@ -1157,7 +1157,7 @@ describe("Android adapter parsers and guards", () => {
     ac.abort();
     await expect(
       runWithAbortSignal(ac.signal, () => appsProvider.apps(conn, false)),
-    ).rejects.toMatchObject({ kind: "timeout" });
+    ).rejects.toMatchObject({ kind: "cancelled", code: "timeout" });
 
     // pollCrashes aborts early during NATIVE_TOMBSTONE_GRACE_MS without running a second logcat
     const crashProvider = new AndroidProvider("adb");
@@ -1173,12 +1173,10 @@ describe("Android adapter parsers and guards", () => {
       acCrash.abort();
       return nativeSig;
     });
-    const crashRes = await runWithAbortSignal(acCrash.signal, () =>
-      crashProvider.pollCrashes(conn, 1795503999000),
-    );
+    await expect(
+      runWithAbortSignal(acCrash.signal, () => crashProvider.pollCrashes(conn, 1795503999000)),
+    ).rejects.toMatchObject({ kind: "cancelled", code: "timeout" });
     expect(crashReadCount).toBe(1);
-    expect(crashRes.reports).toHaveLength(1);
-    expect(crashRes.maxEpochMs).toBe(1795504000123);
   });
 
   it("validAppId tightens package validation and launchPackage single-quotes $ inner-class activities", async () => {
@@ -1749,11 +1747,18 @@ describe("Android adapter parsers and guards", () => {
       expect(spy).toHaveBeenCalledWith(["-s", "SER-LANDED", "forward", "--remove", "tcp:44113"], 5);
 
       // 4. Tokenless and portless connections fail with proper errors
-      await expect(provider.getText({ serial: "SER-NO-TOK" }, "/tree")).rejects.toMatchObject({
+      await expect(
+        provider.getText({ serial: "SER-NO-TOK" } as unknown as AndroidConnection, "/tree"),
+      ).rejects.toMatchObject({
         kind: "authentication",
         code: "authentication_failed",
       });
-      await expect(provider.getText({ serial: "SER-NO-PORT", token: "TOK" }, "/tree")).rejects.toMatchObject({
+      await expect(
+        provider.getText(
+          { serial: "SER-NO-PORT", token: "TOK" } as unknown as AndroidConnection,
+          "/tree",
+        ),
+      ).rejects.toMatchObject({
         kind: "unreachable",
         code: "device_unreachable",
       });
@@ -1976,7 +1981,7 @@ describe("Android adapter parsers and guards", () => {
       await expect(
         runWithAbortSignal(ac.signal, () => provider.displayMetrics(conn)),
       ).rejects.toMatchObject({
-        kind: "timeout",
+        kind: "cancelled",
         code: "timeout",
       });
       expect(fetchSpy.mock.calls.length).toBe(callsBeforeAbort);
@@ -2023,7 +2028,7 @@ describe("Android adapter parsers and guards", () => {
       preAborted.abort();
       await expect(
         runWithAbortSignal(preAborted.signal, () => provider.markActionBoundary(conn)),
-      ).rejects.toMatchObject({ kind: "timeout", code: "timeout" });
+      ).rejects.toMatchObject({ kind: "cancelled", code: "timeout" });
 
       // 4. Rethrows when aborted mid-flight
       const midAborted = new AbortController();
@@ -2033,7 +2038,7 @@ describe("Android adapter parsers and guards", () => {
       });
       await expect(
         runWithAbortSignal(midAborted.signal, () => provider.markActionBoundary(conn)),
-      ).rejects.toMatchObject({ kind: "timeout", code: "timeout" });
+      ).rejects.toMatchObject({ kind: "cancelled", code: "timeout" });
     } finally {
       fetchSpy.mockRestore();
     }
@@ -2143,18 +2148,18 @@ describe("Android adapter parsers and guards", () => {
     expect(events).toEqual(["request:/clipboard"]);
 
     // 9. Abort raised by markActionBoundary prevents adb shell dispatch
-    boundarySpy.mockRejectedValueOnce(DeviceError.timeout("Request /action_boundary cancelled."));
+    boundarySpy.mockRejectedValueOnce(DeviceError.cancelled("Request /action_boundary cancelled."));
     events.length = 0;
     await expect(provider.stop(conn, "com.demo")).rejects.toMatchObject({
-      kind: "timeout",
+      kind: "cancelled",
       code: "timeout",
     });
     expect(events).toEqual([]);
 
-    boundarySpy.mockRejectedValueOnce(DeviceError.timeout("Request /action_boundary cancelled."));
+    boundarySpy.mockRejectedValueOnce(DeviceError.cancelled("Request /action_boundary cancelled."));
     events.length = 0;
     await expect(provider.pressKey(conn, "enter")).rejects.toMatchObject({
-      kind: "timeout",
+      kind: "cancelled",
       code: "timeout",
     });
     expect(events).toEqual([]);

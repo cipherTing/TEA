@@ -1,16 +1,16 @@
 import { readFile } from "node:fs/promises";
-import { KernelRunScope, formatDelaySec } from "../kernel.js";
-import { ImageContent, ToolCallResult, ToolContentBlock } from "../reply.js";
-import type { TeaServer } from "../server.js";
+import { formatDelaySec, type KernelRunScope } from "../kernel.js";
+import type { ImageContent, ToolCallResult, ToolContentBlock } from "../reply.js";
+import type { Session } from "../session.js";
 import {
-  RunTimelineEntry,
   collapseRunTimelineEntries,
   formatDurationSec,
   formatRunTimelineEntry,
   formatTimelineDelta,
+  type RunTimelineEntry,
   sortRunTimelineEntries,
 } from "../timeline.js";
-import type { WorkerImageRef } from "./worker-client.js";
+import type { WorkerImageRef } from "./ipc-protocol.js";
 
 export interface StreamedOutputRecord {
   hostEpochMs: number;
@@ -21,16 +21,11 @@ export interface StreamedOutputRecord {
 
 export function formatErrorWithCode(message: string, code?: string): string {
   const cleanCode = code?.trim();
-  const prefix =
-    cleanCode && !message.startsWith(`[${cleanCode}]`) ? `[${cleanCode}] ` : "";
+  const prefix = cleanCode && !message.startsWith(`[${cleanCode}]`) ? `[${cleanCode}] ` : "";
   return `${prefix}${message}`;
 }
 
-export function formatWorkerError(error: {
-  name: string;
-  message: string;
-  code?: string;
-}): string {
+export function formatWorkerError(error: { name: string; message: string; code?: string }): string {
   const cleanCode = error.code?.trim();
   if (cleanCode) {
     return formatErrorWithCode(error.message, cleanCode);
@@ -58,12 +53,87 @@ export function cancelledRunResult(message: string): ToolCallResult {
   };
 }
 
+export function raceQueuedRun(
+  run: Promise<ToolCallResult>,
+  signal: AbortSignal | undefined,
+  hasStarted: () => boolean,
+  description: string,
+): Promise<ToolCallResult> {
+  if (!signal) return run;
+  return new Promise<ToolCallResult>((resolve, reject) => {
+    let settled = false;
+    const cleanup = (): void => signal.removeEventListener("abort", onQueuedAbort);
+    const onQueuedAbort = (): void => {
+      if (settled || hasStarted()) return;
+      settled = true;
+      cleanup();
+      resolve(cancelledRunResult(`tea_run_code cancelled while queued (${description}).`));
+    };
+    signal.addEventListener("abort", onQueuedAbort, { once: true });
+    run.then(
+      (res) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(res);
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(err);
+      },
+    );
+  });
+}
+
+export function resolveRunErrorCode(
+  err: unknown,
+  isCancelled: boolean,
+  timedOut: boolean,
+): string | undefined {
+  if (err && typeof err === "object" && "code" in err && typeof err.code === "string") {
+    return err.code;
+  }
+  return isCancelled || timedOut ? "timeout" : undefined;
+}
+
+const DEFAULT_RUN_TIMEOUT_MS = 120_000;
+const MAX_RUN_TIMEOUT_MS = 600_000;
+
+export function normalizeRunTimeoutMs(raw?: number): number {
+  return Math.min(MAX_RUN_TIMEOUT_MS, Math.max(100, Math.round(raw ?? DEFAULT_RUN_TIMEOUT_MS)));
+}
+
+export function buildTranspileErrorResult(
+  durationMs: number,
+  message: string,
+  priorStateCleared: boolean,
+): { result: ToolCallResult; reminders: string[] } {
+  const reminders = priorStateCleared
+    ? ["Prior REPL runtime state had been cleared; previously declared bindings no longer exist."]
+    : [];
+  const header = `status: error (${formatDurationSec(durationMs)})\nerror: ${message}`;
+  return {
+    reminders,
+    result: {
+      isError: true,
+      content: [
+        {
+          type: "text",
+          text: reminders.length > 0 ? `${header}\n\n${formatSystemReminder(reminders)}` : header,
+        },
+      ],
+    },
+  };
+}
+
 export function formatSystemReminder(lines: readonly string[]): string {
   if (lines.length === 0) return "";
   return `<system-reminder>\n${lines.map((l) => `- ${l}`).join("\n")}\n</system-reminder>`;
 }
 
-export function collectReminders(
+function collectReminders(
   scope: KernelRunScope,
   replState: "preserved" | "cleared",
   priorStateCleared: boolean,
@@ -111,7 +181,7 @@ export function collectReminders(
 async function resolveInspectImages(
   rawText: string,
   refs: readonly WorkerImageRef[],
-  shotSession: ReturnType<TeaServer["sessions"]["getActive"]>,
+  shotSession: Session | null,
   attachedImageIds: Set<string>,
   unavailableById: Map<string, string>,
   entryImages: ImageContent[],
@@ -128,13 +198,14 @@ async function resolveInspectImages(
     }
     if (attachedImageIds.has(ref.id)) continue;
     const issued = shotSession?.getIssuedShot(ref.id);
-    if (!issued) {
+    if (!shotSession || !issued) {
       const msg = `[image unavailable: unknown or expired screenshot handle (${ref.id})]`;
       unavailableById.set(ref.id, msg);
       resolvedText = resolvedText.replaceAll(token, msg);
       continue;
     }
     try {
+      await shotSession.runDir.waitForWrites();
       const bytes = await readFile(issued.savedPath);
       attachedImageIds.add(ref.id);
       entryImages.push({
@@ -154,7 +225,6 @@ async function resolveInspectImages(
 }
 
 export async function buildRunResponse(opts: {
-  server: TeaServer;
   ok: boolean;
   formattedError?: string;
   scope: KernelRunScope;
@@ -162,10 +232,9 @@ export async function buildRunResponse(opts: {
   replState: "preserved" | "cleared";
   priorStateCleared: boolean;
   startedAt: number;
-  traceSession: ReturnType<TeaServer["sessions"]["getActive"]>;
+  traceSession: Session | null;
 }): Promise<ToolCallResult> {
   const {
-    server,
     ok,
     formattedError,
     scope,
@@ -184,16 +253,27 @@ export async function buildRunResponse(opts: {
   const entries: RunTimelineEntry[] = [];
   for (const call of scope.calls) {
     if (call.kind === "action") {
-      entries.push({
-        kind: "action",
-        epochMs: toDeviceEpoch(call.hostEpochMs),
-        orderSeq: call.orderSeq,
-        label: call.label,
-        ok: call.ok,
-        ...(call.errorCode !== undefined ? { errorCode: call.errorCode } : {}),
-        ...(call.warning !== undefined ? { warning: call.warning } : {}),
-        durationMs: call.durationMs,
-      });
+      if (call.ok) {
+        entries.push({
+          kind: "action",
+          epochMs: toDeviceEpoch(call.hostEpochMs),
+          orderSeq: call.orderSeq,
+          label: call.label,
+          ok: true,
+          ...(call.warning !== undefined ? { warning: call.warning } : {}),
+          durationMs: call.durationMs,
+        });
+      } else {
+        entries.push({
+          kind: "action",
+          epochMs: toDeviceEpoch(call.hostEpochMs),
+          orderSeq: call.orderSeq,
+          label: call.label,
+          ok: false,
+          errorCode: call.errorCode,
+          durationMs: call.durationMs,
+        });
+      }
     } else {
       entries.push({
         kind: "call",
@@ -228,10 +308,8 @@ export async function buildRunResponse(opts: {
   const sorted = collapseRunTimelineEntries(sortRunTimelineEntries(entries));
   const anchorMs = toDeviceEpoch(scope.runStartHostMs);
 
-  const shotSession =
-    scope.session && !scope.session.closed
-      ? scope.session
-      : server.sessions.getActive();
+  // Never fall back to a concurrent newer session's issued screenshots.
+  const shotSession = scope.session && !scope.session.closed ? scope.session : null;
   const attachedImageIds = new Set<string>();
   const unavailableById = new Map<string, string>();
   const inspectedImagesRel: string[] = [];
@@ -245,7 +323,7 @@ export async function buildRunResponse(opts: {
     currentLines.push(`error: ${formattedError}`);
   }
 
-  const flushLines = () => {
+  const flushLines = (): void => {
     if (currentLines.length === 0) return;
     content.push({ type: "text", text: currentLines.join("\n") });
     currentLines.length = 0;
@@ -298,6 +376,12 @@ export async function buildRunResponse(opts: {
       ...(reminders.length > 0 ? { reminders } : {}),
       ...(formattedError ? { error: formattedError } : {}),
     });
+    try {
+      await traceSession.runDir.flush();
+    } catch (flushErr: unknown) {
+      // Non-fatal trace/artifact write error: never fail or duplicate run_code_end for a settled run.
+      void flushErr;
+    }
   }
 
   return { isError: !ok, content };

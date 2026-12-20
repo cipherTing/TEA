@@ -10,6 +10,7 @@ import type { DeviceProvider } from "../src/device/types.js";
 import { buildApiReference, SERVER_INSTRUCTIONS } from "../src/guidance.js";
 import { diffCompactTrees, parseCompactTree } from "../src/tree-parser.js";
 import { createTeaMcpServer } from "../src/mcp.js";
+import { TEA_METHOD_SPECS } from "../src/protocol/method-specs.js";
 import {
   ActionTargetSchema,
   formatZodError,
@@ -19,7 +20,7 @@ import {
   TEA_WORKER_MAP_METHODS,
   TEA_WORKER_TOP_METHODS,
 } from "../src/protocol/index.js";
-import { WORKER_SOURCE } from "../src/repl/worker-source.js";
+import { WORKER_ENTRY_PATH } from "../src/repl/worker-source.js";
 import { TeaServer } from "../src/server.js";
 import { SessionManager } from "../src/session.js";
 
@@ -134,7 +135,11 @@ describe("v0.1.4 Automated Contract Gates", () => {
     }
   });
 
-  it("Gate 3: enforces single source of truth across TEA_METHOD_NAMES, protocol/schemas, worker-source, and guidance", () => {
+  it("Gate 3: enforces single source of truth across TEA_METHOD_SPECS, TEA_METHOD_NAMES, protocol/schemas, compiled worker-entry, and guidance", () => {
+    const specNames = TEA_METHOD_SPECS.map((s) => s.name);
+    expect(new Set(specNames).size).toBe(specNames.length);
+    expect(new Set(specNames)).toEqual(new Set(TEA_ALL_METHOD_NAMES));
+
     const workerMethods = [
       ...TEA_WORKER_TOP_METHODS,
       ...TEA_WORKER_MAP_METHODS.map((m) => `map.${m}`),
@@ -142,12 +147,15 @@ describe("v0.1.4 Automated Contract Gates", () => {
     expect(new Set(workerMethods)).toEqual(new Set(TEA_ALL_METHOD_NAMES));
     expect(new Set(Object.keys(TEA_RPC_SCHEMAS))).toEqual(new Set(TEA_ALL_METHOD_NAMES));
 
-    for (const top of TEA_WORKER_TOP_METHODS) {
-      expect(WORKER_SOURCE).toContain(`"${top}"`);
-    }
-    for (const m of TEA_WORKER_MAP_METHODS) {
-      expect(WORKER_SOURCE).toContain(`"${m}"`);
-    }
+    const workerEntrySrc = readFileSync(
+      path.join(MCP_ROOT, "src", "repl", "worker-entry.ts"),
+      "utf8",
+    );
+    expect(workerEntrySrc).toContain("TEA_WORKER_TOP_METHODS");
+    expect(workerEntrySrc).toContain("TEA_WORKER_MAP_METHODS");
+    expect(workerEntrySrc).toContain("../protocol/method-specs.js");
+    expect(WORKER_ENTRY_PATH).toMatch(/worker-entry\.js$/);
+    expect(() => readFileSync(WORKER_ENTRY_PATH, "utf8")).not.toThrow();
 
     const server = new TeaServer();
     const androidRef = buildApiReference(server, "android");

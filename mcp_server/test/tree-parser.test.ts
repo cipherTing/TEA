@@ -1,16 +1,12 @@
 import { spawn } from "node:child_process";
 import util from "node:util";
-import vm from "node:vm";
 import { describe, expect, it } from "vitest";
-import { KernelRunScope, TeaKernel } from "../src/kernel.js";
+import { KernelRunScope, type TeaKernel } from "../src/kernel.js";
 import { ReplManager } from "../src/repl/manager.js";
 import { transpileUserCode } from "../src/repl/transpile.js";
-import { WORKER_SOURCE } from "../src/repl/worker-source.js";
-import { TeaServer } from "../src/server.js";
-import {
-  parseCompactTree,
-  TREE_PARSER_JS_SOURCE,
-} from "../src/tree-parser.js";
+import { WORKER_ENTRY_PATH } from "../src/repl/worker-source.js";
+import type { TeaServer } from "../src/server.js";
+import { parseCompactTree } from "../src/tree-parser.js";
 
 describe("parseCompactTree", () => {
   it("parses empty and header-only trees cleanly", () => {
@@ -51,9 +47,9 @@ describe("parseCompactTree", () => {
 
     const parsed = parseCompactTree(tree);
     expect(Array.isArray(parsed.roots)).toBe(true);
-    expect(parsed.roots instanceof Array).toBe(true);
+    expect(Object.getPrototypeOf(parsed.roots)).toBe(Array.prototype);
     expect(Array.isArray(parsed.windows)).toBe(true);
-    expect(parsed.windows instanceof Array).toBe(true);
+    expect(Object.getPrototypeOf(parsed.windows)).toBe(Array.prototype);
 
     expect(parsed.roots).toHaveLength(2);
     const root0 = parsed.roots[0]!;
@@ -71,7 +67,7 @@ describe("parseCompactTree", () => {
     expect(root1.parent).toBeNull();
 
     expect(Array.isArray(root0.children)).toBe(true);
-    expect(root0.children instanceof Array).toBe(true);
+    expect(Object.getPrototypeOf(root0.children)).toBe(Array.prototype);
     expect(root0.children).toHaveLength(2);
 
     const linear = root0.children[0]!;
@@ -149,7 +145,7 @@ describe("parseCompactTree", () => {
       center: [60, 50],
     });
     expect(Array.isArray(withBounds.bounds?.center)).toBe(true);
-    expect(withBounds.bounds?.center instanceof Array).toBe(true);
+    expect(Object.getPrototypeOf(withBounds.bounds?.center)).toBe(Array.prototype);
     expect(withBounds.visible).toBe(true);
   });
 
@@ -209,7 +205,7 @@ describe("parseCompactTree", () => {
     expect(n0.clipped).toBe(true);
     expect(n0.clippedEdges).toEqual(["bottom", "right"]);
     expect(Array.isArray(n0.clippedEdges)).toBe(true);
-    expect(n0.clippedEdges instanceof Array).toBe(true);
+    expect(Object.getPrototypeOf(n0.clippedEdges)).toBe(Array.prototype);
     expect(n0.bounds).toEqual({
       left: -10,
       top: 10,
@@ -396,16 +392,11 @@ describe("parseCompactTree", () => {
     expect(() => parseCompactTree({} as unknown as { tree: string })).toThrow(TypeError);
   });
 
-  it("embeds TREE_PARSER_JS_SOURCE cleanly into WORKER_SOURCE with valid JS syntax", () => {
-    expect(WORKER_SOURCE).toContain(JSON.stringify(TREE_PARSER_JS_SOURCE));
-    expect(() => new vm.Script(WORKER_SOURCE, { filename: "worker-source.js" })).not.toThrow();
-  });
-
   it("hydrates uiTree() snapshots in the sandbox realm so Array/Object/TypeError/EvalError instanceof checks succeed and removes global parseTree", async () => {
     const child = spawn(
       process.execPath,
-      ["--no-warnings=ExperimentalWarning", "-e", WORKER_SOURCE],
-      { stdio: ["ignore", "ignore", "pipe", "ipc"], env: {} },
+      ["--no-warnings=ExperimentalWarning", WORKER_ENTRY_PATH],
+      { stdio: ["ignore", "ignore", "pipe", "ipc"], env: {}, serialization: "advanced" },
     );
 
     const sampleTree =
@@ -490,6 +481,7 @@ describe("parseCompactTree", () => {
         if (msg.type === "rpc" && msg.method === "uiTree") {
           child.send({
             type: "rpc_result",
+            runId: msg.runId,
             rpcId: msg.rpcId,
             ok: true,
             value: {
@@ -552,8 +544,8 @@ describe("parseCompactTree", () => {
   it("hydrates uiTree() with pure diff(base), setTimeout/clearTimeout, openUrl/setClipboard/pressKey RPCs, and CUA-aligned inspect/console streaming inside the isolated worker", async () => {
     const child = spawn(
       process.execPath,
-      ["--no-warnings=ExperimentalWarning", "-e", WORKER_SOURCE],
-      { stdio: ["ignore", "ignore", "pipe", "ipc"], env: {} },
+      ["--no-warnings=ExperimentalWarning", WORKER_ENTRY_PATH],
+      { stdio: ["ignore", "ignore", "pipe", "ipc"], env: {}, serialization: "advanced" },
     );
 
     const rpcs: Array<{ method: string; args: unknown[] }> = [];
@@ -622,6 +614,7 @@ describe("parseCompactTree", () => {
           if (msg.method === "uiTree") {
             child.send({
               type: "rpc_result",
+              runId: msg.runId,
               rpcId: msg.rpcId,
               ok: true,
               value: {
@@ -636,6 +629,7 @@ describe("parseCompactTree", () => {
           if (msg.method === "screenshot") {
             child.send({
               type: "rpc_result",
+              runId: msg.runId,
               rpcId: msg.rpcId,
               ok: true,
               value: {
@@ -648,7 +642,13 @@ describe("parseCompactTree", () => {
             });
             return;
           }
-          child.send({ type: "rpc_result", rpcId: msg.rpcId, ok: true, value: { dispatched: true } });
+          child.send({
+            type: "rpc_result",
+            runId: msg.runId,
+            rpcId: msg.rpcId,
+            ok: true,
+            value: { dispatched: true },
+          });
           return;
         }
         if (msg.type === "output") {
@@ -717,8 +717,8 @@ describe("parseCompactTree", () => {
   it("auto-clears pending setTimeout timers when a run finishes or errors", async () => {
     const child = spawn(
       process.execPath,
-      ["--no-warnings=ExperimentalWarning", "-e", WORKER_SOURCE],
-      { stdio: ["ignore", "ignore", "pipe", "ipc"], env: {} },
+      ["--no-warnings=ExperimentalWarning", WORKER_ENTRY_PATH],
+      { stdio: ["ignore", "ignore", "pipe", "ipc"], env: {}, serialization: "advanced" },
     );
 
     const runOutputs = new Map<number, string[]>();
@@ -802,8 +802,15 @@ describe("parseCompactTree", () => {
     const mockKernel = {
       beginRun: () => new KernelRunScope(),
       invoke: async () => ({ ok: true }),
-      finalizeRun: async () => {},
-      endRun: () => {},
+      flushInFlightAsAborted: () => {
+        // intentional no-op stub
+      },
+      finalizeRun: async () => {
+        // intentional no-op stub
+      },
+      endRun: () => {
+        // intentional no-op stub
+      },
     } as unknown as TeaKernel;
 
     const mgr = new ReplManager(mockServer, mockKernel);

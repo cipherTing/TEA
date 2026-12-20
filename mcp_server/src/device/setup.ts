@@ -3,6 +3,8 @@ import { existsSync } from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { createScopedTimeout, currentAbortSignal } from "../abort.js";
+import { TeaError } from "../errors.js";
 import { apkVersionInfo, resolveAdb, resolveApk } from "./android-config.js";
 import {
   HELPER_PKG,
@@ -28,21 +30,28 @@ import {
   resolvePrebuiltSimulatorReleaseDir,
 } from "./ios/release-assets.js";
 import {
-  type ReadySimulatorBuild,
   SIMULATOR_RUNNER_BUNDLE_ID,
   type SimulatorBuildDeps,
-  findCachedXctestrun,
   resolveHelperRootDir,
   resolveSimulatorCacheDir,
 } from "./ios/simulator-build.js";
 import {
   type ExecFileFn,
   type FsOps,
+  type SpawnedProcess,
   asTextOutput,
   defaultExecFile,
   execFailureDetail,
+  terminateRunner,
 } from "./process.js";
 import { DeviceError, type TargetPlatform } from "./types.js";
+
+const DEFAULT_STREAMING_TIMEOUT_MS = 10 * 60_000;
+
+interface SimulatorProductDir {
+  cacheDir: string;
+  productsDir: string;
+}
 
 export interface HelperSetupOptions {
   platform: TargetPlatform;
@@ -63,12 +72,14 @@ export interface HelperSetupResult {
   steps: string[];
 }
 
-export interface StreamingCommandOptions {
+interface StreamingCommandOptions {
   cwd?: string;
   env?: NodeJS.ProcessEnv;
+  timeoutMs?: number;
+  signal?: AbortSignal;
 }
 
-export interface StreamingCommandResult {
+interface StreamingCommandResult {
   success: boolean;
   code: number | null;
   output: string;
@@ -97,12 +108,20 @@ export interface HelperSetupDeps extends FsOps {
   apkVersionInfo: typeof apkVersionInfo;
 }
 
-export function defaultRunStreaming(
+function defaultRunStreaming(
   command: string,
   args: readonly string[],
   opts?: StreamingCommandOptions,
 ): Promise<StreamingCommandResult> {
+  const extSignal = opts?.signal ?? currentAbortSignal();
+  if (extSignal?.aborted) {
+    return Promise.reject(TeaError.cancelled(`Command ${command} cancelled.`));
+  }
+  const timeoutMs = opts?.timeoutMs ?? DEFAULT_STREAMING_TIMEOUT_MS;
+  const scoped = createScopedTimeout(timeoutMs, extSignal);
+
   return new Promise((resolve, reject) => {
+    let settled = false;
     const child = spawn(command, [...args], {
       cwd: opts?.cwd,
       env: opts?.env,
@@ -113,10 +132,36 @@ export function defaultRunStreaming(
       target.write(chunk);
       output = (output + chunk.toString("utf8")).slice(-16_000);
     };
+    const cleanup = () => {
+      scoped.signal.removeEventListener("abort", onAbort);
+      scoped.dispose();
+    };
+    const finishResolve = (res: StreamingCommandResult) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(res);
+    };
+    const finishReject = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+    const onAbort = () => {
+      void terminateRunner(child as unknown as SpawnedProcess);
+      if (scoped.timedOut()) {
+        finishReject(TeaError.timeout(`Command ${command} timed out after ${timeoutMs}ms.`));
+      } else {
+        finishReject(TeaError.cancelled(`Command ${command} cancelled.`));
+      }
+    };
+
+    scoped.signal.addEventListener("abort", onAbort, { once: true });
     child.stdout?.on("data", (chunk: Buffer) => onData(chunk, process.stdout));
     child.stderr?.on("data", (chunk: Buffer) => onData(chunk, process.stderr));
-    child.once("error", reject);
-    child.once("close", (code) => resolve({ success: code === 0, code, output }));
+    child.once("error", finishReject);
+    child.once("close", (code) => finishResolve({ success: code === 0, code, output }));
   });
 }
 
@@ -144,9 +189,10 @@ function createDefaultSetupDeps(): HelperSetupDeps {
   };
 }
 
-function createLogger(
-  customLog?: (line: string) => void,
-): { log: (msg: string) => void; steps: string[] } {
+function createLogger(customLog?: (line: string) => void): {
+  log: (msg: string) => void;
+  steps: string[];
+} {
   const steps: string[] = [];
   const sink = customLog ?? ((line: string) => console.log(line));
   return {
@@ -348,26 +394,27 @@ export async function setupIosSimulatorHelper(
     arch: deps.arch,
     env: () => env,
     ...(opts.helperDir?.trim()
-      ? { helperRootDir: () => path.resolve(opts.helperDir!.trim()) }
+      ? { helperRootDir: () => path.resolve(opts.helperDir?.trim() ?? "") }
       : {}),
   };
 
   log("[2/4] Locating iOS Simulator helper bundle...");
   const explicitCacheDir = env.TEA_IOS_HELPER_CACHE_DIR?.trim() || null;
-  let ready: ReadySimulatorBuild | null = null;
+  let ready: SimulatorProductDir | null = null;
   if (explicitCacheDir && !opts.force) {
     const productsDir = path.join(explicitCacheDir, "Build", "Products");
     const cachedRunner = await findSimulatorRunnerApp(deps, productsDir);
-    const cachedXctestrun = await findCachedXctestrun(buildDeps, productsDir);
     if (cachedRunner) {
-      ready = { xctestrunPath: cachedXctestrun ?? "", cacheDir: explicitCacheDir, productsDir };
+      ready = { cacheDir: explicitCacheDir, productsDir };
       log(`      Using cached build: ${cachedRunner}`);
     }
   }
 
   if (!ready) {
     const explicitReleaseRequested = Boolean(opts.fromRelease || env.TEA_RELEASE_BASE_URL?.trim());
-    const explicitLocalSourceRequested = Boolean(opts.helperDir?.trim() || env.TEA_IOS_HELPER_DIR?.trim());
+    const explicitLocalSourceRequested = Boolean(
+      opts.helperDir?.trim() || env.TEA_IOS_HELPER_DIR?.trim(),
+    );
     const localHelperRoot = explicitReleaseRequested
       ? null
       : await resolveHelperRootDir(buildDeps).catch(() => null);
@@ -381,9 +428,7 @@ export async function setupIosSimulatorHelper(
         ? null
         : await findSimulatorRunnerApp(deps, releaseProductsDir);
       if (cachedReleaseRunner) {
-        const cachedXctestrun = await findCachedXctestrun(buildDeps, releaseProductsDir);
         ready = {
-          xctestrunPath: cachedXctestrun ?? "",
           cacheDir: releaseDir,
           productsDir: releaseProductsDir,
         };
@@ -391,21 +436,23 @@ export async function setupIosSimulatorHelper(
       } else {
         const bundledZip = explicitReleaseRequested ? null : deps.resolveBundledSimulatorZip();
         if (bundledZip) {
-          ready = await deps.extractBundledSimulatorZip({
+          const extracted = await deps.extractBundledSimulatorZip({
             zipPath: bundledZip,
             homeDir: deps.homeDir(),
             targetDir: releaseDir,
             execFile: deps.execFile,
             log: (line) => log(`      ${line}`),
           });
+          ready = { cacheDir: extracted.cacheDir, productsDir: extracted.productsDir };
         } else {
-          ready = await deps.downloadSimulatorRelease({
+          const downloaded = await deps.downloadSimulatorRelease({
             homeDir: deps.homeDir(),
             targetDir: releaseDir,
             env,
             ...(deps.fetch ? { fetch: deps.fetch } : {}),
             log: (line) => log(`      ${line}`),
           });
+          ready = { cacheDir: downloaded.cacheDir, productsDir: downloaded.productsDir };
         }
       }
     } else {
@@ -414,8 +461,7 @@ export async function setupIosSimulatorHelper(
       const productsDir = path.join(cacheDir, "Build", "Products");
       const cachedLocalRunner = opts.force ? null : await findSimulatorRunnerApp(deps, productsDir);
       if (cachedLocalRunner) {
-        const cachedXctestrun = await findCachedXctestrun(buildDeps, productsDir);
-        ready = { xctestrunPath: cachedXctestrun ?? "", cacheDir, productsDir };
+        ready = { cacheDir, productsDir };
         log(`      Using cached local build: ${cachedLocalRunner}`);
       } else {
         const buildScript = path.join(helperRoot, "scripts", "build-simulator.sh");
@@ -441,8 +487,7 @@ export async function setupIosSimulatorHelper(
             `iOS Simulator helper build succeeded but TeaHelperUITests-Runner.app was not found under ${productsDir}.`,
           );
         }
-        const builtXctestrun = await findCachedXctestrun(buildDeps, productsDir);
-        ready = { xctestrunPath: builtXctestrun ?? "", cacheDir, productsDir };
+        ready = { cacheDir, productsDir };
       }
     }
   }
@@ -601,7 +646,9 @@ export async function setupIosDeviceHelper(
   log(`[4/5] Checking installation of ${resigned.runnerBundleId} on "${selected.name}"...`);
   const alreadyInstalled =
     resigned.reusedCache && !opts.force
-      ? await deps.devicectl.hasInstalledApp(selected.identifier, resigned.runnerBundleId).catch(() => false)
+      ? await deps.devicectl
+          .hasInstalledApp(selected.identifier, resigned.runnerBundleId)
+          .catch(() => false)
       : false;
 
   if (alreadyInstalled) {
@@ -609,7 +656,9 @@ export async function setupIosDeviceHelper(
       `[5/5] Helper ${resigned.runnerBundleId} is already installed and matches the cached resign. Pass --force to reinstall.`,
     );
   } else {
-    log(`[5/5] Installing ${resigned.runnerBundleId} onto "${selected.name}" via xcrun devicectl...`);
+    log(
+      `[5/5] Installing ${resigned.runnerBundleId} onto "${selected.name}" via xcrun devicectl...`,
+    );
     await deps.devicectl.installApp(selected.identifier, resigned.signedAppPath);
     log(
       "      Installed! Note: if this is your first install with this signing identity, trust it under Settings -> General -> VPN & Device Management on the device.",

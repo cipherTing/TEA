@@ -32,7 +32,7 @@ describe("release-utils.mjs release invariants", () => {
     expect(() => assertTagMatchesPackageVersion("0.1.0", "0.1.0")).toThrow(/v0\.1\.0/);
   });
 
-  it("buildReleaseBundle packages clean tea-skills zip excluding __pycache__/.DS_Store and writes SHA256SUMS.txt", () => {
+  it("buildReleaseBundle packages clean tea-skills zip excluding __pycache__/.DS_Store and writes SHA256SUMS.txt", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-release-bundle-"));
     try {
       const repoDir = path.join(tmp, "repo");
@@ -60,7 +60,7 @@ describe("release-utils.mjs release invariants", () => {
       const apkPath = path.join(tmp, "app-release.apk");
       fs.writeFileSync(apkPath, "fake-signed-apk-bytes");
 
-      const { apkOut, iosSimulatorZipOut, skillsZipOut, checksumsOut } = buildReleaseBundle({
+      const { apkOut, iosSimulatorZipOut, skillsZipOut, checksumsOut } = await buildReleaseBundle({
         repoRoot: repoDir,
         version: "0.1.0",
         apkPath,
@@ -100,7 +100,7 @@ describe("release-utils.mjs release invariants", () => {
     }
   });
 
-  it("buildReleaseBundle copies iosSimulatorZipPath and records its SHA-256 in SHA256SUMS.txt", () => {
+  it("buildReleaseBundle copies iosSimulatorZipPath and records its SHA-256 in SHA256SUMS.txt", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-release-ios-bundle-"));
     try {
       const repoDir = path.join(tmp, "repo");
@@ -116,7 +116,7 @@ describe("release-utils.mjs release invariants", () => {
       fs.writeFileSync(apkPath, "fake-signed-apk-bytes");
       fs.writeFileSync(iosZipSrc, iosZipBytes);
 
-      const res = buildReleaseBundle({
+      const res = await buildReleaseBundle({
         repoRoot: repoDir,
         version: "0.1.2",
         apkPath,
@@ -141,7 +141,7 @@ describe("release-utils.mjs release invariants", () => {
       expect(checksums).toContain(`${skillsSha}  tea-skills-v0.1.2.zip`);
 
       // Re-running when iosSimulatorZipPath already points to the destination file preserves payload intact
-      const inPlace = buildReleaseBundle({
+      const inPlace = await buildReleaseBundle({
         repoRoot: repoDir,
         version: "0.1.2",
         apkPath: res.apkOut,
@@ -151,7 +151,7 @@ describe("release-utils.mjs release invariants", () => {
       expect(fs.readFileSync(inPlace.iosSimulatorZipOut!).equals(iosZipBytes)).toBe(true);
 
       // Rejects missing or empty iosSimulatorZipPath
-      expect(() =>
+      await expect(
         buildReleaseBundle({
           repoRoot: repoDir,
           version: "0.1.2",
@@ -159,8 +159,8 @@ describe("release-utils.mjs release invariants", () => {
           iosSimulatorZipPath: path.join(tmp, "missing-ios-sim.zip"),
           outDir: path.join(tmp, "out-missing"),
         }),
-      ).toThrow(/iOS Simulator Helper zip not found/i);
-      expect(() =>
+      ).rejects.toThrow(/iOS Simulator Helper zip not found/i);
+      await expect(
         buildReleaseBundle({
           repoRoot: repoDir,
           version: "0.1.2",
@@ -168,7 +168,7 @@ describe("release-utils.mjs release invariants", () => {
           iosSimulatorZipPath: "",
           outDir: path.join(tmp, "out-empty"),
         }),
-      ).toThrow(/iOS Simulator Helper zip not found/i);
+      ).rejects.toThrow(/iOS Simulator Helper zip not found/i);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
@@ -181,7 +181,7 @@ describe("release-utils.mjs release invariants", () => {
       fs.mkdirSync(path.join(repoDir, "mcp_server"), { recursive: true });
       fs.writeFileSync(
         path.join(repoDir, "README.md"),
-        [
+        `${[
           '<source srcset="docs/assets/banner-zh-dark.svg" />',
           '<img src="docs/assets/banner-zh-light.svg" />',
           '<a href="README_EN.md">English</a>',
@@ -190,7 +190,7 @@ describe("release-utils.mjs release invariants", () => {
           "[`skills/tea`](skills/tea/SKILL.md)",
           "[GitHub](https://github.com/cipherTing/TEA/releases)",
           "[Apache License 2.0](LICENSE)",
-        ].join("\n") + "\n",
+        ].join("\n")}\n`,
       );
       fs.writeFileSync(path.join(repoDir, "LICENSE"), "Apache-2.0\n");
 

@@ -4,9 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import { currentAbortSignal, runWithAbortSignal } from "../src/abort.js";
 import {
-  IosHelperConnection,
-  IosSimDeps,
-  IosSimulatorConnection,
+  type IosHelperConnection,
+  type IosSimDeps,
+  type IosSimulatorConnection,
   IosSimulatorProvider,
   IpsDiagnosticsScanner,
   iosCapabilities,
@@ -19,7 +19,6 @@ import {
   resolveHardwareKeyboardConnected,
 } from "../src/device/ios/index.js";
 import {
-  findReadySimulatorXctestrun,
   resolveSimulatorCacheDir,
 } from "../src/device/ios/simulator-build.js";
 import {
@@ -31,6 +30,24 @@ import { DeviceError, emptyEnvBaseline } from "../src/device/types.js";
 import { TeaServer } from "../src/server.js";
 import { SessionManager } from "../src/session.js";
 import { createDirectToolHandlers } from "./helpers/tea-tools.js";
+
+async function waitForLogFileContains(
+  filePath: string,
+  expected: string,
+  timeoutMs = 2000,
+): Promise<string> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const content = fs.readFileSync(filePath, "utf8");
+      if (content.includes(expected)) return content;
+    } catch {
+      // createWriteStream flushes asynchronously
+    }
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  return fs.readFileSync(filePath, "utf8");
+}
 
 function buildJpegWithMarkers(opts: {
   sofMarker?: number;
@@ -719,7 +736,9 @@ describe("IosSimulatorProvider helpers and provider", () => {
         "/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/usr/lib",
       );
       readyHarness.runnerProcess.emitStderr("Test Suite 'TeaHelperUITests' started.\n");
-      expect(fs.readFileSync(path.join(tmpLogsDir, "ios-helper.log"), "utf8")).toContain("TeaHelperUITests");
+      expect(
+        await waitForLogFileContains(path.join(tmpLogsDir, "ios-helper.log"), "TeaHelperUITests"),
+      ).toContain("TeaHelperUITests");
 
       await readyProvider.dispose(conn);
       expect(readyHarness.runnerProcess.killSignals).toContain("SIGTERM");
@@ -1209,7 +1228,7 @@ describe("IosSimulatorProvider helpers and provider", () => {
 
   it("page() reads GET /state?peek=1 non-destructively so subsequent uiSignals() still receives queued helper events", async () => {
     const harness = createMockSimHarness();
-    let helperEvents: Array<Record<string, unknown>> = [
+    const helperEvents: Array<Record<string, unknown>> = [
       { kind: "keyboard_shown", epoch_ms: 1_765_000_000_100, pkg: "com.example.Demo", text: "" },
       { kind: "notification", epoch_ms: 1_765_000_000_200, pkg: null, text: "Saved draft" },
     ];
@@ -1727,7 +1746,9 @@ describe("IosSimulatorProvider helpers and provider", () => {
       expect(connection.helperLogPath).toBe(path.join(logsDir, "ios-helper.log"));
       // Simulate runner streaming logs into persisted ios-helper.log
       harness.runnerProcess.emitStderr("helper booted\nfatal: helper crashed with SIGKILL\n");
-      expect(fs.readFileSync(connection.helperLogPath!, "utf8")).toContain("helper booted");
+      expect(await waitForLogFileContains(connection.helperLogPath!, "helper booted")).toContain(
+        "helper booted",
+      );
 
       // While reachable, isHelperReachable() returns true
       expect(await diagProvider.isHelperReachable(connection)).toBe(true);
@@ -2127,12 +2148,9 @@ describe("IosSimulatorProvider helpers and provider", () => {
       fs.mkdirSync(prodDir1, { recursive: true });
       fs.writeFileSync(path.join(prodDir1, "TeaHelperUITests.xctestrun"), "plist");
 
-      expect(await findReadySimulatorXctestrun(makeBuildDeps())).not.toBeNull();
-
-      // Edit Swift file -> source hash changes -> cache key changes -> build cache lookup misses
+      // Edit Swift file -> source hash changes -> cache key changes
       fs.writeFileSync(path.join(helperRoot, "Runner/XCTestDriver.swift"), "let version = 2\n");
       const cacheDir2 = await resolveSimulatorCacheDir(makeBuildDeps(), helperRoot);
-      expect(await findReadySimulatorXctestrun(makeBuildDeps())).toBeNull();
 
       expect(cacheDir1).not.toBe(cacheDir2);
       expect(path.basename(cacheDir1)).toMatch(/^0\.1\.0-arm64-26\.0-17A324-[0-9a-f]{12}$/);
@@ -2566,7 +2584,7 @@ describe("IosSimulatorProvider helpers and provider", () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-ios-atomic-tree-"));
     const harness = createMockSimHarness();
     let treeHeaderValue: string | null = "com.apple.springboard";
-    let treeBody =
+    const treeBody =
       '[1179x2556 rotation=0]\n- Application app-id="com.apple.springboard" [0,0][1179,2556]\n  - Icon text="Safari" [60,200][220,360]';
     let stateCalls = 0;
     let treeCalls = 0;
@@ -2940,7 +2958,7 @@ describe("IosSimulatorProvider helpers and provider", () => {
     }
   });
 
-  it("findReadySimulatorXctestrun locates prebuilt Release dir for zero-source users, prioritizes TEA_RELEASE_BASE_URL, and honors explicit TEA_IOS_HELPER_CACHE_DIR", async () => {
+  it("zero-source IosSimulatorProvider.prepare() launches directly via simctl spawn without .xctestrun or xcodebuild", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-sim-release-lookup-"));
     try {
       const homeDir = path.join(tmp, "home");
@@ -2948,41 +2966,10 @@ describe("IosSimulatorProvider helpers and provider", () => {
       const releaseDir = resolvePrebuiltSimulatorReleaseDir(homeDir, version);
       const releaseProducts = path.join(releaseDir, "Build", "Products");
       fs.mkdirSync(releaseProducts, { recursive: true });
-      const releaseXctestrun = path.join(releaseProducts, "TeaHelperUITests_iphonesimulator.xctestrun");
-      fs.writeFileSync(releaseXctestrun, "<plist>release</plist>");
-
-      // 1. Zero-source user (apps/ios-helper/scripts/build-simulator.sh does NOT exist):
-      // finds ~/.TEA/ios-helper/releases/v<ver>/simulator directly without invoking xcodebuild -version
-      const execCalls: Array<{ file: string; args: string[] }> = [];
-      const zeroSourceDeps = {
-        homeDir: () => homeDir,
-        cwd: () => path.join(tmp, "empty-cwd"),
-        arch: () => "arm64",
-        env: () => ({}),
-        readDir: (p: string) => fs.promises.readdir(p),
-        readFile: (p: string, enc?: BufferEncoding) =>
-          enc ? fs.promises.readFile(p, enc) : fs.promises.readFile(p),
-        stat: async (p: string) => {
-          if (p.endsWith("build-simulator.sh")) {
-            const err = new Error(`ENOENT: ${p}`) as NodeJS.ErrnoException;
-            err.code = "ENOENT";
-            throw err;
-          }
-          return fs.promises.stat(p);
-        },
-        execFile: async (file: string, args: readonly string[]) => {
-          execCalls.push({ file, args: [...args] });
-          return { success: true, stdout: "Xcode 26.0\nBuild version 17A400\n", stderr: "" };
-        },
-      };
-
-      const zeroSourceHit = await findReadySimulatorXctestrun(zeroSourceDeps);
-      expect(zeroSourceHit).toEqual({
-        xctestrunPath: releaseXctestrun,
-        cacheDir: releaseDir,
-        productsDir: releaseProducts,
-      });
-      expect(execCalls).toHaveLength(0);
+      fs.writeFileSync(
+        path.join(releaseProducts, "TeaHelperUITests_iphonesimulator.xctestrun"),
+        "<plist>release</plist>",
+      );
 
       // Zero-source IosSimulatorProvider.prepare() launches directly via simctl spawn without .xctestrun or xcodebuild
       const h = createMockSimHarness();
@@ -3016,53 +3003,6 @@ describe("IosSimulatorProvider helpers and provider", () => {
               "/Users/test/Library/Developer/CoreSimulator/Devices/SIM-UDID-1/data/Containers/Bundle/Application/Runner.app/TeaHelperUITests-Runner",
         ),
       ).toBe(true);
-
-      // 2. Inside a TEA source checkout:
-      // - When local source-hash cache is missing (and TEA_RELEASE_BASE_URL is unset),
-      //   MUST NOT silently fall back to a potentially stale prebuilt release dir.
-      const helperRoot = path.join(tmp, "apps", "ios-helper");
-      fs.mkdirSync(path.join(helperRoot, "Runner"), { recursive: true });
-      fs.mkdirSync(path.join(helperRoot, "scripts"), { recursive: true });
-      fs.writeFileSync(
-        path.join(helperRoot, "Runner", "Info.plist"),
-        `<plist><dict><key>CFBundleShortVersionString</key><string>${version}</string></dict></plist>`,
-      );
-      fs.writeFileSync(path.join(helperRoot, "scripts", "build-simulator.sh"), "#!/usr/bin/env bash\n");
-
-      const repoDeps = {
-        ...zeroSourceDeps,
-        helperRootDir: () => helperRoot,
-        stat: (p: string) => fs.promises.stat(p),
-      };
-      const repoMiss = await findReadySimulatorXctestrun(repoDeps);
-      expect(repoMiss).toBeNull();
-
-      // - Once local source-hash cache exists, repo checkout prefers local cache unless TEA_RELEASE_BASE_URL is set
-      const localCacheDir = await resolveSimulatorCacheDir(repoDeps, helperRoot);
-      const localProducts = path.join(localCacheDir, "Build", "Products");
-      fs.mkdirSync(localProducts, { recursive: true });
-      const localXctestrun = path.join(localProducts, "LocalBuild.xctestrun");
-      fs.writeFileSync(localXctestrun, "<plist>local</plist>");
-
-      const repoLocalHit = await findReadySimulatorXctestrun(repoDeps);
-      expect(repoLocalHit?.xctestrunPath).toBe(localXctestrun);
-
-      execCalls.length = 0;
-      const releaseEnvHit = await findReadySimulatorXctestrun({
-        ...repoDeps,
-        env: () => ({ TEA_RELEASE_BASE_URL: "http://127.0.0.1:9999/release" }),
-      });
-      expect(releaseEnvHit?.xctestrunPath).toBe(releaseXctestrun);
-      expect(execCalls).toHaveLength(0);
-
-      // 3. Explicit TEA_IOS_HELPER_CACHE_DIR checks ONLY that directory (never falls back to release dir)
-      const emptyExplicit = path.join(tmp, "empty-explicit");
-      fs.mkdirSync(emptyExplicit, { recursive: true });
-      const explicitMiss = await findReadySimulatorXctestrun({
-        ...repoDeps,
-        env: () => ({ TEA_IOS_HELPER_CACHE_DIR: emptyExplicit }),
-      });
-      expect(explicitMiss).toBeNull();
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
@@ -3229,7 +3169,7 @@ describe("IosSimulatorProvider helpers and provider", () => {
       ac.abort(new Error("cancelled"));
       await expect(
         runWithAbortSignal(ac.signal, () => provider.runtimeInfo!(connection)),
-      ).rejects.toMatchObject({ kind: "timeout" });
+      ).rejects.toMatchObject({ kind: "cancelled", code: "timeout" });
     } finally {
       await provider.dispose(connection);
     }
@@ -3376,7 +3316,7 @@ describe("IosSimulatorProvider helpers and provider", () => {
       ac.abort(new Error("cancelled"));
       await expect(
         runWithAbortSignal(ac.signal, () => provider.launch(connection, "com.example.Demo")),
-      ).rejects.toMatchObject({ kind: "timeout" });
+      ).rejects.toMatchObject({ kind: "cancelled", code: "timeout" });
       expect(timeline).toEqual([]);
     } finally {
       await provider.dispose(connection);
@@ -3601,7 +3541,8 @@ describe("IosSimulatorProvider helpers and provider", () => {
     });
 
     await expect(runWithAbortSignal(ac.signal, () => provider.prepare())).rejects.toMatchObject({
-      kind: "timeout",
+      kind: "cancelled",
+      code: "timeout",
     });
     expect(spawned).toBe(true);
     expect(harness.runnerProcess.killSignals.length).toBeGreaterThan(0);

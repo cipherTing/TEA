@@ -1,26 +1,66 @@
-import type { TargetPlatform } from "../device/types.js";
-import { MapCache } from "./cache.js";
-import { MapInspectOptions, MapOverviewOptions, MapRouteOptions } from "./params.js";
+import { decodeFileUri, MapCache, type MapProjectSummary } from "./cache.js";
+import type { MapPlatform, StructuredRouteResult } from "./graph.js";
+import type { MapInspectOptions, MapOverviewOptions, MapRouteOptions } from "./params.js";
 
-export { MapCache } from "./cache.js";
-export * from "./params.js";
 export * from "./frontmatter.js";
-export * from "./parser.js";
 export * from "./graph.js";
+export * from "./params.js";
+export * from "./parser.js";
+export { decodeFileUri, MapCache };
 
 export interface MapRuntimeContext {
   activeWorkspace?: string | null;
   clientRoot?: string | null;
-  activePlatform?: TargetPlatform | null;
+  activePlatform?: MapPlatform | null;
   currentForeground?: string | null;
 }
 
-export function handleMapOverview(
+interface MapOverviewUninitializedResult {
+  initialized: false;
+  workspace_root: string;
+  report: string;
+}
+
+interface MapOverviewMultipleResult {
+  initialized: true;
+  multiple: true;
+  workspace_root: string;
+  projects: MapProjectSummary[];
+  report: string;
+}
+
+interface MapOverviewGraphResult {
+  initialized: true;
+  project: string;
+  project_dir: string;
+  app_id?: string;
+  page_count: number;
+  feature_count: number;
+  domain_count: number;
+  audit_errors?: number;
+  audit_warnings?: number;
+  report: string;
+}
+
+export type MapOverviewResult =
+  MapOverviewUninitializedResult | MapOverviewMultipleResult | MapOverviewGraphResult;
+
+export interface MapInspectResult {
+  project: string;
+  app_id?: string;
+  report: string;
+}
+
+export interface MapRouteResult extends StructuredRouteResult {
+  project: string;
+}
+
+export async function handleMapOverview(
   cache: MapCache,
   p: MapOverviewOptions,
   ctx: MapRuntimeContext,
-): Record<string, unknown> {
-  const loaded = cache.loadOverview(
+): Promise<MapOverviewResult> {
+  const loaded = await cache.loadOverview(
     p.workspaceRoot,
     p.project,
     ctx.activeWorkspace,
@@ -79,12 +119,12 @@ export function handleMapOverview(
   };
 }
 
-export function handleMapInspect(
+export async function handleMapInspect(
   cache: MapCache,
   p: MapInspectOptions,
   ctx: MapRuntimeContext,
-): Record<string, unknown> {
-  const graph = cache.loadProject(
+): Promise<MapInspectResult> {
+  const graph = await cache.loadProject(
     p.workspaceRoot,
     p.project,
     ctx.activeWorkspace,
@@ -109,12 +149,12 @@ export function handleMapInspect(
   };
 }
 
-export function handleMapRoute(
+export async function handleMapRoute(
   cache: MapCache,
   p: MapRouteOptions,
   ctx: MapRuntimeContext,
-): Record<string, unknown> {
-  const graph = cache.loadProject(
+): Promise<MapRouteResult> {
+  const graph = await cache.loadProject(
     p.workspaceRoot,
     p.project,
     ctx.activeWorkspace,
@@ -122,13 +162,7 @@ export function handleMapRoute(
     ctx.currentForeground,
     ctx.activePlatform,
   );
-  const res = graph.routeResult(
-    p.from,
-    p.to,
-    p.maxHops ?? 6,
-    p.alternatives ?? 1,
-    p.exclude ?? [],
-  );
+  const res = graph.routeResult(p.from, p.to, p.maxHops ?? 6, p.alternatives ?? 1, p.exclude ?? []);
   return {
     project: graph.projectName,
     ...res,

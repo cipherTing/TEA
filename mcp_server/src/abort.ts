@@ -2,6 +2,11 @@ import { AsyncLocalStorage } from "node:async_hooks";
 
 const abortStorage = new AsyncLocalStorage<AbortSignal | undefined>();
 
+/** Type guard for non-null, non-array object records. */
+export function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 /** Returns the AbortSignal bound to the active async execution turn, if any. */
 export function currentAbortSignal(): AbortSignal | undefined {
   return abortStorage.getStore();
@@ -49,6 +54,72 @@ function defaultAbortError(): Error {
   return err;
 }
 
+function createTimeoutError(timeoutMs: number): Error {
+  const err = new Error(`Operation timed out after ${timeoutMs}ms.`);
+  err.name = "TimeoutError";
+  return err;
+}
+
+export interface ScopedTimeout extends Disposable {
+  readonly signal: AbortSignal;
+  readonly timedOut: () => boolean;
+  dispose(): void;
+}
+
+/**
+ * Creates an isolated timeout AbortSignal optionally linked to a longer-lived
+ * `parentSignal` via a removable `{ once: true }` listener instead of
+ * `AbortSignal.any`, preventing listener accumulation on session signals.
+ */
+export function createScopedTimeout(timeoutMs: number, parentSignal?: AbortSignal): ScopedTimeout {
+  const controller = new AbortController();
+  let didTimeout = false;
+  let disposed = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const onParentAbort = () => {
+    if (disposed) return;
+    clearTimer();
+    if (!controller.signal.aborted) {
+      controller.abort(parentSignal?.reason ?? defaultAbortError());
+    }
+  };
+
+  const clearTimer = () => {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+  };
+
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    clearTimer();
+    parentSignal?.removeEventListener("abort", onParentAbort);
+  };
+
+  if (parentSignal?.aborted) {
+    controller.abort(parentSignal.reason ?? defaultAbortError());
+  } else {
+    parentSignal?.addEventListener("abort", onParentAbort, { once: true });
+    const clampedMs = Number.isFinite(timeoutMs) ? Math.max(0, timeoutMs) : 0;
+    timer = setTimeout(() => {
+      timer = undefined;
+      if (disposed || controller.signal.aborted) return;
+      didTimeout = true;
+      controller.abort(createTimeoutError(clampedMs));
+    }, clampedMs);
+  }
+
+  return {
+    signal: controller.signal,
+    timedOut: () => didTimeout,
+    dispose,
+    [Symbol.dispose]: dispose,
+  };
+}
+
 /** Sleeps for `ms` milliseconds, rejecting early via `onAbort()` if `signal` aborts. */
 export function abortableSleep(
   ms: number,
@@ -71,14 +142,21 @@ export function abortableSleep(
   });
 }
 
-/** Rejects promptly via `onAbort()` if `signal` aborts before `promise` settles. */
+/**
+ * Rejects promptly via `onAbort()` if `signal` aborts before `promise` settles.
+ * When `signal` is already aborted, attaches a no-op rejection handler to
+ * `promise` so an already-started operation cannot trigger `unhandledRejection`.
+ */
 export function raceWithAbort<T>(
   promise: Promise<T>,
   signal: AbortSignal | undefined,
   onAbort: () => Error,
 ): Promise<T> {
   if (!signal) return promise;
-  if (signal.aborted) return Promise.reject(onAbort());
+  if (signal.aborted) {
+    promise.catch(() => undefined);
+    return Promise.reject(onAbort());
+  }
   return new Promise<T>((resolve, reject) => {
     const cleanup = () => {
       signal.removeEventListener("abort", handleAbort);

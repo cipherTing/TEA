@@ -1,45 +1,12 @@
-export type FailureCode =
-  | "session_missing"
-  | "helper_setup_required"
-  | "device_unreachable"
-  | "device_locked"
-  | "app_not_ready"
-  | "device_not_paired"
-  | "developer_mode_disabled"
-  | "signing_identity_missing"
-  | "authentication_failed"
-  | "timeout"
-  | "element_not_found"
-  | "element_index_out_of_range"
-  | "stale_element"
-  | "target_occluded"
-  | "no_focus"
-  | "not_editable"
-  | "set_text_rejected"
-  | "clipboard_failed"
-  | "key_failed"
-  | "unsupported_key"
-  | "screenshot_failed"
-  | "screenshot_unsupported"
-  | "display_metrics_unavailable"
-  | "screen_geometry_changed"
-  | "set_text_failed"
-  | "bad_request"
-  | "interrupted"
-  | "invalid_argument"
-  | "invalid_selector"
-  | "vision_error"
-  | "vision_not_configured"
-  | "vision_target_not_found"
-  | "internal"
-  | "command_failed";
+import type { FailureCode } from "./errors.js";
+import { READ_ONLY_TIMEOUT_OPS } from "./protocol/method-specs.js";
 
 interface FailureCatalogEntry {
-  summary: string;
-  next: string;
+  readonly summary: string;
+  readonly next: string;
 }
 
-const CATALOG: Partial<Record<FailureCode, FailureCatalogEntry>> = {
+const CATALOG_RECORD: Record<FailureCode, FailureCatalogEntry> = {
   session_missing: {
     summary: "No active device session exists.",
     next: "Call top-level `preflight` first to bind a device and open a session.",
@@ -60,25 +27,44 @@ const CATALOG: Partial<Record<FailureCode, FailureCatalogEntry>> = {
     summary: "No valid code-signing certificate was found in the host Keychain.",
     next: "Sign in to Xcode or install a valid Apple Development signing certificate in Keychain, run the helper setup script, and retry `preflight`.",
   },
+  signing_profile_invalid: {
+    summary:
+      "The provisioning profile required to sign the device helper is invalid or incompatible.",
+    next: "Regenerate or select a valid provisioning profile matching the signing certificate and target device, then retry `preflight`.",
+  },
+  signing_profile_missing: {
+    summary: "No matching provisioning profile was found for signing the device helper.",
+    next: "Install a valid provisioning profile covering the target device in Xcode or the configured profile directory, then retry `preflight`.",
+  },
+  unsigned_ipa_invalid: {
+    summary: "The unsigned device helper archive is corrupted or missing required bundle contents.",
+    next: "Rebuild or re-download the unsigned device helper archive, then retry `preflight`.",
+  },
+  unsigned_ipa_missing: {
+    summary: "The unsigned device helper archive was not found.",
+    next: "Build or download the unsigned device helper archive before running helper setup, then retry `preflight`.",
+  },
   app_not_ready: {
     summary:
       "The foreground or requested application is still starting and its accessibility service is not ready yet.",
     next: "Wait briefly (`tea.sleep(500)`) and poll `tea.isAccessibilityReady(appId?)` until `ready === true`, or capture `tea.screenshot()` to observe the launch screen, before calling `uiTree()` or selector/ref actions.",
   },
   stale_element: {
-    summary: "The referenced element is no longer present, visible, or of the same identity in the current UI.",
+    summary:
+      "The referenced element is no longer present, visible, or of the same identity in the current UI.",
     next: "Re-run `tea.uiTree()` to inspect the current UI and obtain fresh `@<ref>` handles before retrying.",
   },
   element_not_found: {
     summary: "No matching UI element was found on the current screen.",
-    next: "Inspect `tea.uiTree()` (check `clipped=` hints or multiple windows; pass `{ includeInvisible: true }` for off-screen/non-visible nodes, or `{ includeSystemUi: true }` for unfocused system bars), refine the selector, scroll via `tea.scroll(...)`, or locate visually via `tea.screenshot()` + `tea.fastFindByImage(shot, \"...\")`.",
+    next: 'Inspect `tea.uiTree()` (check `clipped=` hints or multiple windows; pass `{ includeInvisible: true }` for off-screen/non-visible nodes, or `{ includeSystemUi: true }` for unfocused system bars), refine the selector, scroll via `tea.scroll(...)`, or locate visually via `tea.screenshot()` + `tea.fastFindByImage(shot, "...")`.',
   },
   element_index_out_of_range: {
     summary: "The requested `matchIndex` exceeded the number of matching elements.",
     next: "Re-run `tea.uiTree()` to check the current match count before choosing an index.",
   },
   target_occluded: {
-    summary: "The target element is obscured by an overlapping overlay, modal, higher window, or on-screen keyboard.",
+    summary:
+      "The target element is obscured by an overlapping overlay, modal, higher window, or on-screen keyboard.",
     next: "Inspect `tea.uiTree()` or `inspect(await tea.screenshot())` to identify the blocking overlay, modal, window, or keyboard, dismiss or handle it first (or scroll the target into view if needed), and retry.",
   },
   no_focus: {
@@ -142,7 +128,8 @@ const CATALOG: Partial<Record<FailureCode, FailureCatalogEntry>> = {
     next: "Verify device connectivity and call top-level `preflight` to reattach.",
   },
   screenshot_failed: {
-    summary: "The device could not capture a screenshot (often due to protected/secure window flags).",
+    summary:
+      "The device could not capture a screenshot (often due to protected/secure window flags).",
     next: "Observe and operate through `tea.uiTree()` without relying on screenshots.",
   },
   screenshot_unsupported: {
@@ -154,7 +141,8 @@ const CATALOG: Partial<Record<FailureCode, FailureCatalogEntry>> = {
     next: "Call top-level `preflight` to re-establish the device session.",
   },
   bad_request: {
-    summary: "The device helper rejected the request because one or more parameters or bounds were invalid.",
+    summary:
+      "The device helper rejected the request because one or more parameters or bounds were invalid.",
     next: "Call `tea_get_api_reference` to verify parameter bounds and formats, inspect current state via `tea.uiTree()`, then fix the arguments and retry.",
   },
   interrupted: {
@@ -173,27 +161,30 @@ const CATALOG: Partial<Record<FailureCode, FailureCatalogEntry>> = {
     summary: "The device helper encountered an unexpected internal error.",
     next: "Inspect `detail` and current state via `tea.uiTree()` or `inspect(await tea.screenshot())`; if the issue persists, re-run `preflight`.",
   },
+  command_failed: {
+    summary: "The device reported a command failure.",
+    next: "Inspect current state via `tea.uiTree()` or `timeline:` before deciding the next step.",
+  },
 };
 
-const UNCONFIGURED_VISION_NEXT: Partial<Record<FailureCode, string>> = {
-  element_not_found:
+const CATALOG: ReadonlyMap<string, FailureCatalogEntry> = new Map(Object.entries(CATALOG_RECORD));
+
+const UNCONFIGURED_VISION_NEXT: ReadonlyMap<string, string> = new Map([
+  [
+    "element_not_found",
     "Inspect `tea.uiTree()` (check `clipped=` hints or multiple windows; pass `{ includeInvisible: true }` for off-screen/non-visible nodes, or `{ includeSystemUi: true }` for unfocused system bars), refine the selector, scroll via `tea.scroll(...)`, or inspect visually via `inspect(await tea.screenshot())` and tap coordinates with `tea.click([x, y])`.",
-};
+  ],
+]);
 
 export interface ErrorLike {
   code?: string;
   message: string;
 }
 
-const READ_ONLY_TIMEOUT_OPS = new Set([
-  "uiTree",
-  "screenshot",
-  "listApps",
-  "isAccessibilityReady",
-  "getCapabilities",
-  "waitTransient",
-  "fastFindByImage",
-]);
+const FALLBACK_ENTRY: FailureCatalogEntry = {
+  summary: "The operation failed.",
+  next: "Inspect current state via `tea.uiTree()` or `timeline:` before deciding the next step.",
+};
 
 function resolveTimeoutNextHint(
   opName: string,
@@ -212,8 +203,11 @@ function resolveTimeoutNextHint(
   return fallback;
 }
 
-export function failureSummary(code: string, fallback = "The device reported a command failure."): string {
-  return CATALOG[code as FailureCode]?.summary ?? fallback;
+export function failureSummary(
+  code: string,
+  fallback = "The device reported a command failure.",
+): string {
+  return CATALOG.get(code)?.summary ?? fallback;
 }
 
 export function errorDetail(
@@ -223,13 +217,10 @@ export function errorDetail(
   opts?: { visionConfigured?: boolean; includeInvisible?: boolean },
 ): string {
   const code = error.code || "command_failed";
-  const entry = CATALOG[code as FailureCode] ?? {
-    summary: "The operation failed.",
-    next: "Inspect current state via `tea.uiTree()` or `timeline:` before deciding the next step.",
-  };
+  const entry = CATALOG.get(code) ?? FALLBACK_ENTRY;
   const baseNext =
     opts?.visionConfigured === false
-      ? (UNCONFIGURED_VISION_NEXT[code as FailureCode] ?? entry.next)
+      ? (UNCONFIGURED_VISION_NEXT.get(code) ?? entry.next)
       : entry.next;
   const nextHint =
     code === "timeout"

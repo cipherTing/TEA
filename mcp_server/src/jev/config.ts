@@ -1,13 +1,8 @@
-export const JEV_PROVIDERS = ["typesafe", "openrouter"] as const;
-export type JevProvider = (typeof JEV_PROVIDERS)[number];
+const JEV_PROVIDERS = ["typesafe", "openrouter"] as const;
+type JevProvider = (typeof JEV_PROVIDERS)[number];
 export const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
 
-const REQUIRED_ENV_KEYS = [
-  "JEV_PROVIDER",
-  "JEV_API_KEY",
-  "JEV_BASE_URL",
-  "JEV_MODEL",
-] as const;
+const REQUIRED_ENV_KEYS = ["JEV_PROVIDER", "JEV_API_KEY", "JEV_BASE_URL", "JEV_MODEL"] as const;
 
 const MAX_DIAGNOSTIC_CHARS = 320;
 
@@ -26,11 +21,11 @@ export type JevConfigStatus =
   | { status: "unconfigured"; missing: string[]; reason: string }
   | { status: "incomplete"; missing: string[]; invalid: string[]; reason: string };
 
-export function redactSensitiveText(
-  text: string,
-  extraSecrets?: readonly string[],
-): string {
-  let cleaned = text.replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim();
+export function redactSensitiveText(text: string, extraSecrets?: readonly string[]): string {
+  let cleaned = text
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
   if (extraSecrets) {
     for (const secret of extraSecrets) {
       if (typeof secret !== "string") continue;
@@ -49,21 +44,20 @@ export function redactSensitiveText(
     : cleaned;
 }
 
-export function isValidBaseUrl(raw: string): boolean {
+function isValidBaseUrl(raw: string): boolean {
   const trimmed = raw.trim();
   if (!/^https?:\/\/[^/\s]/i.test(trimmed) || /\s/.test(trimmed)) return false;
   try {
     const parsed = new URL(trimmed);
     return (
-      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
-      parsed.hostname.length > 0
+      (parsed.protocol === "http:" || parsed.protocol === "https:") && parsed.hostname.length > 0
     );
   } catch {
     return false;
   }
 }
 
-export function isValidApiKey(raw: string): boolean {
+function isValidApiKey(raw: string): boolean {
   return /^[\x21-\x7e]+$/.test(raw);
 }
 
@@ -80,13 +74,7 @@ export function normalizeTypeSafeBaseUrl(baseUrl: string): string {
 
 export function normalizeOpenRouterServerUrl(baseUrl: string): string {
   let trimmed = baseUrl.trim().replace(/\/+$/, "");
-  for (const suffix of [
-    "/api/alpha/decisions",
-    "/api/v1/systemone",
-    "/api/v1",
-    "/api",
-    "/v1",
-  ]) {
+  for (const suffix of ["/api/alpha/decisions", "/api/v1/systemone", "/api/v1", "/api", "/v1"]) {
     if (trimmed.endsWith(suffix)) {
       trimmed = trimmed.slice(0, trimmed.length - suffix.length);
       break;
@@ -95,9 +83,7 @@ export function normalizeOpenRouterServerUrl(baseUrl: string): string {
   return trimmed;
 }
 
-export function inspectJevConfig(
-  env: NodeJS.ProcessEnv = process.env,
-): JevConfigStatus {
+export function inspectJevConfig(env: NodeJS.ProcessEnv = process.env): JevConfigStatus {
   const rawProvider = env.JEV_PROVIDER?.trim();
   const rawApiKeyInput = env.JEV_API_KEY;
   const rawApiKey = rawApiKeyInput?.trim();
@@ -122,21 +108,22 @@ export function inspectJevConfig(
 
   const invalid: string[] = [];
   const invalidReasons: string[] = [];
+  const extraSecrets = rawApiKey ? [rawApiKey] : undefined;
 
   let provider: JevProvider | undefined;
   if (rawProvider) {
     const normalized = rawProvider.toLowerCase();
-    if ((JEV_PROVIDERS as readonly string[]).includes(normalized)) {
-      provider = normalized as JevProvider;
+    if (normalized === "typesafe" || normalized === "openrouter") {
+      provider = normalized;
     } else {
       invalid.push("JEV_PROVIDER");
       invalidReasons.push(
-        `Invalid JEV_PROVIDER value "${rawProvider}". Expected one of: ${JEV_PROVIDERS.join(", ")}.`,
+        `Invalid JEV_PROVIDER value "${redactSensitiveText(rawProvider, extraSecrets)}". Expected one of: ${JEV_PROVIDERS.join(", ")}.`,
       );
     }
   }
 
-  if (rawApiKey && !isValidApiKey(rawApiKeyInput!)) {
+  if (rawApiKey && (!rawApiKeyInput || !isValidApiKey(rawApiKeyInput))) {
     invalid.push("JEV_API_KEY");
     invalidReasons.push(
       "Invalid JEV_API_KEY. Expected printable ASCII characters without whitespace.",
@@ -146,7 +133,7 @@ export function inspectJevConfig(
   if (rawBaseUrl && !isValidBaseUrl(rawBaseUrl)) {
     invalid.push("JEV_BASE_URL");
     invalidReasons.push(
-      `Invalid JEV_BASE_URL "${rawBaseUrl}". Expected valid http:// or https:// URL.`,
+      `Invalid JEV_BASE_URL "${redactSensitiveText(rawBaseUrl, extraSecrets)}". Expected valid http:// or https:// URL.`,
     );
   }
 
@@ -156,14 +143,21 @@ export function inspectJevConfig(
     if (!Number.isSafeInteger(parsed) || parsed < 500 || parsed > 120_000) {
       invalid.push("JEV_TIMEOUT_MS");
       invalidReasons.push(
-        `Invalid JEV_TIMEOUT_MS="${rawTimeout}". Expected integer milliseconds in 500..120000.`,
+        `Invalid JEV_TIMEOUT_MS="${redactSensitiveText(rawTimeout, extraSecrets)}". Expected integer milliseconds in 500..120000.`,
       );
     } else {
       timeoutMs = parsed;
     }
   }
 
-  if (missing.length > 0 || invalid.length > 0) {
+  if (
+    missing.length > 0 ||
+    invalid.length > 0 ||
+    !provider ||
+    !rawApiKey ||
+    !rawBaseUrl ||
+    !rawModel
+  ) {
     const parts: string[] = [];
     if (missing.length > 0) {
       parts.push(`Missing required environment variables: ${missing.join(", ")}.`);
@@ -184,10 +178,10 @@ export function inspectJevConfig(
   return {
     status: "configured",
     config: {
-      provider: provider!,
-      apiKey: rawApiKey!,
-      baseUrl: rawBaseUrl!,
-      model: rawModel!,
+      provider,
+      apiKey: rawApiKey,
+      baseUrl: rawBaseUrl,
+      model: rawModel,
       timeoutMs,
       longContext,
     },

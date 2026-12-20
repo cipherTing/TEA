@@ -1,21 +1,26 @@
 import { types as utilTypes } from "node:util";
-import type {
-  DeviceError,
-  DeviceOp,
-  TargetPlatform,
-} from "../device/types.js";
-import type { PressKey } from "../params.js";
-import type { RunTraceEntryType } from "../run-dir.js";
-import type { TeaServer } from "../server.js";
+import type { DeviceOp, TargetPlatform } from "../device/types.js";
+import type { TeaError } from "../errors.js";
+import type { JevService } from "../jev/service.js";
+import type { MapCache, MapRuntimeContext } from "../map/index.js";
+import type { PressKey } from "../protocol/schemas.js";
 import type { Session } from "../session.js";
-import type { ReadinessTimingSummary, TimelineCallOp } from "../timeline.js";
 import type { ScreenshotHandleLike } from "../vision.js";
-import { TEA_METHOD_NAMES } from "../protocol/index.js";
-import type { KernelRunScope } from "./scope.js";
-
-export { TEA_METHOD_NAMES };
+import type { KernelRunScope, TraceCallContext } from "./scope.js";
 
 export const DEFAULT_UI_TREE_MIN_INTERVAL_MS = 500;
+
+/** Narrow capability port supplied by `TeaServer` (eliminates circular `server.ts` imports). */
+export interface KernelHostPort {
+  readonly sessions: {
+    getActive(): Session | null;
+    requireActive(): Session;
+  };
+  readonly maps: MapCache;
+  mapContext(): MapRuntimeContext;
+  hasJevService(): boolean;
+  getJevService(): Promise<JevService>;
+}
 
 export interface UiTreeWireMeta {
   platform: TargetPlatform;
@@ -47,55 +52,10 @@ export interface ScreenshotHandle extends ScreenshotHandleLike {
   format: string;
 }
 
-export interface InFlightCallRecord {
-  orderSeq: number;
-  method: string;
-  hostEpochMs: number;
-  args: readonly unknown[];
-  traceCtx: TraceCallContext;
-  boundSession: Session | null;
-}
-
-export type RunCallRecord =
-  | {
-      kind: "action";
-      hostEpochMs: number;
-      orderSeq: number;
-      label: string;
-      ok: boolean;
-      errorCode?: string;
-      warning?: string;
-      durationMs: number;
-    }
-  | {
-      kind: "call";
-      hostEpochMs: number;
-      orderSeq: number;
-      op: TimelineCallOp;
-      detail: string;
-      durationMs?: number;
-      readinessTiming?: ReadinessTimingSummary;
-    };
-
 export interface ExpandedWindowSummary {
   id: string;
   focused: boolean;
   type: string;
-}
-
-export interface TraceCallContext {
-  args?: unknown;
-  page?: string | null;
-  shot?: string;
-  tree?: string;
-  delayedMs?: number;
-  execStartedAtMs?: number;
-  queueWaitMs?: number;
-  result?: unknown;
-  actionLabel?: string;
-  actionWarning?: string;
-  callSummary?: string;
-  readinessTiming?: ReadinessTimingSummary;
 }
 
 export type KernelActionSpec =
@@ -106,6 +66,12 @@ export type KernelActionSpec =
   | { kind: "stop"; appId: string }
   | { kind: "open_url"; url: string };
 
+export type PreparedDragEndpoint =
+  | { kind: "coords"; coords: readonly [number, number] }
+  | { kind: "ref"; ref: string }
+  | { kind: "located"; x: number; y: number }
+  | { kind: "selector"; wiredSelector: Record<string, unknown>; selectorDesc: string };
+
 export interface ActionResult {
   dispatched: true;
   detail?: string;
@@ -113,13 +79,13 @@ export interface ActionResult {
 }
 
 export interface KernelContext {
-  readonly server: TeaServer;
+  readonly host: KernelHostPort;
   readonly activeScope: KernelRunScope | null;
   readonly uiTreeMinIntervalMs: number;
   requireSession(): Session;
   markTouched(): void;
   kernelError(
-    devErr: DeviceError,
+    devErr: TeaError,
     opName: string,
     selectorNote?: string,
     opts?: { includeInvisible?: boolean },
@@ -136,8 +102,8 @@ export interface KernelContext {
     opts?: {
       selectorNote?: string;
       includeInvisible?: boolean;
-      defaultError?: (msg: string) => DeviceError;
-      onError?: (devErr: DeviceError) => void;
+      defaultError?: (msg: string) => TeaError;
+      onError?: (devErr: TeaError) => void;
     },
   ): Promise<T>;
   ensureDisplayGeometry(session: Session): Promise<{ width: number; height: number }>;
@@ -152,6 +118,22 @@ export interface KernelContext {
   ): Promise<ActionResult>;
 }
 
+/** Shared coordinate bounds check used by both `actions.ts` and `gestures.ts`. */
+export function assertCoordRange(
+  ctx: KernelContext,
+  values: readonly number[],
+  unit: "px" | "percent" | undefined,
+  opName: string,
+): void {
+  if (unit === "percent") {
+    if (values.some((v) => v < 0 || v > 100)) {
+      throw ctx.invalidArg(opName, `${opName}: percent coordinates must be within 0..100.`);
+    }
+  } else if (values.some((v) => v < 0)) {
+    throw ctx.invalidArg(opName, `${opName}: pixel coordinates must be non-negative.`);
+  }
+}
+
 export function extractExpandedWindows(tree: string): ExpandedWindowSummary[] {
   if (!tree) return [];
   const results: ExpandedWindowSummary[] = [];
@@ -162,8 +144,8 @@ export function extractExpandedWindows(tree: string): ExpandedWindowSummary[] {
     filtered: boolean;
     hasNode: boolean;
   } | null = null;
-  const flush = () => {
-    if (current && current.id && !current.filtered && current.hasNode) {
+  const flush = (): void => {
+    if (current?.id && !current.filtered && current.hasNode) {
       results.push({ id: current.id, focused: current.focused, type: current.type });
     }
   };
@@ -269,27 +251,6 @@ export function sanitizeTraceValue(val: unknown, seen = new WeakSet<object>()): 
     return out;
   }
   return String(val);
-}
-
-export function traceTypeForMethod(method: string): RunTraceEntryType {
-  switch (method) {
-    case "getCapabilities":
-    case "listApps":
-    case "isAccessibilityReady":
-    case "uiTree":
-    case "screenshot":
-    case "waitTransient":
-    case "sleep":
-      return "observe";
-    case "fastFindByImage":
-      return "vision";
-    case "map.overview":
-    case "map.inspect":
-    case "map.route":
-      return "map";
-    default:
-      return "action";
-  }
 }
 
 export function extractLeadingBracketCode(msg: string): string | undefined {

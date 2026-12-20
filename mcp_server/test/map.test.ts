@@ -284,7 +284,7 @@ ${PROV}
     expect(badMetaGraph.audit.errors.some((e) => e.includes("invalid source_run `runs/bad`"))).toBe(true);
   });
 
-  it("audits workspace projects, enforces Model 2 tree invariants, and decodes file URIs", () => {
+  it("audits workspace projects, enforces Model 2 tree invariants, and decodes file URIs", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-map-test-"));
     try {
       const proj = path.join(tmp, "projects/demo-android");
@@ -301,26 +301,36 @@ ${PROV}
       );
       fs.writeFileSync(path.join(proj, "pages/主页/subPages/Tab.md"), "# Tab\n");
 
-      const scan = scanProjectTree(proj);
+      const scan = await scanProjectTree(proj);
       expect(scan.fsCtx.structureErrors.some((e) => e.includes("subPages"))).toBe(true);
 
       const cache = new MapCache();
-      const badOv = handleMapOverview(cache, { workspaceRoot: tmp, includeAudit: true }, {});
-      expect(Number(badOv.audit_errors)).toBeGreaterThan(0);
+      const badOv = await handleMapOverview(cache, { workspaceRoot: tmp, includeAudit: true }, {});
+      expect(badOv.initialized).toBe(true);
+      if (badOv.initialized && !("multiple" in badOv)) {
+        expect(Number(badOv.audit_errors)).toBeGreaterThan(0);
+      } else {
+        throw new Error("Expected graph overview result");
+      }
       expect(String(badOv.report)).toContain("subPages");
 
       // Remove invalid subPages/ and verify clean audit
       fs.rmSync(path.join(proj, "pages/主页/subPages"), { recursive: true, force: true });
-      const cleanOv = handleMapOverview(cache, { workspaceRoot: tmp, includeAudit: true }, {});
-      expect(cleanOv.audit_errors).toBe(0);
+      const cleanOv = await handleMapOverview(cache, { workspaceRoot: tmp, includeAudit: true }, {});
+      expect(cleanOv.initialized).toBe(true);
+      if (cleanOv.initialized && !("multiple" in cleanOv)) {
+        expect(cleanOv.audit_errors).toBe(0);
+      } else {
+        throw new Error("Expected graph overview result");
+      }
 
       // Verify handler data for tea.map.overview, tea.map.inspect, and tea.map.route
       const emptyDir = path.join(tmp, "empty-ws");
       fs.mkdirSync(emptyDir, { recursive: true });
-      const uninitOv = handleMapOverview(cache, { workspaceRoot: emptyDir }, {});
+      const uninitOv = await handleMapOverview(cache, { workspaceRoot: emptyDir }, {});
       expect(uninitOv).toMatchObject({ initialized: false });
 
-      const initOv = handleMapOverview(cache, { workspaceRoot: tmp, includeAudit: true }, {});
+      const initOv = await handleMapOverview(cache, { workspaceRoot: tmp, includeAudit: true }, {});
       expect(initOv).toMatchObject({
         initialized: true,
         project: "Demo",
@@ -333,13 +343,13 @@ ${PROV}
       expect(String(initOv.report)).toContain("project: Demo (com.demo) [projects/demo-android]");
       expect(String(initOv.report)).toContain("- dead_end_pages (1):\n  * pages/主页");
 
-      const inspected = handleMapInspect(cache, { workspaceRoot: tmp, node: "pages/主页" }, {});
+      const inspected = await handleMapInspect(cache, { workspaceRoot: tmp, node: "pages/主页" }, {});
       expect(inspected).toMatchObject({
         project: "Demo",
         app_id: "com.demo",
       });
 
-      const routed = handleMapRoute(
+      const routed = await handleMapRoute(
         cache,
         { workspaceRoot: tmp, from: "pages/主页", to: "pages/主页" },
         {},
@@ -357,14 +367,14 @@ ${PROV}
       const spaceDir = path.join(tmp, "dir 一切");
       fs.mkdirSync(spaceDir, { recursive: true });
       const encoded = `file://${encodeURI(spaceDir)}`;
-      expect(decodeFileUri(encoded)).toBe(spaceDir);
-      expect(resolveWorkspaceRoot(null, spaceDir, tmp)).toBe(fs.realpathSync(spaceDir));
+      expect(await decodeFileUri(encoded)).toBe(spaceDir);
+      expect(await resolveWorkspaceRoot(null, spaceDir, tmp)).toBe(fs.realpathSync(spaceDir));
 
       // Error and report messages must use camelCase option names (never snake_case leaks)
-      expect(() => resolveWorkspaceRoot(null, null, null)).toThrow(/workspaceRoot/);
-      expect(() => resolveWorkspaceRoot(null, null, null)).not.toThrow(/workspace_root/);
-      expect(() => resolveWorkspaceRoot(path.join(tmp, "nonexistent-dir"), null, null)).toThrow(/workspaceRoot/);
-      expect(() => resolveWorkspaceRoot(path.join(tmp, "nonexistent-dir"), null, null)).not.toThrow(/workspace_root/);
+      await expect(resolveWorkspaceRoot(null, null, null)).rejects.toThrow(/workspaceRoot/);
+      await expect(resolveWorkspaceRoot(null, null, null)).rejects.not.toThrow(/workspace_root/);
+      await expect(resolveWorkspaceRoot(path.join(tmp, "nonexistent-dir"), null, null)).rejects.toThrow(/workspaceRoot/);
+      await expect(resolveWorkspaceRoot(path.join(tmp, "nonexistent-dir"), null, null)).rejects.not.toThrow(/workspace_root/);
 
       const { docs, fsCtx } = sampleDocs();
       const filteredDocs = [...docs];
@@ -598,7 +608,7 @@ ${PROV}
     ]);
   });
 
-  it("invalidates MapCache on rapid equal-length edits and normalizes Unicode NFC keys", () => {
+  it("invalidates MapCache on rapid equal-length edits and normalizes Unicode NFC keys", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-cache-nfc-"));
     try {
       const proj = path.join(tmp, "projects/demo-android");
@@ -622,7 +632,7 @@ ${PROV}
       );
 
       const cache = new MapCache();
-      const g1 = cache.loadProject(tmp, "demo-android");
+      const g1 = await cache.loadProject(tmp, "demo-android");
       expect(g1.auditCounts()).toEqual({ errors: 0, warnings: 0 });
       expect(g1.resolveNode(`pages/${nfcCafe}`).kind).toBe("unique");
       expect(g1.nodes[g1.byId.get("pages/home")!]!.title).toBe("Title-A");
@@ -634,7 +644,7 @@ ${PROV}
       fs.writeFileSync(tmpSwap, contentB);
       fs.renameSync(tmpSwap, homePath);
 
-      const g2 = cache.loadProject(tmp, "demo-android");
+      const g2 = await cache.loadProject(tmp, "demo-android");
       expect(g2.nodes[g2.byId.get("pages/home")!]!.title).toBe("Title-B");
 
       // Rapid equal-length in-place overwrite (same inode, same byte length, updated mtimeNs/ctimeNs)
@@ -642,14 +652,14 @@ ${PROV}
       expect(Buffer.byteLength(contentC)).toBe(Buffer.byteLength(contentB));
       fs.writeFileSync(homePath, contentC);
 
-      const g3 = cache.loadProject(tmp, "demo-android");
+      const g3 = await cache.loadProject(tmp, "demo-android");
       expect(g3.nodes[g3.byId.get("pages/home")!]!.title).toBe("Title-C");
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
 
-  it("lists available projects cleanly in handleMapOverview when multiple projects exist without disambiguation", () => {
+  it("lists available projects cleanly in handleMapOverview when multiple projects exist without disambiguation", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-map-multi-"));
     try {
       const alphaDir = path.join(tmp, "projects/alpha-android");
@@ -679,7 +689,7 @@ ${PROV}
       const cache = new MapCache();
 
       // 1. Multiple projects, no project arg, no matching currentForeground -> returns project list instead of throwing
-      const multiOv = handleMapOverview(cache, { workspaceRoot: tmp }, {});
+      const multiOv = await handleMapOverview(cache, { workspaceRoot: tmp }, {});
       expect(multiOv).toMatchObject({
         initialized: true,
         multiple: true,
@@ -694,28 +704,27 @@ ${PROV}
       expect(String(multiOv.report)).toContain("gamma-android [projects/gamma-android]");
 
       // 2. Active session currentForeground matching one project's app_id still auto-selects it
-      const matchedOv = handleMapOverview(
+      const matchedOv = await handleMapOverview(
         cache,
         { workspaceRoot: tmp },
         { currentForeground: "com.alpha/.HomeActivity" },
       );
-      expect(matchedOv.multiple).toBeUndefined();
-      expect(matchedOv.project).toBe("Alpha");
-      expect(matchedOv.app_id).toBe("com.alpha");
+      expect(matchedOv).toMatchObject({ initialized: true, project: "Alpha", app_id: "com.alpha" });
+      expect("multiple" in matchedOv).toBe(false);
 
       // 3. Explicit project selects normally
-      const explicitOv = handleMapOverview(cache, { workspaceRoot: tmp, project: "beta-android" }, {});
-      expect(explicitOv.multiple).toBeUndefined();
-      expect(explicitOv.project).toBe("Beta");
+      const explicitOv = await handleMapOverview(cache, { workspaceRoot: tmp, project: "beta-android" }, {});
+      expect(explicitOv).toMatchObject({ initialized: true, project: "Beta" });
+      expect("multiple" in explicitOv).toBe(false);
 
       // 4. map.inspect without project still requires disambiguation
-      expect(() => handleMapInspect(cache, { workspaceRoot: tmp, query: "Home" }, {})).toThrow();
+      await expect(handleMapInspect(cache, { workspaceRoot: tmp, query: "Home" }, {})).rejects.toThrow();
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
 
-  it("disambiguates -android and -ios projects sharing the same app_id via activePlatform", () => {
+  it("disambiguates -android and -ios projects sharing the same app_id via activePlatform", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-map-platform-"));
     try {
       const androidDir = path.join(tmp, "projects/shop-android");
@@ -743,32 +752,38 @@ ${PROV}
       const cache = new MapCache();
 
       for (const iosVariant of ["ios-simulator", "ios-device"] as const) {
-        const iosOv = handleMapOverview(
+        const iosOv = await handleMapOverview(
           cache,
           { workspaceRoot: tmp },
           { activePlatform: iosVariant, currentForeground: "com.example.shop" },
         );
-        expect(iosOv.multiple).toBeUndefined();
-        expect(iosOv.project).toBe("Shop iOS");
-        expect(iosOv.project_dir).toBe("projects/shop-ios");
+        expect(iosOv).toMatchObject({
+          initialized: true,
+          project: "Shop iOS",
+          project_dir: "projects/shop-ios",
+        });
+        expect("multiple" in iosOv).toBe(false);
       }
 
-      const androidOv = handleMapOverview(
+      const androidOv = await handleMapOverview(
         cache,
         { workspaceRoot: tmp },
         { activePlatform: "android", currentForeground: "com.example.shop/.MainActivity" },
       );
-      expect(androidOv.multiple).toBeUndefined();
-      expect(androidOv.project).toBe("Shop Android");
-      expect(androidOv.project_dir).toBe("projects/shop-android");
+      expect(androidOv).toMatchObject({
+        initialized: true,
+        project: "Shop Android",
+        project_dir: "projects/shop-android",
+      });
+      expect("multiple" in androidOv).toBe(false);
 
       // Without activePlatform, shared app_id still reports multiple projects cleanly
-      const ambOv = handleMapOverview(
+      const ambOv = await handleMapOverview(
         cache,
         { workspaceRoot: tmp },
         { currentForeground: "com.example.shop/.MainActivity" },
       );
-      expect(ambOv.multiple).toBe(true);
+      expect(ambOv).toMatchObject({ initialized: true, multiple: true });
 
       // Single -android project matching app_id must NOT auto-select into an active iOS session when other projects exist
       fs.rmSync(iosDir, { recursive: true, force: true });
@@ -783,20 +798,20 @@ ${PROV}
         `---\n${PROV}\n---\n# Other Home\n## UI Layout\n<div>o</div>\n## Capabilities\n- o\n## Navigation\n- 无\n`,
       );
       for (const iosVariant of ["ios-simulator", "ios-device"] as const) {
-        const mismatchOv = handleMapOverview(
+        const mismatchOv = await handleMapOverview(
           cache,
           { workspaceRoot: tmp },
           { activePlatform: iosVariant, currentForeground: "com.example.shop" },
         );
-        expect(mismatchOv.multiple).toBe(true);
-        expect(mismatchOv.project).toBeUndefined();
+        expect(mismatchOv).toMatchObject({ initialized: true, multiple: true });
+        expect("project" in mismatchOv).toBe(false);
       }
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
 
-  it("enforces -android / -ios project directory suffix parity with check_archive.py", () => {
+  it("enforces -android / -ios project directory suffix parity with check_archive.py", async () => {
     expect(isValidProjectDirName("demo-android")).toBe(true);
     expect(isValidProjectDirName("demo-ios")).toBe(true);
     expect(isValidProjectDirName("示例应用-android")).toBe(true);
@@ -864,22 +879,22 @@ ${PROV}
 
       const cache = new MapCache();
 
-      const missingOv = handleMapOverview(
+      const missingOv = await handleMapOverview(
         cache,
         { workspaceRoot: tmp, project: "demo", includeAudit: true },
         {},
       );
-      expect(missingOv.audit_errors).toBe(1);
+      expect(missingOv).toMatchObject({ initialized: true, audit_errors: 1 });
       expect(String(missingOv.report)).toContain(projectDirNameError("demo"));
       expect(String(missingOv.report)).not.toContain("OS family");
 
       for (const badName of ["demo-ios-simulator", "demo-ios-device"] as const) {
-        const variantOv = handleMapOverview(
+        const variantOv = await handleMapOverview(
           cache,
           { workspaceRoot: tmp, project: badName, includeAudit: true },
           {},
         );
-        expect(variantOv.audit_errors).toBe(1);
+        expect(variantOv).toMatchObject({ initialized: true, audit_errors: 1 });
         expect(String(variantOv.report)).toContain(projectDirNameError(badName));
         expect(String(variantOv.report)).toContain("OS family");
         expect(String(variantOv.report)).toContain("projects/<project>-ios");
@@ -889,7 +904,7 @@ ${PROV}
     }
   });
 
-  it("ignores stray platform: keys in index.md and infers platform strictly from directory suffix", () => {
+  it("ignores stray platform: keys in index.md and infers platform strictly from directory suffix", async () => {
     const parsed = parseFrontmatter(
       ["---", "name: Shop", "app_id: com.example.shop", "platform: ios", "---", "# Shop"],
       "index.md",
@@ -924,24 +939,30 @@ ${PROV}
 
       const cache = new MapCache();
 
-      const androidOv = handleMapOverview(
+      const androidOv = await handleMapOverview(
         cache,
         { workspaceRoot: tmp },
         { activePlatform: "android", currentForeground: "com.example.shop/.MainActivity" },
       );
-      expect(androidOv.multiple).toBeUndefined();
-      expect(androidOv.project).toBe("Shop Android");
-      expect(androidOv.project_dir).toBe("projects/shop-android");
+      expect(androidOv).toMatchObject({
+        initialized: true,
+        project: "Shop Android",
+        project_dir: "projects/shop-android",
+      });
+      expect("multiple" in androidOv).toBe(false);
 
       for (const iosVariant of ["ios-simulator", "ios-device"] as const) {
-        const iosOv = handleMapOverview(
+        const iosOv = await handleMapOverview(
           cache,
           { workspaceRoot: tmp },
           { activePlatform: iosVariant, currentForeground: "com.example.shop" },
         );
-        expect(iosOv.multiple).toBeUndefined();
-        expect(iosOv.project).toBe("Shop iOS");
-        expect(iosOv.project_dir).toBe("projects/shop-ios");
+        expect(iosOv).toMatchObject({
+          initialized: true,
+          project: "Shop iOS",
+          project_dir: "projects/shop-ios",
+        });
+        expect("multiple" in iosOv).toBe(false);
       }
 
       // 2. Stray platform: in suffixless directories must NOT synthesize a platform for disambiguation
@@ -959,19 +980,19 @@ ${PROV}
         "---\nname: Shop B\napp_id: com.example.shop\nplatform: ios\n---\n# Shop B\n- [[pages/home]]\n",
       );
 
-      const ambOv = handleMapOverview(
+      const ambOv = await handleMapOverview(
         cache,
         { workspaceRoot: wsNoSuffix },
         { activePlatform: "ios-simulator", currentForeground: "com.example.shop" },
       );
-      expect(ambOv.multiple).toBe(true);
-      expect(ambOv.project).toBeUndefined();
+      expect(ambOv).toMatchObject({ initialized: true, multiple: true });
+      expect("project" in ambOv).toBe(false);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
 
-  it("warns on unexpected archive files/directories without polluting domain_count or causing errors", () => {
+  it("warns on unexpected archive files/directories without polluting domain_count or causing errors", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-map-unexpected-"));
     try {
       const proj = path.join(tmp, "projects/demo-ios");
@@ -997,9 +1018,8 @@ ${PROV}
       fs.writeFileSync(path.join(proj, ".DS_Store"), "hidden");
 
       const cache = new MapCache();
-      const ov = handleMapOverview(cache, { workspaceRoot: tmp, includeAudit: true }, {});
-      expect(ov.audit_errors).toBe(0);
-      expect(ov.domain_count).toBe(0);
+      const ov = await handleMapOverview(cache, { workspaceRoot: tmp, includeAudit: true }, {});
+      expect(ov).toMatchObject({ initialized: true, audit_errors: 0, domain_count: 0 });
       expect(String(ov.report)).toContain("draft.md unexpected file in project archive (suspected misplaced artifact");
       expect(String(ov.report)).toContain("scratch.txt unexpected file in project archive");
       expect(String(ov.report)).toContain("tmp_dir/ unexpected directory in project archive");

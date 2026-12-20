@@ -1,9 +1,12 @@
-import { isIosPlatform, type TargetPlatform } from "./device/types.js";
-import type { TeaServer } from "./server.js";
+import { isIosPlatform, type TargetPlatform } from "./protocol/schemas.js";
+
+export interface ApiReferencePort {
+  hasJevService(): boolean;
+}
 
 /**
  * Compact top-level instructions returned during MCP initialization.
- * Strictly capped at <= 600 characters and kept platform-neutral.
+ * Strictly capped at <= 600 bytes and kept platform-neutral.
  */
 export const SERVER_INSTRUCTIONS =
   "Mobile UI testing server with 4 tools. " +
@@ -23,8 +26,8 @@ function buildCoreSection(platform: TargetPlatform, visionConfigured: boolean): 
     ? "`uiTree()` always emits `[window id=w... type=<app|system|...> layer=N bounds=[x1,y1][x2,y2] focused? filtered?]` headers in descending Z-order."
     : "Multi-window or `windows`-filtered `uiTree()` dumps emit `[window id=w... type=<app|ime|system|...> layer=N bounds=[x1,y1][x2,y2] focused? filtered?]` headers in descending Z-order.";
   const transientScope = isIos
-    ? "OS-level system notification banners (`kind: \"notification\"`)"
-    : "OS-level system toasts and notifications (`kind: \"toast\" | \"notification\"`)";
+    ? 'OS-level system notification banners (`kind: "notification"`)'
+    : 'OS-level system toasts and notifications (`kind: "toast" | "notification"`)';
   const simKeyboardField =
     platform === "ios-simulator" ? " hardwareKeyboardConnected?: boolean | null;" : "";
 
@@ -60,7 +63,7 @@ type Rect = { left: number; top: number; right: number; bottom: number; unit?: "
 
 // Introspection & timing (getCapabilities works before preflight)
 tea.getCapabilities(): Promise<{
-  platform: string | null; activeSession: boolean; helperReachable: boolean; ${currentFgField}: string | null;
+  platform: string | null; activeSession: boolean; helperReachable: boolean; ${currentFgField}?: string | null;
   runDir: string | null; visionConfigured: boolean; supportedKeys: string[];
   supportsAppEntry: boolean; supportsInputAppend: boolean; supportsElementRef: boolean;${simKeyboardField} methods: string[];
 }>
@@ -108,14 +111,14 @@ tea.drag(
   from: Target,
   to: Target,
   opts?: {
-    unit?: "px" | "percent"; holdStartMs?: number; durationMs?: number; holdEndMs?: number; // defaults 400 / 450 / 150
+    unit?: "px" | "percent"; holdStartMs?: number /* 0..5000, default 400 */; durationMs?: number /* 50..3000, default 450 */; holdEndMs?: number /* 0..2000, default 150 */;
     includeSystemUi?: boolean; fromOffset?: [number, number]; toOffset?: [number, number];
   },
 ): Promise<ActionResult> // press-hold-move-hold-release (reorder handles, sliders, drag-and-drop)
 
 // App Map queries (work before preflight)
 tea.map.overview(opts?: { workspaceRoot?: string; project?: string; root?: string; maxDepth?: number; includeAudit?: boolean }): Promise<{ initialized: boolean; multiple?: boolean; projects?: Array<{ project: string; project_dir: string; app_id?: string }>; report: string; project?: string; project_dir?: string; page_count?: number; feature_count?: number; domain_count?: number; audit_errors?: number; audit_warnings?: number }>
-tea.map.inspect(opts: { workspaceRoot?: string; project?: string; node?: string; query?: string; route?: "page" | "layout" | "branch" | "modal" | "external"; kind?: "panel" | "section" | "overlay"; depth?: number; direction?: "in" | "out" | "both"; edgeTypes?: Array<"parent" | "nav" | "lateral" | "back" | "feature" | "domain" | "embed" | "index">; limit?: number }): Promise<{ project: string; app_id?: string; report: string }> // node excludes query/route/kind; route excludes kind
+tea.map.inspect(opts?: { workspaceRoot?: string; project?: string; node?: string; query?: string; route?: "page" | "layout" | "branch" | "modal" | "external"; kind?: "panel" | "section" | "overlay"; depth?: number; direction?: "in" | "out" | "both"; edgeTypes?: Array<"parent" | "nav" | "lateral" | "back" | "feature" | "domain" | "embed" | "index">; limit?: number }): Promise<{ project: string; app_id?: string; report: string }> // node excludes query/route/kind; route excludes kind
 tea.map.route(opts: { workspaceRoot?: string; project?: string; from: string; to: string; maxHops?: number; alternatives?: number; exclude?: string[] }): Promise<{ project: string; found?: boolean; already_at?: boolean; routes?: unknown[]; report: string }>
 \`\`\`
 
@@ -154,9 +157,9 @@ function buildIosPlatformSection(platform: IosPlatformVariant): string {
           "- **Simulator keyboard**: `tea.getCapabilities().hardwareKeyboardConnected` reports live hardware keyboard state.",
         ]),
     '- **Identifiers & `app`**: `appId` = bundle ID; `matchType` = element type (e.g. `"Button"`, `"TextField"`). `uiTree()` nodes also expose `.value`.',
-    '- **Cold-start readiness**: `openApp(appId)` dispatches launch only. Poll `tea.isAccessibilityReady(appId?)` (does not trigger 500ms `uiTree` throttle) until `ready === true` before `uiTree()` / selector / ref calls; if the first `uiTree()` is an empty launch shell, poll briefly for content.',
+    "- **Cold-start readiness**: `openApp(appId)` dispatches launch only. Poll `tea.isAccessibilityReady(appId?)` (does not trigger 500ms `uiTree` throttle) until `ready === true` before `uiTree()` / selector / ref calls; if the first `uiTree()` is an empty launch shell, poll briefly for content.",
     '- **`typeText`, paste & keys**: `typeText(text)` types into the focused field (`""` and `append` rejected; clear via clear button or `pressKey("backspace", { count })`). To paste after `setClipboard(text)`, tap or `longPress: true` the field, tap Paste (allow `Allow Paste` prompt if shown). `pressKey` supports `"home" | "enter" | "backspace"`.',
-    '- **Toasts & diagnostics**: `waitTransient` monitors OS notification banners only (in-app custom toasts appear in `uiTree()`). `.ips` Crash/Watchdog reports write `runs/<id>/logs/` and emit `<system-reminder>`.',
+    "- **Toasts & diagnostics**: `waitTransient` monitors OS notification banners only (in-app custom toasts appear in `uiTree()`). `.ips` Crash/Watchdog reports write `runs/<id>/logs/` and emit `<system-reminder>`.",
   ];
   return `
 ## Platform Specification: iOS (\`platform: "${platform}"\`)
@@ -184,7 +187,7 @@ const VISION_CONFIGURED_GUIDANCE = `
 - Runs in **<1s** with zero raw-image context cost. Use for custom-drawn/unlabeled controls or transient HUDs (pass result directly to \`tea.click(found)\` / \`tea.drag\`). Do not use when UI tree already has a clear ref/selector, or to blind-retry \`present: false\` / \`refused: true\` (escalate with \`inspect(shot)\`).
 \`\`\`ts
 tea.fastFindByImage(shot: ScreenshotHandle, target: string /* concise positive English */, opts?: { minPresenceProbability?: number /* 0.01..1.0, default 0.75 */ }): Promise<FastFindResult>
-tea.fastFindByImage(opts: { shot: ScreenshotHandle; target?: string; targets?: Record<string, string> /* 1..8 parallel */; minPresenceProbability?: number }): Promise<FastFindResult | Record<string, FastFindResult>>
+tea.fastFindByImage(opts: { shot: ScreenshotHandle; target?: string; targets?: Record<string, string | { target: string; minPresenceProbability?: number }> /* 1..8 parallel */; minPresenceProbability?: number }): Promise<FastFindResult | Record<string, FastFindResult>>
 type FastFindResult =
   | { ok: true; kind: "locate"; present: boolean; presenceProbability: number; confidence?: number; box?: { left: number; top: number; right: number; bottom: number }; center?: { x: number; y: number }; expectedWidth?: number; expectedHeight?: number; description?: string }
   | { ok: false; kind: "locate"; refused: true; error: string };
@@ -243,7 +246,7 @@ function buildMismatchNotice(
 }
 
 export function buildApiReference(
-  server: TeaServer,
+  server: ApiReferencePort,
   platform: TargetPlatform,
   opts?: { requestedPlatform?: TargetPlatform },
 ): string {
@@ -254,9 +257,7 @@ export function buildApiReference(
       : "";
   const corePart = buildCoreSection(platform, visionConfigured);
   const platformPart = PLATFORM_GUIDANCE[platform];
-  const visionPart = visionConfigured
-    ? VISION_CONFIGURED_GUIDANCE
-    : VISION_UNCONFIGURED_GUIDANCE;
+  const visionPart = visionConfigured ? VISION_CONFIGURED_GUIDANCE : VISION_UNCONFIGURED_GUIDANCE;
   const patternsPart = buildOrchestrationPatterns(platform, visionConfigured);
   return `${mismatchNotice}${corePart}${platformPart}${visionPart}${patternsPart}`.trim();
 }

@@ -1,34 +1,48 @@
-import { DeviceError, HOLD_MS, isIosPlatform } from "../device/types.js";
-import { PressKeySchema, describeCriteria, wireCriteria } from "../params.js";
+import { HOLD_MS, isIosPlatform } from "../device/types.js";
+import { TeaError } from "../errors.js";
+import { describeCriteria, PressKeySchema, wireCriteria } from "../params.js";
 import {
   ActionTargetSchema,
   CoordClickOptionsSchema,
   CoordTupleSchema,
   ElementRefSchema,
+  formatZodError,
   PressKeyArgsSchema,
+  parseOrThrow,
   RefClickOptionsSchema,
   SelectorClickOptionsSchema,
   SelectorSchema,
   SetClipboardArgsSchema,
   TypeTextArgsSchema,
-  formatZodError,
 } from "../protocol/index.js";
 import type { Session } from "../session.js";
 import { extractLocateClickTarget } from "../vision.js";
-import { KernelContext, TraceCallContext, sanitizeTraceValue } from "./types.js";
+import type { TraceCallContext } from "./scope.js";
+import { assertCoordRange, type KernelContext, sanitizeTraceValue } from "./types.js";
 
-export function assertCoordRange(
+function parseArgOrThrow<T>(
   ctx: KernelContext,
-  values: readonly number[],
-  unit: "px" | "percent" | undefined,
+  schema: {
+    safeParse: (
+      v: unknown,
+    ) => { success: true; data: T } | { success: false; error: import("zod/v4").ZodError };
+  },
+  raw: unknown,
   opName: string,
-): void {
-  if (unit === "percent") {
-    if (values.some((v) => v < 0 || v > 100)) {
-      throw ctx.invalidArg(opName, `${opName}: percent coordinates must be within 0..100.`);
+): T {
+  try {
+    return parseOrThrow(schema as import("zod/v4").ZodType<T>, raw, opName);
+  } catch (err) {
+    if (err instanceof TeaError) {
+      throw ctx.kernelError(err, opName);
     }
-  } else if (values.some((v) => v < 0)) {
-    throw ctx.invalidArg(opName, `${opName}: pixel coordinates must be non-negative.`);
+    throw err;
+  }
+}
+
+function throwIfCancelled(signal: AbortSignal | undefined, session: Session): void {
+  if (signal?.aborted || session.closed) {
+    throw TeaError.cancelled("Operation cancelled because the run or session ended.");
   }
 }
 
@@ -45,11 +59,7 @@ async function dispatchCoordinateClick(
   },
   traceCtx?: TraceCallContext,
 ) {
-  const parsedOpts = CoordClickOptionsSchema.safeParse(rawOpts ?? {});
-  if (!parsedOpts.success) {
-    throw ctx.invalidArg("click", formatZodError(rawOpts ?? {}, parsedOpts.error, "click"));
-  }
-  const opts = parsedOpts.data;
+  const opts = parseArgOrThrow(ctx, CoordClickOptionsSchema, rawOpts ?? {}, "click");
   const unit = opts.unit;
   assertCoordRange(ctx, [x, y], unit, "click");
 
@@ -76,7 +86,8 @@ async function dispatchCoordinateClick(
 
   const coordText = `${Math.round(x * 100) / 100},${Math.round(y * 100) / 100}${unit === "percent" ? "%" : ""}`;
   const rawDesc = opts.description ?? visionDefaults?.description;
-  const description = rawDesc && rawDesc.trim().length > 0 ? rawDesc.trim() : `point (${coordText})`;
+  const description =
+    rawDesc && rawDesc.trim().length > 0 ? rawDesc.trim() : `point (${coordText})`;
   const label = `${longPress ? "longPress" : "click"}(${coordText})`;
 
   if (traceCtx) {
@@ -88,31 +99,35 @@ async function dispatchCoordinateClick(
     };
   }
 
-  return ctx.serializeSession(session, async () => {
-    const out = await ctx.runAction(
-      session,
-      "click",
-      label,
-      {
-        kind: "device",
-        op: "click_screen",
-        body: {
-          x,
-          y,
-          ...(unit ? { unit } : {}),
-          description,
-          ...(resolvedDurationMs !== undefined ? { duration_ms: resolvedDurationMs } : {}),
-          ...(expectedWidth !== undefined && expectedHeight !== undefined
-            ? { expected_width: expectedWidth, expected_height: expectedHeight }
-            : {}),
+  const signal = ctx.activeScope?.signal;
+  return ctx.serializeSession(
+    session,
+    () => {
+      throwIfCancelled(signal, session);
+      return ctx.runAction(
+        session,
+        "click",
+        label,
+        {
+          kind: "device",
+          op: "click_screen",
+          body: {
+            x,
+            y,
+            ...(unit ? { unit } : {}),
+            description,
+            ...(resolvedDurationMs !== undefined ? { duration_ms: resolvedDurationMs } : {}),
+            ...(expectedWidth !== undefined && expectedHeight !== undefined
+              ? { expected_width: expectedWidth, expected_height: expectedHeight }
+              : {}),
+          },
         },
-      },
-      description,
-      traceCtx,
-    );
-    if (traceCtx) traceCtx.result = sanitizeTraceValue(out);
-    return out;
-  }, traceCtx);
+        description,
+        traceCtx,
+      );
+    },
+    traceCtx,
+  );
 }
 
 export async function executeClick(
@@ -126,15 +141,12 @@ export async function executeClick(
 
   // 1. Coordinate tuple: tea.click([x, y], opts?)
   if (Array.isArray(rawTarget)) {
-    const parsed = CoordTupleSchema.safeParse(rawTarget);
-    if (!parsed.success) {
-      throw ctx.invalidArg("click", formatZodError(rawTarget, parsed.error, "click"));
-    }
+    const coords = parseArgOrThrow(ctx, CoordTupleSchema, rawTarget, "click");
     return dispatchCoordinateClick(
       ctx,
       session,
-      parsed.data[0],
-      parsed.data[1],
+      coords[0],
+      coords[1],
       rawOpts,
       undefined,
       traceCtx,
@@ -144,18 +156,13 @@ export async function executeClick(
   // 2. Component short-hash ref: tea.click("@7k2mpq", opts?)
   if (typeof rawTarget === "string") {
     if (!session.provider.capabilities().supportsElementRef) {
-      throw ctx.invalidArg("click", `Element ref targeting is not supported on ${session.platform}.`);
+      throw ctx.invalidArg(
+        "click",
+        `Element ref targeting is not supported on ${session.platform}.`,
+      );
     }
-    const parsedRef = ElementRefSchema.safeParse(rawTarget);
-    if (!parsedRef.success) {
-      throw ctx.invalidArg("click", formatZodError(rawTarget, parsedRef.error, "click"));
-    }
-    const parsedOpts = RefClickOptionsSchema.safeParse(rawOpts ?? {});
-    if (!parsedOpts.success) {
-      throw ctx.invalidArg("click", formatZodError(rawOpts ?? {}, parsedOpts.error, "click"));
-    }
-    const ref = parsedRef.data;
-    const opts = parsedOpts.data;
+    const ref = parseArgOrThrow(ctx, ElementRefSchema, rawTarget, "click");
+    const opts = parseArgOrThrow(ctx, RefClickOptionsSchema, rawOpts ?? {}, "click");
     const longPress = opts.longPress ?? false;
     const timeoutMs = opts.timeoutMs ?? 0;
     const offset = opts.offset;
@@ -173,27 +180,31 @@ export async function executeClick(
       };
     }
 
-    return ctx.serializeSession(session, async () => {
-      const out = await ctx.runAction(
-        session,
-        "click",
-        label,
-        {
-          kind: "device",
-          op,
-          body: {
-            ref,
-            timeout_ms: timeoutMs,
-            ...(longPress ? { duration_ms: Math.round(opts.durationMs ?? HOLD_MS) } : {}),
-            ...(hasNonZeroOffset ? { offset_x: offset[0], offset_y: offset[1] } : {}),
+    const signal = ctx.activeScope?.signal;
+    return ctx.serializeSession(
+      session,
+      () => {
+        throwIfCancelled(signal, session);
+        return ctx.runAction(
+          session,
+          "click",
+          label,
+          {
+            kind: "device",
+            op,
+            body: {
+              ref,
+              timeout_ms: timeoutMs,
+              ...(longPress ? { duration_ms: Math.round(opts.durationMs ?? HOLD_MS) } : {}),
+              ...(hasNonZeroOffset ? { offset_x: offset[0], offset_y: offset[1] } : {}),
+            },
           },
-        },
-        ref,
-        traceCtx,
-      );
-      if (traceCtx) traceCtx.result = sanitizeTraceValue(out);
-      return out;
-    }, traceCtx);
+          ref,
+          traceCtx,
+        );
+      },
+      traceCtx,
+    );
   }
 
   // 3. Vision locate output OR Selector object
@@ -204,9 +215,12 @@ export async function executeClick(
       located = extractLocateClickTarget(obj);
     } catch (err) {
       const devErr =
-        err instanceof DeviceError
+        err instanceof TeaError
           ? err
-          : DeviceError.failure("vision_target_not_found", err instanceof Error ? err.message : String(err));
+          : TeaError.failure(
+              "vision_target_not_found",
+              err instanceof Error ? err.message : String(err),
+            );
       throw ctx.kernelError(devErr, "click");
     }
     if (located) {
@@ -230,12 +244,9 @@ export async function executeClick(
       const hasUnknownKeys = parsedSel.error.issues.some((i) => i.code === "unrecognized_keys");
       const msg = formatZodError(obj, parsedSel.error, "click");
       if (hasUnknownKeys) throw ctx.invalidArg("click", msg);
-      throw ctx.kernelError(new DeviceError("command", "invalid_selector", msg), "click");
+      throw ctx.kernelError(TeaError.failure("invalid_selector", msg), "click");
     }
-    const parsedOpts = SelectorClickOptionsSchema.safeParse(rawOpts ?? {});
-    if (!parsedOpts.success) {
-      throw ctx.invalidArg("click", formatZodError(rawOpts ?? {}, parsedOpts.error, "click"));
-    }
+    const opts = parseArgOrThrow(ctx, SelectorClickOptionsSchema, rawOpts ?? {}, "click");
 
     const criteria = parsedSel.data;
     const desc = describeCriteria(criteria);
@@ -244,13 +255,12 @@ export async function executeClick(
       wired = wireCriteria(criteria);
     } catch (err) {
       throw ctx.kernelError(
-        new DeviceError("command", "invalid_selector", err instanceof Error ? err.message : String(err)),
+        TeaError.failure("invalid_selector", err instanceof Error ? err.message : String(err)),
         "click",
         desc,
       );
     }
 
-    const opts = parsedOpts.data;
     const includeSystemUi = opts.includeSystemUi ?? false;
     const longPress = opts.longPress ?? false;
     const timeoutMs = opts.timeoutMs ?? 0;
@@ -270,27 +280,31 @@ export async function executeClick(
       };
     }
 
-    return ctx.serializeSession(session, async () => {
-      const out = await ctx.runAction(
-        session,
-        "click",
-        label,
-        {
-          kind: "device",
-          op,
-          body: {
-            selector: { ...wired, include_system_ui: includeSystemUi },
-            timeout_ms: timeoutMs,
-            ...(longPress ? { duration_ms: Math.round(opts.durationMs ?? HOLD_MS) } : {}),
-            ...(hasNonZeroOffset ? { offset_x: offset[0], offset_y: offset[1] } : {}),
+    const signal = ctx.activeScope?.signal;
+    return ctx.serializeSession(
+      session,
+      () => {
+        throwIfCancelled(signal, session);
+        return ctx.runAction(
+          session,
+          "click",
+          label,
+          {
+            kind: "device",
+            op,
+            body: {
+              selector: { ...wired, include_system_ui: includeSystemUi },
+              timeout_ms: timeoutMs,
+              ...(longPress ? { duration_ms: Math.round(opts.durationMs ?? HOLD_MS) } : {}),
+              ...(hasNonZeroOffset ? { offset_x: offset[0], offset_y: offset[1] } : {}),
+            },
           },
-        },
-        desc,
-        traceCtx,
-      );
-      if (traceCtx) traceCtx.result = sanitizeTraceValue(out);
-      return out;
-    }, traceCtx);
+          desc,
+          traceCtx,
+        );
+      },
+      traceCtx,
+    );
   }
 
   const fallback = ActionTargetSchema.safeParse(rawTarget);
@@ -312,11 +326,7 @@ export async function executeTypeText(
   ctx.markTouched();
   const caps = session.provider.capabilities();
 
-  const parsed = TypeTextArgsSchema.safeParse([rawText, rawOpts]);
-  if (!parsed.success) {
-    throw ctx.invalidArg("typeText", formatZodError([rawText, rawOpts], parsed.error, "typeText"));
-  }
-  const [text, opts] = parsed.data;
+  const [text, opts] = parseArgOrThrow(ctx, TypeTextArgsSchema, [rawText, rawOpts], "typeText");
   if (!caps.supportsInputAppend && opts?.append !== undefined) {
     throw ctx.invalidArg(
       "typeText",
@@ -335,22 +345,26 @@ export async function executeTypeText(
     traceCtx.args = { text, ...(caps.supportsInputAppend ? { append } : {}) };
   }
 
-  return ctx.serializeSession(session, async () => {
-    const out = await ctx.runAction(
-      session,
-      "typeText",
-      `typeText(${JSON.stringify(text)})`,
-      {
-        kind: "device",
-        op: "type_text",
-        body: { text, ...(caps.supportsInputAppend ? { append } : {}) },
-      },
-      undefined,
-      traceCtx,
-    );
-    if (traceCtx) traceCtx.result = sanitizeTraceValue(out);
-    return out;
-  }, traceCtx);
+  const signal = ctx.activeScope?.signal;
+  return ctx.serializeSession(
+    session,
+    () => {
+      throwIfCancelled(signal, session);
+      return ctx.runAction(
+        session,
+        "typeText",
+        `typeText(${JSON.stringify(text)})`,
+        {
+          kind: "device",
+          op: "type_text",
+          body: { text, ...(caps.supportsInputAppend ? { append } : {}) },
+        },
+        undefined,
+        traceCtx,
+      );
+    },
+    traceCtx,
+  );
 }
 
 export async function executeSetClipboard(
@@ -361,25 +375,25 @@ export async function executeSetClipboard(
   const session = ctx.requireSession();
   ctx.markTouched();
 
-  const parsed = SetClipboardArgsSchema.safeParse([rawText]);
-  if (!parsed.success) {
-    throw ctx.invalidArg("setClipboard", formatZodError([rawText], parsed.error, "setClipboard"));
-  }
-  const [text] = parsed.data;
+  const [text] = parseArgOrThrow(ctx, SetClipboardArgsSchema, [rawText], "setClipboard");
   if (traceCtx) traceCtx.args = { text };
 
-  return ctx.serializeSession(session, async () => {
-    const out = await ctx.runAction(
-      session,
-      "setClipboard",
-      `setClipboard(${JSON.stringify(text)})`,
-      { kind: "set_clipboard", text },
-      undefined,
-      traceCtx,
-    );
-    if (traceCtx) traceCtx.result = sanitizeTraceValue(out);
-    return out;
-  }, traceCtx);
+  const signal = ctx.activeScope?.signal;
+  return ctx.serializeSession(
+    session,
+    () => {
+      throwIfCancelled(signal, session);
+      return ctx.runAction(
+        session,
+        "setClipboard",
+        `setClipboard(${JSON.stringify(text)})`,
+        { kind: "set_clipboard", text },
+        undefined,
+        traceCtx,
+      );
+    },
+    traceCtx,
+  );
 }
 
 export async function executePressKey(
@@ -399,18 +413,19 @@ export async function executePressKey(
       `pressKey: [0]: Invalid key ${JSON.stringify(rawKey)}; supported keys on ${session.platform}: ${supportedKeys.join(", ") || "(none)"}.`,
     );
   }
-  const optsCheck = PressKeyArgsSchema.safeParse([keyParsed.data, rawOpts]);
-  if (!optsCheck.success) {
-    throw ctx.invalidArg("pressKey", formatZodError([keyParsed.data, rawOpts], optsCheck.error, "pressKey"));
-  }
-  const [key, opts] = optsCheck.data;
+  const [key, opts] = parseArgOrThrow(
+    ctx,
+    PressKeyArgsSchema,
+    [keyParsed.data, rawOpts],
+    "pressKey",
+  );
   const count = opts?.count ?? 1;
   const label = count > 1 ? `pressKey(${key}, count=${count})` : `pressKey(${key})`;
   if (traceCtx) traceCtx.args = { key, count };
 
   if (!supportedKeys.includes(key)) {
     throw ctx.kernelError(
-      DeviceError.failure(
+      TeaError.failure(
         "unsupported_key",
         `Key ${JSON.stringify(key)} is not supported on ${session.platform}. Supported keys: ${supportedKeys.join(", ") || "(none)"}.`,
       ),
@@ -418,16 +433,20 @@ export async function executePressKey(
     );
   }
 
-  return ctx.serializeSession(session, async () => {
-    const out = await ctx.runAction(
-      session,
-      "pressKey",
-      label,
-      { kind: "press_key", key, count },
-      undefined,
-      traceCtx,
-    );
-    if (traceCtx) traceCtx.result = sanitizeTraceValue(out);
-    return out;
-  }, traceCtx);
+  const signal = ctx.activeScope?.signal;
+  return ctx.serializeSession(
+    session,
+    () => {
+      throwIfCancelled(signal, session);
+      return ctx.runAction(
+        session,
+        "pressKey",
+        label,
+        { kind: "press_key", key, count },
+        undefined,
+        traceCtx,
+      );
+    },
+    traceCtx,
+  );
 }

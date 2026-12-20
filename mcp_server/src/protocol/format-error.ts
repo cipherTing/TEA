@@ -1,5 +1,6 @@
-import { z } from "zod/v4";
-import { DeviceError } from "../device/types.js";
+import type { z } from "zod/v4";
+import { isPlainObject } from "../abort.js";
+import { type FailureCode, TeaError } from "../errors.js";
 
 type AnyIssue = z.core.$ZodIssue;
 
@@ -14,19 +15,17 @@ function getAtPath(root: unknown, issuePath: readonly PropertyKey[]): unknown {
   return cur;
 }
 
-function isPlainObject(val: unknown): val is Record<string, unknown> {
-  return val !== null && typeof val === "object" && !Array.isArray(val);
-}
-
-function runtimeTypeMatchesExpected(value: unknown, expected: unknown): boolean {
-  if (typeof expected !== "string") return false;
+function runtimeTypeMatchesExpected(value: unknown, expected: string): boolean {
   switch (expected) {
     case "array":
+    case "tuple":
       return Array.isArray(value);
     case "string":
       return typeof value === "string";
     case "number":
       return typeof value === "number";
+    case "int":
+      return typeof value === "number" && Number.isFinite(value);
     case "boolean":
       return typeof value === "boolean";
     case "object":
@@ -39,6 +38,15 @@ function runtimeTypeMatchesExpected(value: unknown, expected: unknown): boolean 
     default:
       return false;
   }
+}
+
+function runtimeTypeMatchesLiteralValues(value: unknown, values: readonly unknown[]): boolean {
+  const actualType = value === null ? "null" : Array.isArray(value) ? "array" : typeof value;
+  return values.some((candidate) => {
+    const candidateType =
+      candidate === null ? "null" : Array.isArray(candidate) ? "array" : typeof candidate;
+    return candidateType === actualType;
+  });
 }
 
 /**
@@ -56,19 +64,28 @@ function scoreUnionBranch(inputAtUnion: unknown, branchIssues: readonly AnyIssue
   for (const iss of branchIssues) {
     if (iss.path.length === 0) {
       if (iss.code === "invalid_type") {
-        const expected = (iss as { expected?: unknown }).expected;
-        if (!runtimeTypeMatchesExpected(inputAtUnion, expected)) {
+        if (!runtimeTypeMatchesExpected(inputAtUnion, iss.expected)) {
           rootTypeMismatch = true;
           score -= 100;
         } else {
-          // e.g. NaN for finite number check at root
+          // e.g. NaN or float for numeric/int check at root
           score += 20;
         }
+      } else if (iss.code === "invalid_value") {
+        if (runtimeTypeMatchesLiteralValues(inputAtUnion, iss.values)) {
+          score += 30;
+        } else {
+          rootTypeMismatch = true;
+          score -= 100;
+        }
       } else if (iss.code === "unrecognized_keys") {
-        const keys = (iss as { keys?: readonly string[] }).keys ?? [];
-        unrecognizedKeyCount += keys.length;
-        score -= keys.length * 8;
-      } else if (iss.code === "too_small" || iss.code === "too_big" || iss.code === "invalid_format") {
+        unrecognizedKeyCount += iss.keys.length;
+        score -= iss.keys.length * 8;
+      } else if (
+        iss.code === "too_small" ||
+        iss.code === "too_big" ||
+        iss.code === "invalid_format"
+      ) {
         // Outer container/primitive type matched (e.g. string regex failed or tuple length wrong).
         score += 35;
       } else if (iss.code === "custom") {
@@ -102,16 +119,20 @@ function scoreUnionBranch(inputAtUnion: unknown, branchIssues: readonly AnyIssue
   return score;
 }
 
-function flattenIssues(input: unknown, issues: readonly AnyIssue[], basePath: readonly PropertyKey[] = []): AnyIssue[] {
+function flattenIssues(
+  input: unknown,
+  issues: readonly AnyIssue[],
+  basePath: readonly PropertyKey[] = [],
+): AnyIssue[] {
   const out: AnyIssue[] = [];
   for (const issue of issues) {
     const fullPath = [...basePath, ...issue.path];
     if (issue.code === "invalid_union") {
-      const unionIssue = issue as z.core.$ZodIssueInvalidUnion;
       const inputAtUnion = getAtPath(input, fullPath);
-      const branches = unionIssue.errors;
-      if (Array.isArray(branches) && branches.length > 0) {
-        let bestBranch = branches[0]!;
+      const branches = issue.errors;
+      const firstBranch = branches[0];
+      if (firstBranch !== undefined) {
+        let bestBranch: readonly AnyIssue[] = firstBranch;
         let bestScore = -Infinity;
         for (const branch of branches) {
           const score = scoreUnionBranch(inputAtUnion, branch);
@@ -127,7 +148,7 @@ function flattenIssues(input: unknown, issues: readonly AnyIssue[], basePath: re
         }
       }
     }
-    out.push({ ...issue, path: fullPath } as AnyIssue);
+    out.push({ ...issue, path: fullPath });
   }
   return out;
 }
@@ -148,11 +169,10 @@ function formatIssuePath(path: readonly PropertyKey[]): string {
 
 function formatSingleIssue(issue: AnyIssue): string {
   const p = formatIssuePath(issue.path);
-  let msg = issue.message;
-  if (issue.code === "unrecognized_keys") {
-    const keys = (issue as { keys?: readonly string[] }).keys ?? [];
-    msg = `Unrecognized option(s): ${keys.join(", ")}`;
-  }
+  const msg =
+    issue.code === "unrecognized_keys"
+      ? `Unrecognized option(s): ${issue.keys.join(", ")}`
+      : issue.message;
   return p ? `${p}: ${msg}` : msg;
 }
 
@@ -161,11 +181,7 @@ function formatSingleIssue(issue: AnyIssue): string {
  * runtime-type-aware branch selection for union failures (e.g. `[NaN, 100]` reports
  * `[0]: Invalid input: expected number, received NaN` instead of discarding `invalid_type`).
  */
-export function formatZodError(
-  input: unknown,
-  error: z.ZodError,
-  opLabel?: string,
-): string {
+export function formatZodError(input: unknown, error: z.ZodError, opLabel?: string): string {
   const flattened = flattenIssues(input, error.issues);
   const deduped: string[] = [];
   for (const iss of flattened) {
@@ -179,22 +195,22 @@ export function formatZodError(
 }
 
 /**
- * Parses `input` with a Zod v4 schema and throws a `DeviceError` with code
- * `invalid_argument` (or custom code when specified) on failure.
+ * Parses `input` with a Zod v4 schema and throws a typed `TeaError` with code
+ * `invalid_argument` (or custom `FailureCode` when specified) on failure.
  */
 export function parseOrThrow<T extends z.ZodType>(
   schema: T,
   input: unknown,
   opLabel: string,
-  errorCode: string = "invalid_argument",
+  errorCode: FailureCode = "invalid_argument",
 ): z.infer<T> {
   const res = schema.safeParse(input);
   if (!res.success) {
     const message = formatZodError(input, res.error, opLabel);
     if (errorCode === "invalid_selector") {
-      throw new DeviceError("command", "invalid_selector", message);
+      throw new TeaError("command", "invalid_selector", message);
     }
-    throw DeviceError.failure(errorCode, message);
+    throw TeaError.failure(errorCode, message);
   }
   return res.data;
 }

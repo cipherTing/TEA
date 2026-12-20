@@ -1,34 +1,26 @@
 import { randomUUID } from "node:crypto";
-import { rmSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import {
   combineAbortSignals,
-  currentAbortSignal,
   raceWithAbort,
   runWithAbortSignal,
   runWithoutAbortSignal,
 } from "./abort.js";
-import { AndroidProvider } from "./device/android.js";
-import { IosDeviceProvider, IosSimulatorProvider } from "./device/ios/index.js";
 import {
-  Connection,
-  DeviceError,
-  DeviceProvider,
-  EnvBaseline,
-  TargetPlatform,
   basePackageName,
+  type Connection,
+  type DeviceProvider,
+  type EnvBaseline,
   emptyEnvBaseline,
-  emptyUiSignals,
-  formatAnrDetail,
-  formatAnrLogFile,
-  formatCrashDetail,
-  formatCrashLogFile,
-  formatWatchdogDetail,
-  formatWatchdogLogFile,
-  isIosPlatform,
+  type TargetPlatform,
 } from "./device/types.js";
-import { PreflightParams } from "./params.js";
+import { TeaError } from "./errors.js";
+import type { PreflightParams } from "./params.js";
 import { RunDir } from "./run-dir.js";
-import { formatPageTransition, TimelineBuffer, TimelineEvent } from "./timeline.js";
+import { type PollDeviceEventsResult, runPollDeviceEvents } from "./session/poller.js";
+import { TimelineBuffer, type TimelineEvent } from "./timeline.js";
+
+export type { PollDeviceEventsResult };
 
 export interface IssuedShotMeta {
   savedPath: string;
@@ -45,6 +37,15 @@ export interface ReadinessWaitTracker {
   source: "launch" | "probe";
 }
 
+type SessionManagerState =
+  | { kind: "empty"; pendingReplacedRunDir: string | null }
+  | { kind: "starting"; pendingReplacedRunDir: string | null }
+  | { kind: "active"; session: Session }
+  | { kind: "closing"; target: Session }
+  | { kind: "disposed" };
+
+const MAX_POLL_WARNINGS = 50;
+
 export class Session {
   readonly id: string;
   readonly platform: TargetPlatform;
@@ -58,17 +59,18 @@ export class Session {
   readonly observedPages = new Set<string>();
   readonly warnings: string[];
 
-  geometry: { width: number; height: number } | null = null;
-  currentPage: string | null = null;
-  eventBaselinePage: string | null = null;
-  private pageObservedEpochMs = 0;
-  envBaseline: EnvBaseline = emptyEnvBaseline();
-  crashWatermarkMs: number;
-  eventWatermarkMs: number;
-  clockOffsetMs: number;
-  lastUiTreeFinishedAtMs: number | null = null;
-  activeRunCodeId: number | null = null;
-  closed = false;
+  private _geometry: { width: number; height: number } | null = null;
+  private _currentPage: string | null = null;
+  private _eventBaselinePage: string | null = null;
+  private _pageObservedEpochMs = 0;
+  private _envBaseline: EnvBaseline = emptyEnvBaseline();
+  private _crashWatermarkMs: number;
+  private _eventWatermarkMs: number;
+  private _clockOffsetMs: number;
+  private _lastUiTreeFinishedAtMs: number | null = null;
+  private _activeRunCodeId: number | null = null;
+  private _closed = false;
+  private readonly _pollWarnings: string[] = [];
 
   private readonly closeController = new AbortController();
   private readonly issuedShots = new Map<string, IssuedShotMeta>();
@@ -97,47 +99,108 @@ export class Session {
     this.trackedPackages = opts.trackedPackages;
     this.warnings = opts.warnings;
     this.timeline = new TimelineBuffer();
-    this.crashWatermarkMs = opts.epochMs;
-    this.eventWatermarkMs = opts.epochMs;
-    this.clockOffsetMs = opts.epochMs - Date.now();
+    this._crashWatermarkMs = opts.epochMs;
+    this._eventWatermarkMs = opts.epochMs;
+    this._clockOffsetMs = opts.epochMs - Date.now();
+  }
+
+  get geometry(): { width: number; height: number } | null {
+    return this._geometry;
+  }
+
+  get currentPage(): string | null {
+    return this._currentPage;
+  }
+
+  set currentPage(value: string | null) {
+    this._currentPage = value;
+  }
+
+  get eventBaselinePage(): string | null {
+    return this._eventBaselinePage;
+  }
+
+  set eventBaselinePage(value: string | null) {
+    this._eventBaselinePage = value;
+  }
+
+  get envBaseline(): EnvBaseline {
+    return this._envBaseline;
+  }
+
+  get crashWatermarkMs(): number {
+    return this._crashWatermarkMs;
+  }
+
+  get eventWatermarkMs(): number {
+    return this._eventWatermarkMs;
+  }
+
+  get clockOffsetMs(): number {
+    return this._clockOffsetMs;
+  }
+
+  get lastUiTreeFinishedAtMs(): number | null {
+    return this._lastUiTreeFinishedAtMs;
+  }
+
+  set lastUiTreeFinishedAtMs(value: number | null) {
+    this._lastUiTreeFinishedAtMs = value;
+  }
+
+  get activeRunCodeId(): number | null {
+    return this._activeRunCodeId;
+  }
+
+  set activeRunCodeId(value: number | null) {
+    this._activeRunCodeId = value;
+  }
+
+  get closed(): boolean {
+    return this._closed;
+  }
+
+  get pollWarnings(): readonly string[] {
+    return this._pollWarnings;
   }
 
   recordGeometry(width: number, height: number): void {
     if (width > 0 && height > 0) {
-      this.geometry = { width, height };
+      this._geometry = { width, height };
     }
   }
 
   clearGeometry(): void {
-    this.geometry = null;
+    this._geometry = null;
   }
 
   toDeviceEpochMs(hostEpochMs: number): number {
-    return Math.max(0, Math.round(hostEpochMs + this.clockOffsetMs));
+    return Math.max(0, Math.round(hostEpochMs + this._clockOffsetMs));
   }
 
   estimateDeviceEpochMs(): number {
     return this.toDeviceEpochMs(Date.now());
   }
 
-  private drainProviderBufferedEvents(): TimelineEvent[] {
+  drainProviderBufferedEvents(): TimelineEvent[] {
     if (!this.provider.drainBufferedEvents) return [];
     try {
       return this.provider.drainBufferedEvents(this.connection, (hostMs) =>
         this.toDeviceEpochMs(hostMs),
       );
-    } catch {
+    } catch (err) {
+      this.recordPollWarning("drainBufferedEvents", err);
       return [];
     }
   }
 
   drainPassiveEvents(runCodeId?: number | null): TimelineEvent[] {
-    if (this.closed) return [];
+    if (this._closed) return [];
     const events = this.drainProviderBufferedEvents();
     if (events.length === 0) return [];
     events.sort((a, b) => a.epochMs - b.epochMs);
     this.timeline.pushAll(events);
-    const traceRunCodeId = runCodeId !== undefined ? runCodeId : this.activeRunCodeId;
+    const traceRunCodeId = runCodeId !== undefined ? runCodeId : this._activeRunCodeId;
     for (const ev of events) {
       this.runDir.appendTrace({
         type: "event",
@@ -157,12 +220,12 @@ export class Session {
   }
 
   recordIssuedShot(imageId: string, meta: IssuedShotMeta): void {
-    if (this.closed) return;
+    if (this._closed) return;
     this.issuedShots.set(imageId, meta);
   }
 
   getIssuedShot(imageId: string): IssuedShotMeta | undefined {
-    if (this.closed) return undefined;
+    if (this._closed) return undefined;
     return this.issuedShots.get(imageId);
   }
 
@@ -172,7 +235,7 @@ export class Session {
   }
 
   recordAppLaunch(appId: string, startedAtMs = Date.now()): void {
-    if (this.closed) return;
+    if (this._closed) return;
     const trimmed = appId.trim();
     if (!trimmed) return;
     this.readinessWaitStartedAt.set(trimmed, { startedAtMs, source: "launch" });
@@ -187,7 +250,7 @@ export class Session {
     const existing = this.readinessWaitStartedAt.get(key);
     if (existing) return existing;
     const created: ReadinessWaitTracker = { startedAtMs: nowMs, source: "probe" };
-    if (!this.closed) {
+    if (!this._closed) {
       this.readinessWaitStartedAt.set(key, created);
     }
     return created;
@@ -202,42 +265,58 @@ export class Session {
   }
 
   close(): Promise<void> {
-    if (this.closed) return this.disposePromise ?? Promise.resolve();
-    this.closed = true;
+    if (this._closed) return this.disposePromise ?? Promise.resolve();
+    this._closed = true;
     this.issuedShots.clear();
     this.readinessWaitStartedAt.clear();
     this.closeController.abort(new Error("Session closed"));
-    try {
-      const p = runWithoutAbortSignal(() =>
-        Promise.resolve(this.provider.dispose?.(this.connection)),
-      );
-      this.disposePromise = p.catch(() => {});
-    } catch {
-      this.disposePromise = Promise.resolve();
-    }
+    const disposeTask = async (): Promise<void> => {
+      try {
+        await runWithoutAbortSignal(() =>
+          Promise.resolve(this.provider.dispose?.(this.connection)),
+        );
+      } catch (err) {
+        this.recordPollWarning("provider.dispose", err);
+      }
+      await this.flushRunDir();
+    };
+    this.disposePromise = disposeTask();
     return this.disposePromise;
   }
 
+  private async flushRunDir(): Promise<void> {
+    try {
+      await this.runDir.flush();
+    } catch (err) {
+      this.recordPollWarning("runDir.flush", err);
+    }
+  }
+
   serialize<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (this._closed) {
+      return Promise.reject(TeaError.cancelled("Operation cancelled because session closed."));
+    }
     if (signal?.aborted) {
       return Promise.reject(
-        DeviceError.timeout("Operation cancelled before entering device queue."),
+        TeaError.cancelled("Operation cancelled before entering device queue."),
       );
     }
     const effectiveSignal = combineAbortSignals(this.closeSignal, signal);
     const runTurn = async (): Promise<T> => {
-      if (signal?.aborted) {
-        throw DeviceError.timeout("Operation cancelled while waiting in device queue.");
+      if (this._closed) {
+        throw TeaError.cancelled("Operation cancelled because session closed.");
       }
-      if (this.closed) {
-        throw DeviceError.timeout("Operation cancelled because session closed.");
+      if (signal?.aborted) {
+        throw TeaError.cancelled("Operation cancelled while waiting in device queue.");
       }
       return runWithAbortSignal(effectiveSignal, fn);
     };
     const slot = this.chain.then(runTurn, runTurn);
-    this.chain = slot.catch(() => {});
-    return raceWithAbort(slot, signal, () =>
-      DeviceError.timeout("Operation cancelled while waiting in device queue."),
+    this.chain = slot.catch(() => undefined);
+    return raceWithAbort(slot, effectiveSignal, () =>
+      this._closed
+        ? TeaError.cancelled("Operation cancelled because session closed.")
+        : TeaError.cancelled("Operation cancelled while waiting in device queue."),
     );
   }
 
@@ -252,10 +331,10 @@ export class Session {
   /** Update live observed foreground page (Android) or app (iOS) without mutating the transition baseline. */
   observePage(page: string | null | undefined): string | null {
     const normalized = page && page.length > 0 ? page : null;
-    this.currentPage = normalized;
+    this._currentPage = normalized;
     if (normalized !== null) {
       this.observedPages.add(normalized);
-      this.pageObservedEpochMs = this.estimateDeviceEpochMs();
+      this._pageObservedEpochMs = this.estimateDeviceEpochMs();
     }
     return normalized;
   }
@@ -264,262 +343,145 @@ export class Session {
     const page = await this.provider.page(this.connection);
     const normalized = this.observePage(page);
     if (normalized !== null) {
-      this.eventBaselinePage = normalized;
-      this.pageObservedEpochMs = 0;
+      this._eventBaselinePage = normalized;
+      this._pageObservedEpochMs = 0;
     }
     return normalized;
   }
 
-  async pollDeviceEvents(
+  recordPollWarning(source: string, err: unknown): string {
+    const msg = `[session:${source}] ${err instanceof Error ? err.message : String(err)}`;
+    if (this._pollWarnings.length >= MAX_POLL_WARNINGS) {
+      this._pollWarnings.shift();
+    }
+    this._pollWarnings.push(msg);
+    try {
+      process.stderr.write(`${msg}\n`);
+    } catch {
+      return msg;
+    }
+    return msg;
+  }
+
+  pollDeviceEvents(
     observedLivePage?: string | null,
     runCodeId?: number | null,
     opts?: { skipUiSignals?: boolean },
-  ): Promise<{
-    newEvents: TimelineEvent[];
-    crashes: number;
-    anrs: number;
-    watchdogs: number;
-  }> {
-    if (this.closed || currentAbortSignal()?.aborted) {
-      return { newEvents: [], crashes: 0, anrs: 0, watchdogs: 0 };
-    }
-    const prevBaseline = this.eventBaselinePage;
-    const signalsPromise = opts?.skipUiSignals
-      ? Promise.resolve(emptyUiSignals())
-      : this.provider.uiSignals(this.connection);
-    const [crashSettled, sysSettled, signalsSettled] = await Promise.allSettled([
-      this.provider.pollCrashes(this.connection, this.crashWatermarkMs),
-      this.provider.pollSystemEvents(
-        this.connection,
-        this.eventWatermarkMs,
-        this.trackedPackages,
-        prevBaseline,
-        this.envBaseline,
-      ),
-      signalsPromise,
-    ]);
-    if (this.closed || currentAbortSignal()?.aborted) {
-      return { newEvents: [], crashes: 0, anrs: 0, watchdogs: 0 };
-    }
-
-    const crashResult =
-      crashSettled.status === "fulfilled"
-        ? crashSettled.value
-        : { reports: [], maxEpochMs: null };
-    const sysBatch =
-      sysSettled.status === "fulfilled"
-        ? sysSettled.value
-        : {
-            events: [],
-            anrs: [],
-            watchdogs: [],
-            maxEpochMs: null,
-            updatedEnv: this.envBaseline,
-            discoveredPackages: [],
-          };
-    const signals =
-      signalsSettled.status === "fulfilled"
-        ? signalsSettled.value
-        : { nowEpochMs: null, keyboardVisible: null, events: [] };
-
-    if (signals.nowEpochMs !== null && Number.isFinite(signals.nowEpochMs)) {
-      this.clockOffsetMs = signals.nowEpochMs - Date.now();
-    }
-
-    if (crashResult.maxEpochMs !== null && crashResult.maxEpochMs > this.crashWatermarkMs) {
-      this.crashWatermarkMs = crashResult.maxEpochMs;
-    }
-    if (sysBatch.maxEpochMs !== null && sysBatch.maxEpochMs > this.eventWatermarkMs) {
-      this.eventWatermarkMs = sysBatch.maxEpochMs;
-    }
-
-    const prevOrientation = this.envBaseline.orientation;
-    this.envBaseline = sysBatch.updatedEnv;
-    if (!isIosPlatform(this.platform)) {
-      for (const pkg of sysBatch.discoveredPackages) {
-        this.trackPackage(pkg);
-      }
-    }
-
-    const collected: TimelineEvent[] = [];
-    const logByEvent = new WeakMap<TimelineEvent, string>();
-
-    for (const crash of crashResult.reports) {
-      const { relPath, runRelPath } = this.runDir.saveCrashLog(formatCrashLogFile(crash));
-      const ev: TimelineEvent = {
-        epochMs: crash.timestampMs,
-        kind: "crash",
-        pkg: basePackageName(crash.app),
-        component: null,
-        pid: crash.pid,
-        detail: `${crash.summary} (${formatCrashDetail(crash, relPath)})`,
-      };
-      logByEvent.set(ev, runRelPath);
-      collected.push(ev);
-    }
-
-    for (const anr of sysBatch.anrs) {
-      const { relPath, runRelPath } = this.runDir.saveAnrLog(formatAnrLogFile(anr));
-      const ev: TimelineEvent = {
-        epochMs: anr.timestampMs,
-        kind: "anr",
-        pkg: basePackageName(anr.app),
-        component: null,
-        pid: anr.pid,
-        detail: formatAnrDetail(anr, relPath),
-      };
-      logByEvent.set(ev, runRelPath);
-      collected.push(ev);
-    }
-
-    const watchdogs = sysBatch.watchdogs ?? [];
-    for (const wd of watchdogs) {
-      const { relPath, runRelPath } = this.runDir.saveWatchdogLog(formatWatchdogLogFile(wd));
-      const ev: TimelineEvent = {
-        epochMs: wd.timestampMs,
-        kind: "watchdog",
-        pkg: basePackageName(wd.app),
-        component: null,
-        pid: wd.pid,
-        detail: formatWatchdogDetail(wd, relPath),
-      };
-      logByEvent.set(ev, runRelPath);
-      collected.push(ev);
-    }
-
-    const bufferedEvents = this.drainProviderBufferedEvents();
-    collected.push(...sysBatch.events, ...signals.events, ...bufferedEvents);
-    collected.sort((a, b) => a.epochMs - b.epochMs);
-
-    if (
-      (prevOrientation !== null &&
-        sysBatch.updatedEnv.orientation !== null &&
-        sysBatch.updatedEnv.orientation !== prevOrientation) ||
-      collected.some((ev) => ev.kind === "orientation_changed")
-    ) {
-      this.clearGeometry();
-    }
-
-    const isIos = isIosPlatform(this.platform);
-    const transitionKind = isIos ? "app_changed" : "page_changed";
-    const signalApp =
-      isIos && typeof signals.activeApp === "string" && signals.activeApp.trim().length > 0
-        ? signals.activeApp.trim()
-        : null;
-    const liveTarget =
-      signalApp ??
-      (observedLivePage && observedLivePage.length > 0
-        ? observedLivePage
-        : this.currentPage && this.currentPage.length > 0
-          ? this.currentPage
-          : null);
-
-    if (isIos && liveTarget) {
-      this.observedPages.add(liveTarget);
-    }
-
-    let lastTarget = prevBaseline;
-    let lastEventEpochMs = 0;
-    for (const ev of collected) {
-      if (ev.kind === transitionKind && ev.component) {
-        this.observedPages.add(ev.component);
-        lastTarget = ev.component;
-        if (ev.epochMs > lastEventEpochMs) {
-          lastEventEpochMs = ev.epochMs;
-        }
-      }
-    }
-
-    if (
-      liveTarget &&
-      prevBaseline !== null &&
-      liveTarget !== lastTarget &&
-      (isIos || this.pageObservedEpochMs > lastEventEpochMs)
-    ) {
-      const synthesizedEpochMs =
-        this.pageObservedEpochMs > lastEventEpochMs
-          ? this.pageObservedEpochMs
-          : (signals.nowEpochMs ?? this.estimateDeviceEpochMs());
-      const slashIdx = isIos ? -1 : liveTarget.indexOf("/");
-      const rawPkg = slashIdx > 0 ? liveTarget.slice(0, slashIdx) : liveTarget;
-      collected.push({
-        epochMs: synthesizedEpochMs,
-        kind: transitionKind,
-        pkg: basePackageName(rawPkg),
-        component: liveTarget,
-        pid: null,
-        detail: formatPageTransition(lastTarget, liveTarget),
-      });
-      this.observedPages.add(liveTarget);
-      lastTarget = liveTarget;
-      collected.sort((a, b) => a.epochMs - b.epochMs);
-    }
-
-    if (isIos) {
-      const nextBaseline = liveTarget ?? lastTarget;
-      if (nextBaseline) {
-        this.eventBaselinePage = nextBaseline;
-        this.currentPage = nextBaseline;
-      }
-    } else if (lastTarget) {
-      this.eventBaselinePage = lastTarget;
-      this.currentPage = lastTarget;
-    } else if (this.eventBaselinePage === null && liveTarget) {
-      this.eventBaselinePage = liveTarget;
-    }
-    this.pageObservedEpochMs = 0;
-
-    this.timeline.pushAll(collected);
-    const traceRunCodeId = runCodeId !== undefined ? runCodeId : this.activeRunCodeId;
-    for (const ev of collected) {
-      const log = logByEvent.get(ev);
-      this.runDir.appendTrace({
-        type: "event",
-        ...(traceRunCodeId !== null ? { run_code_id: traceRunCodeId } : {}),
-        event_epoch_ms: ev.epochMs,
-        kind: ev.kind,
-        pkg: ev.pkg,
-        component: ev.component,
-        detail: ev.detail,
-        ...(log ? { log } : {}),
-      });
-    }
-    return {
-      newEvents: collected,
-      crashes: crashResult.reports.length,
-      anrs: sysBatch.anrs.length,
-      watchdogs: watchdogs.length,
-    };
+  ): Promise<PollDeviceEventsResult> {
+    const session = this;
+    return runPollDeviceEvents(
+      {
+        platform: this.platform,
+        get closed() {
+          return session._closed;
+        },
+        runDir: this.runDir,
+        trackedPackages: this.trackedPackages,
+        observedPages: this.observedPages,
+        get currentPage() {
+          return session._currentPage;
+        },
+        eventBaselinePage: this._eventBaselinePage,
+        envBaseline: this._envBaseline,
+        crashWatermarkMs: this._crashWatermarkMs,
+        eventWatermarkMs: this._eventWatermarkMs,
+        pageObservedEpochMs: this._pageObservedEpochMs,
+        activeRunCodeId: this._activeRunCodeId,
+        provider: {
+          uiSignals: () => this.provider.uiSignals(this.connection),
+          pollCrashes: (sinceMs) => this.provider.pollCrashes(this.connection, sinceMs),
+          pollSystemEvents: (sinceMs, tracked, baseline, env) =>
+            this.provider.pollSystemEvents(this.connection, sinceMs, tracked, baseline, env),
+        },
+        estimateDeviceEpochMs: () => this.estimateDeviceEpochMs(),
+        updateClockOffsetFromDeviceEpoch: (deviceEpochMs) => {
+          this._clockOffsetMs = deviceEpochMs - Date.now();
+        },
+        advanceCrashWatermark: (maxEpochMs) => {
+          if (maxEpochMs !== null && maxEpochMs > this._crashWatermarkMs) {
+            this._crashWatermarkMs = maxEpochMs;
+          }
+        },
+        advanceEventWatermark: (maxEpochMs) => {
+          if (maxEpochMs !== null && maxEpochMs > this._eventWatermarkMs) {
+            this._eventWatermarkMs = maxEpochMs;
+          }
+        },
+        updateEnvBaseline: (nextEnv) => {
+          this._envBaseline = nextEnv;
+        },
+        trackPackage: (pkg) => this.trackPackage(pkg),
+        clearGeometry: () => this.clearGeometry(),
+        setPageState: (nextCurrent, nextBaseline) => {
+          this._currentPage = nextCurrent;
+          this._eventBaselinePage = nextBaseline;
+        },
+        resetPageObservedEpoch: () => {
+          this._pageObservedEpochMs = 0;
+        },
+        drainProviderBufferedEvents: () => this.drainProviderBufferedEvents(),
+        pushTimelineEvents: (events) => this.timeline.pushAll(events),
+        recordPollWarning: (source, err) => this.recordPollWarning(source, err),
+      },
+      observedLivePage,
+      runCodeId,
+      opts,
+    );
   }
 }
 
-export function createDefaultProvider(platform: TargetPlatform): DeviceProvider {
+export async function createDefaultProvider(platform: TargetPlatform): Promise<DeviceProvider> {
   switch (platform) {
-    case "android":
+    case "android": {
+      const { AndroidProvider } = await import("./device/android.js");
       return new AndroidProvider();
-    case "ios-simulator":
+    }
+    case "ios-simulator": {
+      const { IosSimulatorProvider } = await import("./device/ios/index.js");
       return new IosSimulatorProvider();
-    case "ios-device":
+    }
+    case "ios-device": {
+      const { IosDeviceProvider } = await import("./device/ios/index.js");
       return new IosDeviceProvider();
+    }
     default:
-      throw DeviceError.failure(
+      throw TeaError.failure(
         "invalid_argument",
         `Unsupported target platform: ${String(platform)}`,
       );
   }
 }
 
+async function rollbackRunDir(runDir: RunDir): Promise<void> {
+  try {
+    await rm(runDir.absPath(), { recursive: true, force: true });
+  } catch {
+    return;
+  }
+}
+
 export class SessionManager {
-  private active: Session | null = null;
-  private pendingReplacedRunDir: string | null = null;
+  private state: SessionManagerState = { kind: "empty", pendingReplacedRunDir: null };
   private startChain: Promise<void> = Promise.resolve();
-  private readonly providerFactory: (platform: TargetPlatform) => DeviceProvider;
+  private readonly providerFactory: (
+    platform: TargetPlatform,
+  ) => DeviceProvider | Promise<DeviceProvider>;
 
   constructor(
-    providerFactory: (platform: TargetPlatform) => DeviceProvider = (platform) =>
-      createDefaultProvider(platform),
+    providerFactory: (platform: TargetPlatform) => DeviceProvider | Promise<DeviceProvider> = (
+      platform,
+    ) => createDefaultProvider(platform),
   ) {
     this.providerFactory = providerFactory;
+  }
+
+  private enqueue<T>(fn: () => Promise<T>): Promise<T> {
+    const slot = this.startChain.then(fn, fn);
+    this.startChain = slot.then(
+      () => undefined,
+      () => undefined,
+    );
+    return slot;
   }
 
   async start(
@@ -532,74 +494,90 @@ export class SessionManager {
     session: Session;
     replacedRunDir: string | null;
   }> {
-    if (signal?.aborted) {
-      throw DeviceError.timeout("Preflight cancelled before starting session.");
+    if (this.state.kind === "disposed") {
+      throw TeaError.cancelled("SessionManager has been disposed.");
     }
-    const runTurn = async (): Promise<{
-      session: Session;
-      replacedRunDir: string | null;
-    }> => {
-      if (signal?.aborted) {
-        throw DeviceError.timeout("Preflight cancelled before starting session.");
+    if (signal?.aborted) {
+      throw TeaError.cancelled("Preflight cancelled before starting session.");
+    }
+
+    const slot = this.enqueue(async () => {
+      if (this.state.kind === "disposed") {
+        throw TeaError.cancelled("SessionManager has been disposed.");
       }
+      if (signal?.aborted) {
+        throw TeaError.cancelled("Preflight cancelled before starting session.");
+      }
+
       const platform: TargetPlatform = params.platform;
       RunDir.resolveRoot(params.workspace_root);
-      const provider = this.providerFactory(platform);
+      const provider = await this.providerFactory(platform);
 
-      let replacedRunDir: string | null = this.pendingReplacedRunDir;
-      if (this.active && !this.active.closed) {
-        const prev = this.active;
-        this.active = null;
+      let replacedRunDir: string | null =
+        this.state.kind === "empty" || this.state.kind === "starting"
+          ? this.state.pendingReplacedRunDir
+          : null;
+
+      if (this.state.kind === "active" && !this.state.session.closed) {
+        const prev = this.state.session;
         replacedRunDir = prev.runDir.relative;
-        this.pendingReplacedRunDir = replacedRunDir;
+        this.state = { kind: "starting", pendingReplacedRunDir: replacedRunDir };
         prev.runDir.appendTrace({
           type: "session_end",
           reason: "replaced",
         });
         await prev.close();
-        await hooks?.onReplaced?.(replacedRunDir, signal);
+        try {
+          await hooks?.onReplaced?.(replacedRunDir, signal);
+        } catch (err) {
+          if (this.state.kind === "starting") {
+            this.state = { kind: "empty", pendingReplacedRunDir: replacedRunDir };
+          }
+          throw err;
+        }
+      } else {
+        this.state = { kind: "starting", pendingReplacedRunDir: replacedRunDir };
       }
+
+      const resetToEmpty = (): void => {
+        if (this.state.kind === "starting") {
+          this.state = { kind: "empty", pendingReplacedRunDir: replacedRunDir };
+        }
+      };
+
       if (signal?.aborted) {
-        throw DeviceError.timeout("Preflight cancelled before starting session.");
+        resetToEmpty();
+        throw TeaError.cancelled("Preflight cancelled before starting session.");
       }
 
       return runWithAbortSignal(signal, async () => {
         const runDir = RunDir.create(params.workspace_root);
-        const rollbackRunDir = () => {
-          try {
-            rmSync(runDir.absPath(), { recursive: true, force: true });
-          } catch {
-            // Best-effort cleanup of unused run directory
-          }
-        };
-
         let prepareResult: Awaited<ReturnType<DeviceProvider["prepare"]>>;
         try {
           prepareResult = await provider.prepare(params.device ?? null, {
             logsDir: runDir.logsPath(),
           });
         } catch (err) {
-          rollbackRunDir();
+          await rollbackRunDir(runDir);
+          resetToEmpty();
           throw err;
         }
+
         const connection = prepareResult.connection;
-        const disposePrepared = async () => {
+        const disposePrepared = async (): Promise<void> => {
           try {
-            await runWithoutAbortSignal(() =>
-              Promise.resolve(provider.dispose?.(connection)),
-            );
+            await runWithoutAbortSignal(() => Promise.resolve(provider.dispose?.(connection)));
           } catch {
-            // Best-effort cleanup
+            // Best-effort cleanup of prepared provider connection
           }
-          rollbackRunDir();
+          await rollbackRunDir(runDir);
+          resetToEmpty();
         };
 
         if (signal?.aborted) {
           await disposePrepared();
-          throw DeviceError.timeout("Preflight cancelled.");
+          throw TeaError.cancelled("Preflight cancelled.");
         }
-
-        const warnings = [...prepareResult.warnings];
 
         let epochMs: number;
         try {
@@ -608,78 +586,110 @@ export class SessionManager {
           await disposePrepared();
           throw err;
         }
+
         if (signal?.aborted) {
           await disposePrepared();
-          throw DeviceError.timeout("Preflight cancelled.");
+          throw TeaError.cancelled("Preflight cancelled.");
         }
-        const session = new Session({
-          id: randomUUID(),
-          platform,
-          provider,
-          connection,
-          runDir,
-          goal: params.goal,
-          trackedPackages: new Set<string>(),
-          epochMs,
-          warnings,
-        });
+
+        let session: Session;
+        try {
+          session = new Session({
+            id: randomUUID(),
+            platform,
+            provider,
+            connection,
+            runDir,
+            goal: params.goal,
+            trackedPackages: new Set<string>(),
+            epochMs,
+            warnings: [...prepareResult.warnings],
+          });
+        } catch (err) {
+          await disposePrepared();
+          throw err;
+        }
 
         try {
           await session.refreshPage();
-        } catch (err) {
+        } catch {
           if (signal?.aborted) {
             await session.close();
-            throw DeviceError.timeout("Preflight cancelled.");
+            await rollbackRunDir(runDir);
+            resetToEmpty();
+            throw TeaError.cancelled("Preflight cancelled.");
           }
           // Non-fatal at startup
         }
 
         if (signal?.aborted) {
           await session.close();
-          throw DeviceError.timeout("Preflight cancelled.");
+          await rollbackRunDir(runDir);
+          resetToEmpty();
+          throw TeaError.cancelled("Preflight cancelled.");
         }
-        this.active = session;
-        this.pendingReplacedRunDir = null;
+
+        this.state = { kind: "active", session };
         return { session, replacedRunDir };
       });
-    };
+    });
 
-    const slot = this.startChain.then(runTurn, runTurn);
-    this.startChain = slot.then(
-      () => {},
-      () => {},
-    );
-    return raceWithAbort(slot, signal, () =>
-      DeviceError.timeout("Preflight cancelled."),
-    );
+    return raceWithAbort(slot, signal, () => TeaError.cancelled("Preflight cancelled."));
   }
 
   getActive(): Session | null {
-    if (!this.active || this.active.closed) return null;
-    return this.active;
+    if (this.state.kind !== "active" || this.state.session.closed) {
+      return null;
+    }
+    return this.state.session;
   }
 
   requireActive(): Session {
     const s = this.getActive();
     if (!s) {
-      throw new DeviceError(
-        "command",
-        "session_missing",
-        "No active device session. Call preflight first.",
-      );
+      throw TeaError.failure("session_missing", "No active device session. Call preflight first.");
     }
     return s;
   }
 
-  async stopAsync(): Promise<boolean> {
-    this.pendingReplacedRunDir = null;
-    if (!this.active || this.active.closed) {
-      this.active = null;
-      return false;
-    }
-    const target = this.active;
-    this.active = null;
-    await target.close();
-    return true;
+  async stopAsync(expectedSession?: Session): Promise<boolean> {
+    return this.enqueue(async () => {
+      if (this.state.kind === "disposed") return false;
+      if (this.state.kind !== "active") {
+        if (expectedSession === undefined && this.state.kind === "empty") {
+          this.state = { kind: "empty", pendingReplacedRunDir: null };
+        }
+        return false;
+      }
+      const target = this.state.session;
+      if (expectedSession !== undefined && target !== expectedSession) {
+        return false;
+      }
+      if (target.closed) {
+        this.state = { kind: "empty", pendingReplacedRunDir: null };
+        return false;
+      }
+      this.state = { kind: "closing", target };
+      try {
+        await target.close();
+      } finally {
+        if (this.state.kind === "closing" && this.state.target === target) {
+          this.state = { kind: "empty", pendingReplacedRunDir: null };
+        }
+      }
+      return true;
+    });
+  }
+
+  async dispose(): Promise<void> {
+    await this.enqueue(async () => {
+      const prev = this.state;
+      this.state = { kind: "disposed" };
+      if (prev.kind === "active") {
+        await prev.session.close();
+      } else if (prev.kind === "closing") {
+        await prev.target.close();
+      }
+    });
   }
 }

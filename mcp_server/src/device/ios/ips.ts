@@ -5,7 +5,7 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 import { type FsOps, asRecord, asTextOutput, nonEmptyString, parseJsonObject } from "../process.js";
-import { Connection, CrashReport, WatchdogReport } from "../types.js";
+import type { Connection, CrashReport, WatchdogReport } from "../types.js";
 
 const CRASH_STACK_MAX_LINES = 80;
 const MAX_REPORTS_PER_POLL = 3;
@@ -29,11 +29,13 @@ export type ParsedIpsDiagnostic =
       report: WatchdogReport;
     };
 
-export interface IpsDiagnosticsScannerOptions extends Partial<FsOps> {
+export interface IpsDiagnosticsScannerOptions<TConn extends Connection = Connection>
+  extends Partial<FsOps> {
   expectedPlatformCode: 7 | 2;
-  resolveReportsDir: (c: Connection) => string | Promise<string>;
-  matchesConnection?: (diag: ParsedIpsDiagnostic, c: Connection) => boolean;
-  excludedApps?: (c: Connection) => ReadonlySet<string> | undefined;
+  resolveReportsDir: (c: TConn) => string | Promise<string>;
+  matchesConnection?: (diag: ParsedIpsDiagnostic, c: TConn) => boolean;
+  excludedApps?: (c: TConn) => ReadonlySet<string> | undefined;
+  beforeScan?: (c: TConn, sinceEpochMs: number) => Promise<void>;
 }
 
 /**
@@ -41,10 +43,7 @@ export interface IpsDiagnosticsScannerOptions extends Partial<FsOps> {
  * caller-supplied helper bundle IDs), so helper diagnostics and app listings never
  * expose internal helper bundles.
  */
-export function isTeaHelperAppId(
-  app: string,
-  extraExcluded?: ReadonlySet<string>,
-): boolean {
+export function isTeaHelperAppId(app: string, extraExcluded?: ReadonlySet<string>): boolean {
   const normalized = app.trim().toLowerCase();
   if (!normalized) return false;
   if (
@@ -74,10 +73,13 @@ function parseIpsTimestampMs(raw: unknown): number | null {
       str,
     );
   if (appleMatch) {
-    const msPart = (appleMatch[3] ?? "").slice(0, 3).padEnd(3, "0");
-    const tz = appleMatch[4] && appleMatch[5] ? `${appleMatch[4]}:${appleMatch[5]}` : "Z";
-    const parsed = Date.parse(`${appleMatch[1]!}T${appleMatch[2]!}.${msPart}${tz}`);
-    if (Number.isFinite(parsed)) return Math.trunc(parsed);
+    const [, datePart, timePart, fracPart, tzHour, tzMin] = appleMatch;
+    if (datePart && timePart) {
+      const msPart = (fracPart ?? "").slice(0, 3).padEnd(3, "0");
+      const tz = tzHour && tzMin ? `${tzHour}:${tzMin}` : "Z";
+      const parsed = Date.parse(`${datePart}T${timePart}.${msPart}${tz}`);
+      if (Number.isFinite(parsed)) return Math.trunc(parsed);
+    }
   }
 
   const direct = Date.parse(str);
@@ -105,9 +107,10 @@ function formatIpsFrames(
     const imgIdx =
       typeof f.imageIndex === "number" && Number.isInteger(f.imageIndex) ? f.imageIndex : -1;
     const imgRec = imgIdx >= 0 ? usedImages[imgIdx] : undefined;
+    const imgPath = nonEmptyString(imgRec?.path);
     const imgName =
       nonEmptyString(imgRec?.name) ??
-      (nonEmptyString(imgRec?.path) ? path.basename(String(imgRec!.path)) : null) ??
+      (imgPath ? path.basename(imgPath) : null) ??
       `image#${imgIdx >= 0 ? imgIdx : "?"}`;
     const sym =
       nonEmptyString(f.symbol) ??
@@ -119,9 +122,7 @@ function formatIpsFrames(
 }
 
 function extractIpsStack(payload: Record<string, unknown>): string[] {
-  const usedImages = Array.isArray(payload.usedImages)
-    ? payload.usedImages.map(asRecord)
-    : [];
+  const usedImages = Array.isArray(payload.usedImages) ? payload.usedImages.map(asRecord) : [];
 
   const out = formatIpsFrames(
     payload.lastExceptionBacktrace,
@@ -239,8 +240,7 @@ export function parseIpsDiagnosticReport(
       : typeof payload.platform === "number"
         ? payload.platform
         : null;
-  const osVersion =
-    nonEmptyString(header.os_version) ?? nonEmptyString(payload.os_version) ?? null;
+  const osVersion = nonEmptyString(header.os_version) ?? nonEmptyString(payload.os_version) ?? null;
 
   const termination = asRecord(payload.termination);
   const exception = asRecord(payload.exception);
@@ -263,7 +263,10 @@ export function parseIpsDiagnosticReport(
         if (s) reasonParts.push(s);
       }
     }
-    for (const extra of [nonEmptyString(termination?.reason), nonEmptyString(termination?.indicator)]) {
+    for (const extra of [
+      nonEmptyString(termination?.reason),
+      nonEmptyString(termination?.indicator),
+    ]) {
       if (extra && !reasonParts.includes(extra)) reasonParts.push(extra);
     }
     return {
@@ -309,17 +312,22 @@ export function parseIpsDiagnosticReport(
   };
 }
 
-export class IpsDiagnosticsScanner {
-  private readonly opts: IpsDiagnosticsScannerOptions;
+export class IpsDiagnosticsScanner<TConn extends Connection = Connection> {
+  private readonly opts: IpsDiagnosticsScannerOptions<TConn>;
   private readonly fsOps: FsOps;
   private readonly fallbackCrashSummary: string;
-  private readonly inFlightScans = new WeakMap<Connection, Promise<ParsedIpsDiagnostic[]>>();
+  private readonly inFlightScans = new WeakMap<
+    TConn,
+    { sinceEpochMs: number; promise: Promise<ParsedIpsDiagnostic[]> }
+  >();
+  private readonly lastSyncedSince = new WeakMap<TConn, number>();
+  private readonly lastReportsDir = new WeakMap<TConn, string>();
   private readonly parseCache = new Map<
     string,
     { mtimeMs: number; diag: ParsedIpsDiagnostic | null }
   >();
 
-  constructor(opts: IpsDiagnosticsScannerOptions) {
+  constructor(opts: IpsDiagnosticsScannerOptions<TConn>) {
     this.opts = opts;
     this.fsOps = {
       readDir: opts.readDir ?? ((dirPath) => nodeReadDir(dirPath)),
@@ -333,7 +341,7 @@ export class IpsDiagnosticsScanner {
       opts.expectedPlatformCode === 7 ? "iOS Simulator crash" : "iOS Device crash";
   }
 
-  private matchesExpectedPlatform(diag: ParsedIpsDiagnostic, c: Connection): boolean {
+  private matchesExpectedPlatform(diag: ParsedIpsDiagnostic, c: TConn): boolean {
     if (this.opts.matchesConnection && !this.opts.matchesConnection(diag, c)) return false;
     if (this.opts.expectedPlatformCode === 2 && diag.simulatorUdid !== null) return false;
     if (diag.platform !== null) return diag.platform === this.opts.expectedPlatformCode;
@@ -341,18 +349,67 @@ export class IpsDiagnosticsScanner {
     return !(diag.osVersion !== null && /^macOS\b/i.test(diag.osVersion));
   }
 
-  private scan(c: Connection): Promise<ParsedIpsDiagnostic[]> {
-    const existing = this.inFlightScans.get(c);
-    if (existing) return existing;
-    const promise = this.performScan(c).finally(() => {
-      if (this.inFlightScans.get(c) === promise) this.inFlightScans.delete(c);
-    });
-    this.inFlightScans.set(c, promise);
-    return promise;
+  invalidateDir(dirPath: string): void {
+    const normalized = path.resolve(dirPath);
+    const prefix = normalized.endsWith(path.sep) ? normalized : `${normalized}${path.sep}`;
+    for (const key of this.parseCache.keys()) {
+      if (key === normalized || key.startsWith(prefix)) {
+        this.parseCache.delete(key);
+      }
+    }
   }
 
-  private async performScan(c: Connection): Promise<ParsedIpsDiagnostic[]> {
+  clearCache(): void {
+    this.parseCache.clear();
+  }
+
+  invalidateConnection(c: TConn): void {
+    const dir = this.lastReportsDir.get(c);
+    this.lastReportsDir.delete(c);
+    this.lastSyncedSince.delete(c);
+    if (dir) this.invalidateDir(dir);
+  }
+
+  getInFlight(c: TConn): Promise<void> | null {
+    const existing = this.inFlightScans.get(c);
+    if (!existing) return null;
+    return existing.promise.then(
+      () => undefined,
+      (err: unknown) => {
+        void err;
+      },
+    );
+  }
+
+  private async scan(c: TConn, sinceEpochMs: number): Promise<ParsedIpsDiagnostic[]> {
+    const existing = this.inFlightScans.get(c);
+    if (existing) {
+      if (!this.opts.beforeScan || sinceEpochMs >= existing.sinceEpochMs) {
+        return existing.promise;
+      }
+      await existing.promise.catch((err: unknown) => {
+        void err;
+      });
+      return this.scan(c, sinceEpochMs);
+    }
+    const entry = {
+      sinceEpochMs,
+      promise: Promise.resolve<ParsedIpsDiagnostic[]>([]),
+    };
+    entry.promise = this.performScan(c, sinceEpochMs).finally(() => {
+      if (this.inFlightScans.get(c) === entry) this.inFlightScans.delete(c);
+    });
+    this.inFlightScans.set(c, entry);
+    return entry.promise;
+  }
+
+  private async performScan(c: TConn, sinceEpochMs: number): Promise<ParsedIpsDiagnostic[]> {
+    if (this.opts.beforeScan) {
+      await this.opts.beforeScan(c, sinceEpochMs);
+      this.lastSyncedSince.set(c, Math.min(this.lastSyncedSince.get(c) ?? Infinity, sinceEpochMs));
+    }
     const diagDir = await this.opts.resolveReportsDir(c);
+    this.lastReportsDir.set(c, diagDir);
     let files: string[];
     try {
       files = await this.fsOps.readDir(diagDir);
@@ -367,8 +424,8 @@ export class IpsDiagnosticsScanner {
       try {
         const st = await this.fsOps.stat(fullPath);
         if (st.isFile()) statted.push({ fileName, fullPath, mtimeMs: st.mtimeMs });
-      } catch {
-        continue;
+      } catch (err) {
+        void err;
       }
     }
     statted.sort((a, b) =>
@@ -381,6 +438,9 @@ export class IpsDiagnosticsScanner {
       const cached = this.parseCache.get(fullPath);
       let diag: ParsedIpsDiagnostic | null;
       if (cached && cached.mtimeMs === mtimeMs) {
+        // Refresh recency for true LRU eviction
+        this.parseCache.delete(fullPath);
+        this.parseCache.set(fullPath, cached);
         diag = cached.diag;
       } else {
         let raw: string;
@@ -393,7 +453,9 @@ export class IpsDiagnosticsScanner {
           fallbackEpochMs: mtimeMs,
           fallbackSummary: this.fallbackCrashSummary,
         });
-        if (this.parseCache.size >= MAX_IPS_PARSE_CACHE_ENTRIES && !this.parseCache.has(fullPath)) {
+        if (this.parseCache.has(fullPath)) {
+          this.parseCache.delete(fullPath);
+        } else if (this.parseCache.size >= MAX_IPS_PARSE_CACHE_ENTRIES) {
           const oldest = this.parseCache.keys().next().value;
           if (oldest !== undefined) this.parseCache.delete(oldest);
         }
@@ -410,21 +472,22 @@ export class IpsDiagnosticsScanner {
     return parsedList;
   }
 
-  private async pollByKind<T extends CrashReport | WatchdogReport>(
-    c: Connection,
+  private async pollMatching<R extends CrashReport | WatchdogReport>(
+    c: TConn,
     sinceEpochMs: number,
-    kind: "crash" | "watchdog",
-  ): Promise<{ reports: T[]; maxEpochMs: number | null }> {
-    const diagnostics = await this.scan(c);
-    const matched = diagnostics
-      .filter((d) => d.kind === kind && d.report.timestampMs > sinceEpochMs)
-      .map((d) => d.report as T);
+    pick: (diag: ParsedIpsDiagnostic) => R | null,
+  ): Promise<{ reports: R[]; maxEpochMs: number | null }> {
+    const diagnostics = await this.scan(c, sinceEpochMs);
+    const matched: R[] = [];
+    for (const d of diagnostics) {
+      if (d.report.timestampMs <= sinceEpochMs) continue;
+      const picked = pick(d);
+      if (picked !== null) matched.push(picked);
+    }
 
-    if (matched.length === 0) return { reports: [], maxEpochMs: null };
-    const maxEpochMs = matched.reduce(
-      (max, r) => Math.max(max, r.timestampMs),
-      matched[0]!.timestampMs,
-    );
+    const first = matched[0];
+    if (!first) return { reports: [], maxEpochMs: null };
+    const maxEpochMs = matched.reduce((max, r) => Math.max(max, r.timestampMs), first.timestampMs);
     return {
       reports:
         matched.length > MAX_REPORTS_PER_POLL ? matched.slice(-MAX_REPORTS_PER_POLL) : matched,
@@ -433,16 +496,16 @@ export class IpsDiagnosticsScanner {
   }
 
   pollCrashes(
-    c: Connection,
+    c: TConn,
     sinceEpochMs: number,
   ): Promise<{ reports: CrashReport[]; maxEpochMs: number | null }> {
-    return this.pollByKind<CrashReport>(c, sinceEpochMs, "crash");
+    return this.pollMatching(c, sinceEpochMs, (d) => (d.kind === "crash" ? d.report : null));
   }
 
   pollWatchdogs(
-    c: Connection,
+    c: TConn,
     sinceEpochMs: number,
   ): Promise<{ reports: WatchdogReport[]; maxEpochMs: number | null }> {
-    return this.pollByKind<WatchdogReport>(c, sinceEpochMs, "watchdog");
+    return this.pollMatching(c, sinceEpochMs, (d) => (d.kind === "watchdog" ? d.report : null));
   }
 }

@@ -219,7 +219,8 @@ describe("Unified 3-platform helper setup engine (Scheme A)", () => {
       runStreaming: async (cmd, args, opts) => {
         streamingCalls.push({ cmd, args: [...args] });
         if (cmd === "bash" && args[0]?.endsWith("build-simulator.sh")) {
-          const cacheDir = opts?.env?.TEA_IOS_HELPER_CACHE_DIR!;
+          const cacheDir = opts?.env?.TEA_IOS_HELPER_CACHE_DIR;
+          if (!cacheDir) throw new Error("Expected TEA_IOS_HELPER_CACHE_DIR");
           const simProd = path.join(cacheDir, "Build", "Products", "Debug-iphonesimulator");
           fs.mkdirSync(path.join(simProd, "TeaHelperUITests-Runner.app"), { recursive: true });
           fs.writeFileSync(path.join(cacheDir, "Build", "Products", "TeaHelper.xctestrun"), "plist");

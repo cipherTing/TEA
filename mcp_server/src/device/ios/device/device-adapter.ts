@@ -3,12 +3,10 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  abortableSleep,
-  currentAbortSignal,
-  runWithoutAbortSignal,
-} from "../../../abort.js";
-import type { AppInfo } from "../../../reply.js";
+import { currentAbortSignal, runWithoutAbortSignal } from "../../../abort.js";
+import type { AppInfo } from "../../../app-info.js";
+import { TeaError } from "../../../errors.js";
+import { abortableDeviceSleep } from "../../helper-http.js";
 import {
   type ExecFileFn,
   type FsOps,
@@ -19,7 +17,7 @@ import {
 } from "../../process.js";
 import {
   DeviceError,
-  PrepareResult,
+  type PrepareResult,
   helperSetupRequiredError,
   redactHomePath,
 } from "../../types.js";
@@ -35,7 +33,7 @@ import {
 import { IosProvider } from "../ios-provider.js";
 import { serializePlistXml } from "../plist.js";
 import { DevicectlClient, type PhysicalIosDevice } from "./devicectl.js";
-import { checkCachedResignedDeviceRunner } from "./resigner.js";
+import { type CachedResignedRunnerCheck, checkCachedResignedDeviceRunner } from "./resigner.js";
 import { UsbmuxForwarder, type UsbmuxForwarderHandle } from "./usbmuxd.js";
 
 const DEFAULT_DEVICE_HELPER_PORT = 18889;
@@ -44,7 +42,7 @@ const DEFAULT_XCTEST_BUNDLE_NAME = "TeaHelperUITests.xctest";
 const MAX_CRASH_FILES_COPIED_PER_POLL = 20;
 const CRASH_MTIME_SKEW_MARGIN_MS = 1_000;
 
-export type IosDeviceLaunchMode = "devicectl" | "xctestrun";
+type IosDeviceLaunchMode = "devicectl" | "xctestrun";
 
 export interface IosDeviceConnection extends IosHostConnection {
   udid: string;
@@ -57,9 +55,10 @@ export interface IosDeviceConnection extends IosHostConnection {
   crashStagingDir: string;
   copiedCrashFiles: Set<string>;
   xctestrunTempDir?: string;
+  runnerExecutableName?: string;
 }
 
-export interface IosDevicePrepareResult extends PrepareResult {
+interface IosDevicePrepareResult extends PrepareResult<IosDeviceConnection> {
   connection: IosDeviceConnection;
 }
 
@@ -89,8 +88,7 @@ function createDefaultDeviceDeps(): IosDeviceProviderDeps {
     execFile: defaultExecFile,
     spawn: defaultSpawn,
     fetch: globalThis.fetch,
-    sleep: (ms, signal) =>
-      abortableSleep(ms, signal, () => DeviceError.timeout("Device operation cancelled.")),
+    sleep: (ms, signal) => abortableDeviceSleep(ms, signal),
     homeDir: () => os.homedir(),
     tempDir: () => os.tmpdir(),
     env: () => process.env,
@@ -110,7 +108,7 @@ function resolveLaunchMode(device: PhysicalIosDevice, env: NodeJS.ProcessEnv): I
   return device.osMajorVersion >= 27 ? "xctestrun" : "devicectl";
 }
 
-export function buildDeviceXctestrunPlist(opts: {
+function buildDeviceXctestrunPlist(opts: {
   signedAppPath: string;
   runnerBundleId: string;
   xctestBundleName?: string;
@@ -229,7 +227,16 @@ export async function locateUnsignedDeviceIpa(opts: {
     opts.helperRootDir ??
     (opts.env.TEA_IOS_HELPER_DIR?.trim()
       ? path.resolve(opts.env.TEA_IOS_HELPER_DIR.trim())
-      : path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..", "..", "apps", "ios-helper"));
+      : path.resolve(
+          path.dirname(fileURLToPath(import.meta.url)),
+          "..",
+          "..",
+          "..",
+          "..",
+          "..",
+          "apps",
+          "ios-helper",
+        ));
 
   pushCandidate(
     path.join(effectiveHelperRoot, "build", "device", UNSIGNED_IPA_FILENAME),
@@ -240,7 +247,9 @@ export async function locateUnsignedDeviceIpa(opts: {
 
   const deviceCacheRoot = path.join(opts.homeDir, ".TEA", "ios-helper", "device");
   try {
-    const entries = opts.readDir ? await opts.readDir(deviceCacheRoot) : await fsp.readdir(deviceCacheRoot);
+    const entries = opts.readDir
+      ? await opts.readDir(deviceCacheRoot)
+      : await fsp.readdir(deviceCacheRoot);
     for (const ver of entries
       .filter((name) => name !== "resigned" && !name.startsWith("."))
       .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))) {
@@ -252,7 +261,10 @@ export async function locateUnsignedDeviceIpa(opts: {
   } catch {
     // Cache dir may not exist yet
   }
-  pushCandidate(path.join(deviceCacheRoot, UNSIGNED_IPA_FILENAME), "cache (~/.TEA/ios-helper/device)");
+  pushCandidate(
+    path.join(deviceCacheRoot, UNSIGNED_IPA_FILENAME),
+    "cache (~/.TEA/ios-helper/device)",
+  );
 
   for (const candidate of candidates) {
     if (await isRegularFile(candidate.filePath)) {
@@ -267,7 +279,7 @@ export async function locateUnsignedDeviceIpa(opts: {
   };
 }
 
-export class DeviceHostAdapter implements IosHostAdapter<IosDeviceConnection> {
+class DeviceHostAdapter implements IosHostAdapter<IosDeviceConnection> {
   readonly platform = "ios-device" as const;
   readonly platformLabel = "iOS Device";
   readonly ipsPlatformCode = 2 as const;
@@ -275,11 +287,7 @@ export class DeviceHostAdapter implements IosHostAdapter<IosDeviceConnection> {
   readonly sleepImpl?: (ms: number, signal?: AbortSignal) => Promise<void>;
   readonly fsOps?: Partial<FsOps>;
   private readonly deps: IosDeviceProviderDeps;
-  private readonly disposed = new WeakSet<IosHostConnection>();
-  private readonly inFlightCrashSyncs = new WeakMap<
-    IosHostConnection,
-    { sinceEpochMs: number; promise: Promise<void> }
-  >();
+  private readonly disposed = new WeakSet<IosDeviceConnection>();
 
   constructor(deps?: Partial<IosDeviceProviderDeps>) {
     this.deps = { ...createDefaultDeviceDeps(), ...deps };
@@ -292,12 +300,11 @@ export class DeviceHostAdapter implements IosHostAdapter<IosDeviceConnection> {
     };
   }
 
-  private requireDeviceConnection(c: IosHostConnection): IosDeviceConnection {
-    const conn = c as Partial<IosDeviceConnection>;
-    if (!conn.coreDeviceId || !conn.udid) {
+  private requireDeviceConnection(c: IosDeviceConnection): IosDeviceConnection {
+    if (!c.coreDeviceId || !c.udid) {
       throw DeviceError.unreachable("iOS Device connection metadata is missing.");
     }
-    return conn as IosDeviceConnection;
+    return c;
   }
 
   async prepareHost(
@@ -327,7 +334,7 @@ export class DeviceHostAdapter implements IosHostAdapter<IosDeviceConnection> {
       throw helperSetupRequiredError("ios-device", reason, selected.udid);
     }
 
-    let checked;
+    let checked: CachedResignedRunnerCheck;
     try {
       checked = await this.deps.checkResignedRunner({
         udid: selected.udid,
@@ -349,7 +356,7 @@ export class DeviceHostAdapter implements IosHostAdapter<IosDeviceConnection> {
       throw err;
     }
 
-    if (extSignal?.aborted) throw DeviceError.timeout("iOS Device preparation cancelled.");
+    if (extSignal?.aborted) throw TeaError.cancelled("iOS Device preparation cancelled.");
     if (!checked.hit) {
       throw helperSetupRequiredError(
         "ios-device",
@@ -359,7 +366,9 @@ export class DeviceHostAdapter implements IosHostAdapter<IosDeviceConnection> {
     }
     const resigned = checked.result;
 
-    if (!(await this.deps.devicectl.hasInstalledApp(selected.identifier, resigned.runnerBundleId))) {
+    if (
+      !(await this.deps.devicectl.hasInstalledApp(selected.identifier, resigned.runnerBundleId))
+    ) {
       throw helperSetupRequiredError(
         "ios-device",
         `Resigned iOS Device helper (${resigned.runnerBundleId}) is not installed on "${selected.name}" (${selected.udid}).`,
@@ -371,6 +380,7 @@ export class DeviceHostAdapter implements IosHostAdapter<IosDeviceConnection> {
     const devicePort = this.deps.devicePort ?? DEFAULT_DEVICE_HELPER_PORT;
 
     let runnerPid: number | undefined;
+    let runnerExecutableName: string | undefined;
     let monitoredRunner: MonitoredRunnerProcess | undefined;
     let xctestrunTempDir: string | undefined;
     let forwarderHandle: UsbmuxForwarderHandle | undefined;
@@ -391,14 +401,16 @@ export class DeviceHostAdapter implements IosHostAdapter<IosDeviceConnection> {
         );
         runnerPid = launched.pid;
       } else {
-        const runnerExecutableName =
+        runnerExecutableName =
           path.basename(resigned.signedAppPath, ".app") || "TeaHelperUITests-Runner";
         if (typeof this.deps.devicectl.terminateProcessesByName === "function") {
           await this.deps.devicectl
             .terminateProcessesByName(selected.identifier, runnerExecutableName)
-            .catch(() => {});
+            .catch((err: unknown) => {
+              void err;
+            });
         }
-        if (extSignal?.aborted) throw DeviceError.timeout("iOS Device preparation cancelled.");
+        if (extSignal?.aborted) throw TeaError.cancelled("iOS Device preparation cancelled.");
 
         xctestrunTempDir = path.join(tempDir, `tea-ios-xctestrun-${randomUUID()}`);
         await fsp.mkdir(xctestrunTempDir, { recursive: true });
@@ -455,6 +467,7 @@ export class DeviceHostAdapter implements IosHostAdapter<IosDeviceConnection> {
         crashStagingDir: path.join(tempDir, `tea-ios-device-crashes-${randomUUID()}`),
         copiedCrashFiles: new Set<string>(),
         ...(xctestrunTempDir ? { xctestrunTempDir } : {}),
+        ...(runnerExecutableName ? { runnerExecutableName } : {}),
       };
 
       return { connection, warnings: [] };
@@ -465,43 +478,83 @@ export class DeviceHostAdapter implements IosHostAdapter<IosDeviceConnection> {
           await terminateRunner(monitoredRunner.process);
         }
         if (runnerPid !== undefined) {
-          await this.deps.devicectl.terminateProcess(selected.identifier, runnerPid).catch(() => {});
+          await this.deps.devicectl
+            .terminateProcess(selected.identifier, runnerPid)
+            .catch((e: unknown) => {
+              void e;
+            });
         }
-        await forwarderHandle?.close().catch(() => {});
+        if (
+          runnerExecutableName &&
+          typeof this.deps.devicectl.terminateProcessesByName === "function"
+        ) {
+          await this.deps.devicectl
+            .terminateProcessesByName(selected.identifier, runnerExecutableName)
+            .catch((e: unknown) => {
+              void e;
+            });
+        }
+        await forwarderHandle?.close().catch((e: unknown) => {
+          void e;
+        });
         if (xctestrunTempDir) {
-          await fsp.rm(xctestrunTempDir, { recursive: true, force: true }).catch(() => {});
+          await fsp.rm(xctestrunTempDir, { recursive: true, force: true }).catch((e: unknown) => {
+            void e;
+          });
         }
       });
       throw err;
     }
   }
 
-  async disposeHost(c: IosHostConnection): Promise<void> {
+  markDisposing(c: IosDeviceConnection): void {
     this.disposed.add(c);
-    const conn = c as Partial<IosDeviceConnection>;
+  }
+
+  async disposeHost(c: IosDeviceConnection): Promise<void> {
+    this.disposed.add(c);
     try {
-      if (conn.runnerProcess) await terminateRunner(conn.runnerProcess);
-      if (typeof conn.runnerPid === "number" && conn.runnerPid > 0 && conn.coreDeviceId) {
-        await this.deps.devicectl.terminateProcess(conn.coreDeviceId, conn.runnerPid).catch(() => {});
+      if (c.runnerProcess) await terminateRunner(c.runnerProcess);
+      if (typeof c.runnerPid === "number" && c.runnerPid > 0 && c.coreDeviceId) {
+        await this.deps.devicectl
+          .terminateProcess(c.coreDeviceId, c.runnerPid)
+          .catch((e: unknown) => {
+            void e;
+          });
       }
-    } catch {
+      if (
+        c.runnerExecutableName &&
+        c.coreDeviceId &&
+        typeof this.deps.devicectl.terminateProcessesByName === "function"
+      ) {
+        await this.deps.devicectl
+          .terminateProcessesByName(c.coreDeviceId, c.runnerExecutableName)
+          .catch((e: unknown) => {
+            void e;
+          });
+      }
+    } catch (e) {
       // Best-effort runner termination
+      void e;
     }
 
-    await conn.forwarderClose?.().catch(() => {});
+    await c.forwarderClose?.().catch((e: unknown) => {
+      void e;
+    });
 
-    const inflight = this.inFlightCrashSyncs.get(c);
-    if (inflight) await inflight.promise.catch(() => {});
-
-    if (conn.crashStagingDir) {
-      await fsp.rm(conn.crashStagingDir, { recursive: true, force: true }).catch(() => {});
+    if (c.crashStagingDir) {
+      await fsp.rm(c.crashStagingDir, { recursive: true, force: true }).catch((e: unknown) => {
+        void e;
+      });
     }
-    if (conn.xctestrunTempDir) {
-      await fsp.rm(conn.xctestrunTempDir, { recursive: true, force: true }).catch(() => {});
+    if (c.xctestrunTempDir) {
+      await fsp.rm(c.xctestrunTempDir, { recursive: true, force: true }).catch((e: unknown) => {
+        void e;
+      });
     }
   }
 
-  async listRawApps(c: IosHostConnection, includeSystemApps: boolean): Promise<AppInfo[]> {
+  async listRawApps(c: IosDeviceConnection, includeSystemApps: boolean): Promise<AppInfo[]> {
     const conn = this.requireDeviceConnection(c);
     const entries = await this.deps.devicectl.listApps(conn.coreDeviceId);
     const out: AppInfo[] = [];
@@ -509,7 +562,11 @@ export class DeviceHostAdapter implements IosHostAdapter<IosDeviceConnection> {
       const appId = entry.bundleIdentifier.trim();
       if (!appId) continue;
       if (!includeSystemApps) {
-        if (entry.isHidden || (!entry.isRemovable && !entry.isDeveloper) || appId.startsWith("com.apple.")) {
+        if (
+          entry.isHidden ||
+          (!entry.isRemovable && !entry.isDeveloper) ||
+          appId.startsWith("com.apple.")
+        ) {
           continue;
         }
       }
@@ -518,16 +575,16 @@ export class DeviceHostAdapter implements IosHostAdapter<IosDeviceConnection> {
     return out;
   }
 
-  async launchApp(c: IosHostConnection, bundleId: string): Promise<void> {
+  async launchApp(c: IosDeviceConnection, bundleId: string): Promise<void> {
     const conn = this.requireDeviceConnection(c);
     await this.deps.devicectl.launchProcess(conn.coreDeviceId, bundleId, { activate: true });
   }
 
-  resolveReportsDir(c: IosHostConnection): string {
+  resolveReportsDir(c: IosDeviceConnection): string {
     return this.requireDeviceConnection(c).crashStagingDir;
   }
 
-  excludedDiagnosticApps(c: IosHostConnection): ReadonlySet<string> {
+  excludedDiagnosticApps(c: IosDeviceConnection): ReadonlySet<string> {
     const conn = this.requireDeviceConnection(c);
     if (!conn.runnerBundleId || conn.helperBundleIds.has(conn.runnerBundleId)) {
       return conn.helperBundleIds;
@@ -535,30 +592,24 @@ export class DeviceHostAdapter implements IosHostAdapter<IosDeviceConnection> {
     return new Set([...conn.helperBundleIds, conn.runnerBundleId]);
   }
 
-  async syncDiagnostics(c: IosHostConnection, sinceEpochMs: number): Promise<void> {
+  async syncDiagnostics(c: IosDeviceConnection, sinceEpochMs: number): Promise<void> {
     const conn = this.requireDeviceConnection(c);
-    const existing = this.inFlightCrashSyncs.get(conn);
-    if (existing) {
-      await existing.promise;
-      if (sinceEpochMs >= existing.sinceEpochMs) return;
-      return this.syncDiagnostics(conn, sinceEpochMs);
-    }
-    const entry = { sinceEpochMs, promise: Promise.resolve() };
-    entry.promise = this.performCrashSync(conn, sinceEpochMs).finally(() => {
-      if (this.inFlightCrashSyncs.get(conn) === entry) this.inFlightCrashSyncs.delete(conn);
-    });
-    this.inFlightCrashSyncs.set(conn, entry);
-    return entry.promise;
+    await this.performCrashSync(conn, sinceEpochMs);
   }
 
   private async performCrashSync(conn: IosDeviceConnection, sinceEpochMs: number): Promise<void> {
     if (this.disposed.has(conn)) return;
-    const remoteFiles = await this.deps.devicectl.listCrashFiles(conn.coreDeviceId).catch(() => null);
+    const remoteFiles = await this.deps.devicectl
+      .listCrashFiles(conn.coreDeviceId)
+      .catch(() => null);
     if (!remoteFiles || this.disposed.has(conn)) return;
 
     const candidates = remoteFiles
       .filter((f) => {
-        if (!f.name.toLowerCase().endsWith(".ips") && !f.relativePath.toLowerCase().endsWith(".ips")) {
+        if (
+          !f.name.toLowerCase().endsWith(".ips") &&
+          !f.relativePath.toLowerCase().endsWith(".ips")
+        ) {
           return false;
         }
         if (conn.copiedCrashFiles.has(f.relativePath)) return false;
@@ -581,7 +632,10 @@ export class DeviceHostAdapter implements IosHostAdapter<IosDeviceConnection> {
     await fsp.mkdir(conn.crashStagingDir, { recursive: true });
     for (const file of candidates) {
       if (this.disposed.has(conn)) return;
-      const destPath = path.join(conn.crashStagingDir, sanitizeCrashLocalFilename(file.relativePath));
+      const destPath = path.join(
+        conn.crashStagingDir,
+        sanitizeCrashLocalFilename(file.relativePath),
+      );
       try {
         await this.deps.devicectl.copyCrashFile(conn.coreDeviceId, file.relativePath, destPath);
         conn.copiedCrashFiles.add(file.relativePath);

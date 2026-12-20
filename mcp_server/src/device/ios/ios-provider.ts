@@ -1,30 +1,30 @@
 import {
-  abortableSleep,
-  combineAbortSignals,
+  createScopedTimeout,
   currentAbortSignal,
+  isPlainObject,
   runWithoutAbortSignal,
 } from "../../abort.js";
-import { type PressKey, validateOpenUrl } from "../../params.js";
-import type { AppInfo } from "../../reply.js";
+import type { AppInfo } from "../../app-info.js";
+import { TeaError, isTimeoutOrCancelled } from "../../errors.js";
+import { validateOpenUrl } from "../../params.js";
+import type { PressKey } from "../../protocol/index.js";
 import type { TimelineEvent } from "../../timeline.js";
 import {
+  abortableDeviceSleep,
   buildTreeEndpoint,
   computePerformBudgetMs,
   opPath,
   parseScreenshotResponse,
   parseTransientWaitResult,
-  requestError,
-  requestHelperResponse,
+  requestHelperBinary,
   requestHelperTextWithResponse,
-  responseError,
   sendBestEffortLanding,
 } from "../helper-http.js";
-import { asRecord, nonEmptyString, parseJsonObject } from "../process.js";
-import {
+import { nonEmptyString, parseJsonObject } from "../process.js";
+import type {
   AccessibilityReadinessResult,
   Connection,
   CrashReport,
-  DeviceError,
   DeviceEventBatch,
   DeviceOp,
   DeviceProvider,
@@ -40,17 +40,18 @@ import {
   TreeCaptureResult,
   UiSignals,
 } from "../types.js";
-import {
-  type IosHostAdapter,
-  type IosHostConnection,
-  type IosTargetPlatform,
-  type PingInfo,
-  type WaitForPingOptions,
+import type {
+  IosHostAdapter,
+  IosHostConnection,
+  IosTargetPlatform,
+  PingInfo,
+  WaitForPingOptions,
 } from "./host-adapter.js";
 import { IpsDiagnosticsScanner, isTeaHelperAppId } from "./ips.js";
 
 const PING_POLL_ATTEMPTS = 120;
 const PING_POLL_INTERVAL_MS = 500;
+const DEVICE_EPOCH_CACHE_TTL_MS = 5_000;
 const STATE_REQUEST_TIMEOUT_MS = 5_000;
 const READINESS_REQUEST_TIMEOUT_MS = 6_000;
 const ACTION_BOUNDARY_REQUEST_TIMEOUT_MS = 2_000;
@@ -82,7 +83,7 @@ export function iosCapabilities(platform: IosTargetPlatform): PlatformCapabiliti
 
 export function parsePingPayload(raw: string): PingInfo | null {
   const parsed = parseJsonObject(raw);
-  if (!parsed || parsed.ok !== true) return null;
+  if (parsed?.ok !== true) return null;
   if (parsed.service !== undefined && parsed.service !== "tea-helper") return null;
 
   const rawScale =
@@ -94,7 +95,9 @@ export function parsePingPayload(raw: string): PingInfo | null {
       ? parsed.width_pt
       : 0;
   const heightPt =
-    typeof parsed.height_pt === "number" && Number.isFinite(parsed.height_pt) && parsed.height_pt > 0
+    typeof parsed.height_pt === "number" &&
+    Number.isFinite(parsed.height_pt) &&
+    parsed.height_pt > 0
       ? parsed.height_pt
       : 0;
   const nowEpochMs =
@@ -112,10 +115,10 @@ export function parsePingPayload(raw: string): PingInfo | null {
   };
 }
 
-export function parseIosUiSignals(raw: string): UiSignals {
+function parseIosUiSignals(raw: string): UiSignals {
   const parsed = parseJsonObject(raw);
-  if (!parsed || parsed.ok !== true) {
-    throw DeviceError.command("iOS helper returned an invalid /state response.");
+  if (parsed?.ok !== true) {
+    throw TeaError.command("iOS helper returned an invalid /state response.");
   }
 
   const nowEpochMs =
@@ -129,14 +132,14 @@ export function parseIosUiSignals(raw: string): UiSignals {
 
   if (Array.isArray(parsed.events)) {
     for (const item of parsed.events) {
-      const obj = asRecord(item);
-      if (!obj || typeof obj.kind !== "string") continue;
+      if (!isPlainObject(item) || typeof item.kind !== "string") continue;
+      const obj = item;
       const rawEpoch =
         typeof obj.epoch_ms === "number" && Number.isFinite(obj.epoch_ms) && obj.epoch_ms > 0
           ? Math.trunc(obj.epoch_ms)
           : null;
       if (rawEpoch === null) {
-        throw DeviceError.command(
+        throw TeaError.command(
           "iOS helper /state event is missing a valid positive epoch_ms timestamp.",
         );
       }
@@ -187,38 +190,54 @@ export function parseIosUiSignals(raw: string): UiSignals {
 }
 
 function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
-  return abortableSleep(ms, signal, () => DeviceError.timeout("Device operation cancelled."));
+  return abortableDeviceSleep(ms, signal);
+}
+
+function isValidHostConnection(c: Connection): c is IosHostConnection {
+  const candidate = c as Partial<IosHostConnection>;
+  return (
+    typeof candidate.port === "number" && Number.isInteger(candidate.port) && candidate.port > 0
+  );
 }
 
 export class IosProvider<TConn extends IosHostConnection = IosHostConnection>
-  implements DeviceProvider
+  implements DeviceProvider<TConn>
 {
   readonly platform: IosTargetPlatform;
   protected readonly adapter: IosHostAdapter<TConn>;
-  private readonly ipsScanner: IpsDiagnosticsScanner;
+  private readonly ipsScanner: IpsDiagnosticsScanner<TConn>;
   private readonly sleepImpl: (ms: number, signal?: AbortSignal) => Promise<void>;
   private readonly landedConnections = new WeakSet<Connection>();
   private readonly disposedConnections = new WeakSet<Connection>();
-  readonly runtimeInfo?: (c: Connection) => Promise<ProviderRuntimeInfo | null>;
+  private readonly cachedEpochMs = new WeakMap<
+    Connection,
+    { value: number; capturedAtMs: number }
+  >();
+  private readonly consumedExternalEpoch = new WeakSet<Connection>();
+  readonly runtimeInfo?: (c: TConn) => Promise<ProviderRuntimeInfo | null>;
 
   constructor(adapter: IosHostAdapter<TConn>) {
     this.adapter = adapter;
     this.platform = adapter.platform;
     this.sleepImpl = adapter.sleepImpl ?? defaultSleep;
-    this.ipsScanner = new IpsDiagnosticsScanner({
+    this.ipsScanner = new IpsDiagnosticsScanner<TConn>({
       expectedPlatformCode: adapter.ipsPlatformCode,
       resolveReportsDir: (c) => adapter.resolveReportsDir(this.requireConnection(c)),
       matchesConnection: adapter.matchesDiagnostic
-        ? (diag, c) => adapter.matchesDiagnostic!(diag, this.requireConnection(c))
+        ? (diag, c) => adapter.matchesDiagnostic?.(diag, this.requireConnection(c)) ?? true
         : undefined,
       excludedApps: adapter.excludedDiagnosticApps
-        ? (c) => adapter.excludedDiagnosticApps!(this.requireConnection(c))
+        ? (c) => adapter.excludedDiagnosticApps?.(this.requireConnection(c))
+        : undefined,
+      beforeScan: adapter.syncDiagnostics
+        ? (c, sinceEpochMs) =>
+            adapter.syncDiagnostics?.(this.requireConnection(c), sinceEpochMs) ?? Promise.resolve()
         : undefined,
       ...adapter.fsOps,
     });
     if (adapter.runtimeInfo) {
       const hook = adapter.runtimeInfo.bind(adapter);
-      this.runtimeInfo = (c: Connection) => hook(this.requireConnection(c));
+      this.runtimeInfo = (c: TConn) => hook(this.requireConnection(c));
     }
   }
 
@@ -226,14 +245,17 @@ export class IosProvider<TConn extends IosHostConnection = IosHostConnection>
     return iosCapabilities(this.platform);
   }
 
-  private requireConnection(c: Connection): IosHostConnection {
-    const conn = c as Partial<IosHostConnection>;
-    if (typeof conn.port !== "number" || !Number.isInteger(conn.port) || conn.port <= 0) {
-      throw DeviceError.unreachable(
+  private nowMs(): number {
+    return this.adapter.nowMs ? this.adapter.nowMs() : Date.now();
+  }
+
+  private requireConnection(c: TConn): TConn {
+    if (!isValidHostConnection(c)) {
+      throw TeaError.unreachable(
         `${this.adapter.platformLabel} helper connection is missing a valid loopback port.`,
       );
     }
-    return conn as IosHostConnection;
+    return c;
   }
 
   private baseUrl(conn: IosHostConnection): string {
@@ -245,7 +267,7 @@ export class IosProvider<TConn extends IosHostConnection = IosHostConnection>
   }
 
   private requestTextWithResponse(
-    c: Connection,
+    c: TConn,
     endpointPath: string,
     body: unknown | null,
     budgetMs: number,
@@ -262,7 +284,7 @@ export class IosProvider<TConn extends IosHostConnection = IosHostConnection>
   }
 
   private async requestText(
-    c: Connection,
+    c: TConn,
     endpointPath: string,
     body: unknown | null,
     budgetMs: number,
@@ -279,135 +301,172 @@ export class IosProvider<TConn extends IosHostConnection = IosHostConnection>
 
     for (let attempt = 0; attempt < attempts; attempt += 1) {
       if (extSignal?.aborted) {
-        throw DeviceError.timeout(`${label} preparation cancelled.`);
+        throw TeaError.cancelled(`${label} preparation cancelled.`);
       }
       const abortReason = opts?.checkAbortReason?.();
       if (abortReason) {
-        throw DeviceError.unreachable(abortReason);
+        throw TeaError.unreachable(abortReason);
       }
+      const scoped = createScopedTimeout(2000, extSignal);
       try {
         const res = await this.adapter.fetchImpl(`http://127.0.0.1:${port}/ping`, {
           method: "GET",
-          signal: combineAbortSignals(AbortSignal.timeout(2000), extSignal),
+          signal: scoped.signal,
         });
         if (res.ok) {
           const parsed = parsePingPayload(await res.text());
           if (parsed) return parsed;
         } else {
-          await res.body?.cancel?.().catch(() => {});
+          await res.body?.cancel?.().catch((cancelErr: unknown) => {
+            void cancelErr;
+          });
         }
       } catch (err) {
         if (extSignal?.aborted) {
-          throw DeviceError.timeout(`${label} preparation cancelled.`);
+          throw TeaError.cancelled(`${label} preparation cancelled.`, { cause: err });
         }
-        if (err instanceof DeviceError && err.kind === "timeout") throw err;
+        if (isTimeoutOrCancelled(err)) throw err;
+      } finally {
+        scoped.dispose();
       }
       await this.sleepImpl(intervalMs, extSignal);
     }
 
     const tail = opts?.formatTimeoutDetail?.() ?? "";
     const tailNote = tail.trim() ? ` Output: ${tail.trim()}` : "";
-    throw DeviceError.unreachable(
+    throw TeaError.unreachable(
       `${label} helper failed to become ready on 127.0.0.1:${port}.${tailNote}`,
     );
   }
 
-  prepare(
-    requested?: string | null,
-    opts?: PrepareOptions,
-  ): Promise<PrepareResult & { connection: TConn }> {
-    return this.adapter.prepareHost(requested, (port, waitOpts) => this.waitForPing(port, waitOpts), opts);
+  async prepare(requested?: string | null, opts?: PrepareOptions): Promise<PrepareResult<TConn>> {
+    const result = await this.adapter.prepareHost(
+      requested,
+      (port, waitOpts) => this.waitForPing(port, waitOpts),
+      opts,
+    );
+    if (
+      typeof result.connection.deviceEpochMs === "number" &&
+      Number.isFinite(result.connection.deviceEpochMs) &&
+      result.connection.deviceEpochMs > 0
+    ) {
+      this.cachedEpochMs.set(result.connection, {
+        value: Math.trunc(result.connection.deviceEpochMs),
+        capturedAtMs: this.nowMs(),
+      });
+    }
+    return result;
   }
 
-  async isHelperReachable(c: Connection, timeoutMs = 1500): Promise<boolean> {
-    let conn: IosHostConnection;
+  async isHelperReachable(c: TConn, timeoutMs = 1500): Promise<boolean> {
+    let conn: TConn;
     try {
       conn = this.requireConnection(c);
     } catch {
       return false;
     }
     const extSignal = currentAbortSignal();
+    const scoped = createScopedTimeout(timeoutMs, extSignal);
     try {
       const res = await this.adapter.fetchImpl(`${this.baseUrl(conn)}/ping`, {
         method: "GET",
-        signal: combineAbortSignals(AbortSignal.timeout(timeoutMs), extSignal),
+        signal: scoped.signal,
       });
       if (!res.ok) {
-        await res.body?.cancel?.().catch(() => {});
+        await res.body?.cancel?.().catch((cancelErr: unknown) => {
+          void cancelErr;
+        });
         return false;
       }
       const parsed = parsePingPayload(await res.text());
       return parsed !== null;
     } catch {
       return false;
+    } finally {
+      scoped.dispose();
     }
   }
 
-  async dispose(c: Connection): Promise<void> {
+  async dispose(c: TConn): Promise<void> {
     if (!c || typeof c !== "object" || this.disposedConnections.has(c)) return;
     this.disposedConnections.add(c);
-    const conn = c as IosHostConnection;
+    this.cachedEpochMs.delete(c);
+    this.adapter.markDisposing?.(c);
 
     await runWithoutAbortSignal(async () => {
       try {
-        if (
-          !this.landedConnections.has(c) &&
-          typeof conn.port === "number" &&
-          Number.isInteger(conn.port) &&
-          conn.port > 0
-        ) {
+        if (!this.landedConnections.has(c) && isValidHostConnection(c)) {
           await sendBestEffortLanding({
-            baseUrl: this.baseUrl(conn),
+            baseUrl: this.baseUrl(c),
             fetchImpl: this.adapter.fetchImpl,
           });
         }
       } finally {
         try {
-          await this.adapter.disposeHost(conn);
+          const inflight = this.ipsScanner.getInFlight(c);
+          if (inflight !== null) {
+            await inflight;
+          }
+          await this.adapter.disposeHost(c);
         } finally {
-          conn.stopRunnerMonitor?.();
+          this.ipsScanner.invalidateConnection(c);
+          c.stopRunnerMonitor?.();
         }
       }
     });
   }
 
-  async deviceEpochMs(c: Connection): Promise<number | null> {
+  async deviceEpochMs(c: TConn): Promise<number | null> {
     const conn = this.requireConnection(c);
-    if (
+    const cached = this.cachedEpochMs.get(conn);
+    if (cached) {
+      this.cachedEpochMs.delete(conn);
+      conn.deviceEpochMs = undefined;
+      this.consumedExternalEpoch.add(conn);
+      if (this.nowMs() - cached.capturedAtMs <= DEVICE_EPOCH_CACHE_TTL_MS) {
+        return cached.value;
+      }
+    } else if (
+      !this.consumedExternalEpoch.has(conn) &&
       typeof conn.deviceEpochMs === "number" &&
       Number.isFinite(conn.deviceEpochMs) &&
       conn.deviceEpochMs > 0
     ) {
-      return Math.trunc(conn.deviceEpochMs);
+      this.consumedExternalEpoch.add(conn);
+      const val = Math.trunc(conn.deviceEpochMs);
+      conn.deviceEpochMs = undefined;
+      return val;
     }
+
     try {
       const raw = await this.requestText(conn, "/ping", null, READINESS_REQUEST_TIMEOUT_MS);
       const ping = parsePingPayload(raw);
       if (ping?.nowEpochMs !== null && ping?.nowEpochMs !== undefined) {
-        conn.deviceEpochMs = ping.nowEpochMs;
         return ping.nowEpochMs;
       }
-    } catch {
+    } catch (err) {
+      if (currentAbortSignal()?.aborted || (err instanceof TeaError && err.kind === "cancelled")) {
+        throw err instanceof TeaError
+          ? err
+          : TeaError.cancelled("Request /ping cancelled.", { cause: err });
+      }
       // Non-fatal fallback
     }
     return this.adapter.nowMs ? this.adapter.nowMs() : null;
   }
 
-  async page(c: Connection): Promise<string | null> {
+  async page(c: TConn): Promise<string | null> {
     const conn = this.requireConnection(c);
     const raw = await this.requestText(conn, "/state?peek=1", null, STATE_REQUEST_TIMEOUT_MS);
     const parsed = parseJsonObject(raw);
-    if (!parsed || parsed.ok !== true) {
-      throw DeviceError.command("iOS helper returned an invalid /state response.");
-    }
-    if (typeof parsed.now_epoch_ms === "number" && parsed.now_epoch_ms > 0) {
-      conn.deviceEpochMs = Math.trunc(parsed.now_epoch_ms);
+    if (parsed?.ok !== true) {
+      throw TeaError.command("iOS helper returned an invalid /state response.");
     }
     return nonEmptyString(parsed.active_app);
   }
 
   async isAccessibilityReady(
-    c: Connection,
+    c: TConn,
     targetAppId?: string | null,
   ): Promise<AccessibilityReadinessResult> {
     const trimmed = targetAppId?.trim();
@@ -417,13 +476,12 @@ export class IosProvider<TConn extends IosHostConnection = IosHostConnection>
     const raw = await this.requestText(c, endpoint, null, READINESS_REQUEST_TIMEOUT_MS);
     const parsed = parseJsonObject(raw);
     if (
-      !parsed ||
-      parsed.ok !== true ||
+      parsed?.ok !== true ||
       typeof parsed.ready !== "boolean" ||
       (parsed.app !== undefined && parsed.app !== null && typeof parsed.app !== "string") ||
       (parsed.detail !== undefined && parsed.detail !== null && typeof parsed.detail !== "string")
     ) {
-      throw DeviceError.command("iOS helper returned an invalid /accessibility_ready response.");
+      throw TeaError.command("iOS helper returned an invalid /accessibility_ready response.");
     }
     const detail = nonEmptyString(parsed.detail);
     return {
@@ -433,7 +491,7 @@ export class IosProvider<TConn extends IosHostConnection = IosHostConnection>
     };
   }
 
-  async displayMetrics(c: Connection): Promise<DisplayMetrics | null> {
+  async displayMetrics(c: TConn): Promise<DisplayMetrics | null> {
     const raw = await this.requestText(c, "/ping", null, READINESS_REQUEST_TIMEOUT_MS);
     const ping = parsePingPayload(raw);
     if (!ping || ping.widthPx <= 0 || ping.heightPx <= 0) return null;
@@ -444,32 +502,29 @@ export class IosProvider<TConn extends IosHostConnection = IosHostConnection>
     return { width: ping.widthPx, height: ping.heightPx };
   }
 
-  private async markActionBoundary(c: Connection): Promise<void> {
+  private async markActionBoundary(c: TConn): Promise<void> {
     const extSignal = currentAbortSignal();
     if (extSignal?.aborted) {
-      throw DeviceError.timeout(
+      throw TeaError.cancelled(
         "Request /action_boundary cancelled; the device session is retained.",
       );
     }
     try {
       await this.requestText(c, "/action_boundary", {}, ACTION_BOUNDARY_REQUEST_TIMEOUT_MS);
     } catch (err) {
-      if (extSignal?.aborted) {
-        throw err instanceof DeviceError
+      if (extSignal?.aborted || (err instanceof TeaError && err.kind === "cancelled")) {
+        throw err instanceof TeaError
           ? err
-          : DeviceError.timeout(
+          : TeaError.cancelled(
               "Request /action_boundary cancelled; the device session is retained.",
+              { cause: err },
             );
       }
       // Best-effort
     }
   }
 
-  async tree(
-    c: Connection,
-    system = false,
-    opts?: TreeCaptureOptions,
-  ): Promise<TreeCaptureResult> {
+  async tree(c: TConn, system = false, opts?: TreeCaptureOptions): Promise<TreeCaptureResult> {
     const endpoint = buildTreeEndpoint(system, opts);
     const { text, response } = await this.requestTextWithResponse(
       c,
@@ -483,44 +538,27 @@ export class IosProvider<TConn extends IosHostConnection = IosHostConnection>
       : { tree: text };
   }
 
-  async shot(c: Connection, opts?: { quality?: number }): Promise<Frame> {
+  async shot(c: TConn, opts?: { quality?: number }): Promise<Frame> {
     const conn = this.requireConnection(c);
-    const extSignal = currentAbortSignal();
     const quality = Math.min(100, Math.max(1, Math.round(opts?.quality ?? 80)));
     const endpointPath = `/screenshot?quality=${quality}`;
     const budgetMs = 10_000;
 
-    const res = await requestHelperResponse({
-      baseUrl: this.baseUrl(conn),
-      endpointPath,
-      body: null,
-      budgetMs,
-      fetchImpl: this.adapter.fetchImpl,
-      getFailureDetail: () => this.getConnectionFailureDetail(conn),
-    });
-    if (!res.ok) {
-      let text = "";
-      try {
-        text = await res.text();
-      } catch (err) {
-        throw requestError(err, endpointPath, budgetMs, extSignal, this.getConnectionFailureDetail(conn));
-      }
-      throw (
-        responseError(res.status, text) ??
-        DeviceError.failure("screenshot_failed", "Screenshot failed.")
-      );
-    }
-
-    let bytes: Buffer;
-    try {
-      bytes = Buffer.from(await res.arrayBuffer());
-    } catch (err) {
-      throw requestError(err, endpointPath, budgetMs, extSignal, this.getConnectionFailureDetail(conn));
-    }
-    return parseScreenshotResponse(res, bytes, { requireDimensions: true });
+    const { bytes, response } = await requestHelperBinary(
+      {
+        baseUrl: this.baseUrl(conn),
+        endpointPath,
+        body: null,
+        budgetMs,
+        fetchImpl: this.adapter.fetchImpl,
+        getFailureDetail: () => this.getConnectionFailureDetail(conn),
+      },
+      () => TeaError.failure("screenshot_failed", "Screenshot failed."),
+    );
+    return parseScreenshotResponse(response, bytes, { requireDimensions: true });
   }
 
-  async apps(c: Connection, includeSystemApps: boolean): Promise<AppInfo[]> {
+  async apps(c: TConn, includeSystemApps: boolean): Promise<AppInfo[]> {
     const conn = this.requireConnection(c);
     const raw = await this.adapter.listRawApps(conn, includeSystemApps);
     const excluded = this.adapter.excludedDiagnosticApps?.(conn);
@@ -538,16 +576,16 @@ export class IosProvider<TConn extends IosHostConnection = IosHostConnection>
     return out;
   }
 
-  async launch(c: Connection, appId: string, entry?: string): Promise<string> {
+  async launch(c: TConn, appId: string, entry?: string): Promise<string> {
     if (entry !== undefined) {
-      throw DeviceError.failure(
+      throw TeaError.failure(
         "invalid_argument",
         `openApp \`entry\` is not supported on ${this.platform} (supportsAppEntry=false).`,
       );
     }
     const trimmed = appId.trim();
     if (!trimmed || /\s/.test(trimmed)) {
-      throw DeviceError.failure(
+      throw TeaError.failure(
         "invalid_argument",
         "openApp requires a valid non-empty iOS bundle ID.",
       );
@@ -558,10 +596,10 @@ export class IosProvider<TConn extends IosHostConnection = IosHostConnection>
     return trimmed;
   }
 
-  async stop(c: Connection, appId: string): Promise<void> {
+  async stop(c: TConn, appId: string): Promise<void> {
     const trimmed = appId.trim();
     if (!trimmed || /\s/.test(trimmed)) {
-      throw DeviceError.failure(
+      throw TeaError.failure(
         "invalid_argument",
         "closeApp requires a valid non-empty iOS bundle ID.",
       );
@@ -569,24 +607,24 @@ export class IosProvider<TConn extends IosHostConnection = IosHostConnection>
     await this.requestText(c, "/terminate_app", { app_id: trimmed }, 15_000);
   }
 
-  async openUrl(c: Connection, rawUrl: string): Promise<string> {
+  async openUrl(c: TConn, rawUrl: string): Promise<string> {
     const url = validateOpenUrl(rawUrl);
     await this.requestText(c, "/open_url", { url }, 15_000);
     return url;
   }
 
-  async setClipboard(c: Connection, text: string): Promise<string> {
+  async setClipboard(c: TConn, text: string): Promise<string> {
     if (!text) {
-      throw DeviceError.failure("invalid_argument", "Clipboard text must not be empty.");
+      throw TeaError.failure("invalid_argument", "Clipboard text must not be empty.");
     }
     const raw = await this.requestText(c, "/clipboard", { text }, 6000);
     const parsed = parseJsonObject(raw);
     return nonEmptyString(parsed?.detail) ?? `clipboard dispatched (${text.length} chars)`;
   }
 
-  async pressKey(c: Connection, key: PressKey, count = 1): Promise<string> {
+  async pressKey(c: TConn, key: PressKey, count = 1): Promise<string> {
     if (!IOS_SUPPORTED_KEYS.has(key)) {
-      throw DeviceError.failure(
+      throw TeaError.failure(
         "unsupported_key",
         `Key ${JSON.stringify(key)} is not supported on ${this.platform}. Supported keys: home, enter, backspace.`,
       );
@@ -596,16 +634,16 @@ export class IosProvider<TConn extends IosHostConnection = IosHostConnection>
     return n === 1 ? `key ${key}` : `key ${key} x${n}`;
   }
 
-  async perform(c: Connection, op: DeviceOp, body: Record<string, unknown>): Promise<string> {
+  async perform(c: TConn, op: DeviceOp, body: Record<string, unknown>): Promise<string> {
     if (op === "type_text") {
       if (body.append !== undefined) {
-        throw DeviceError.failure(
+        throw TeaError.failure(
           "invalid_argument",
           `typeText \`append\` is not supported on ${this.platform}; iOS typeText dispatches keyboard input to the focused field without an \`append\` option.`,
         );
       }
       if (typeof body.text === "string" && body.text.length === 0) {
-        throw DeviceError.failure(
+        throw TeaError.failure(
           "invalid_argument",
           `typeText requires a non-empty \`text\` string on ${this.platform}; an empty string does not clear existing text on iOS. Tap a clear button or call \`tea.pressKey("backspace", { count })\` instead.`,
         );
@@ -616,7 +654,11 @@ export class IosProvider<TConn extends IosHostConnection = IosHostConnection>
       op === "type_text"
         ? Math.max(
             IOS_TEXT_MIN_BUDGET_MS,
-            Math.ceil((typeof body.text === "string" ? body.text.length : 0) / IOS_TEXT_TYPING_CHARS_PER_SEC) * 1000 +
+            Math.ceil(
+              (typeof body.text === "string" ? body.text.length : 0) /
+                IOS_TEXT_TYPING_CHARS_PER_SEC,
+            ) *
+              1000 +
               IOS_TEXT_BUDGET_OVERHEAD_MS,
           )
         : IOS_SELECTOR_OR_GESTURE_OPS.has(op)
@@ -629,45 +671,45 @@ export class IosProvider<TConn extends IosHostConnection = IosHostConnection>
   }
 
   async waitTransient(
-    c: Connection,
+    c: TConn,
     body: { text: string; match_mode: string; timeout_ms: number },
   ): Promise<TransientWaitResult> {
     const parsed = parseTransientWaitResult(await this.perform(c, "wait_transient", body));
     if (parsed.matched && parsed.kind !== "notification") {
-      throw DeviceError.command(
+      throw TeaError.command(
         `iOS helper /wait_transient returned unexpected kind ${JSON.stringify(parsed.kind ?? null)}; expected "notification".`,
       );
     }
     return parsed;
   }
 
-  async uiSignals(c: Connection): Promise<UiSignals> {
+  async uiSignals(c: TConn): Promise<UiSignals> {
+    const extSignal = currentAbortSignal();
+    if (extSignal?.aborted) {
+      throw TeaError.cancelled("Request /state cancelled; the device session is retained.");
+    }
     const conn = this.requireConnection(c);
-    const live = parseIosUiSignals(
+    return parseIosUiSignals(
       await this.requestText(conn, "/state", null, STATE_REQUEST_TIMEOUT_MS),
     );
-    if (live.nowEpochMs !== null) conn.deviceEpochMs = live.nowEpochMs;
-    return live;
   }
 
   async pollCrashes(
-    c: Connection,
+    c: TConn,
     sinceEpochMs: number,
   ): Promise<{ reports: CrashReport[]; maxEpochMs: number | null }> {
     const conn = this.requireConnection(c);
-    await this.adapter.syncDiagnostics?.(conn, sinceEpochMs);
     return this.ipsScanner.pollCrashes(conn, sinceEpochMs);
   }
 
   async pollSystemEvents(
-    c: Connection,
+    c: TConn,
     sinceEpochMs: number,
     _trackedPackages: ReadonlySet<string>,
     _lastKnownPage: string | null,
     envBaseline: EnvBaseline,
   ): Promise<DeviceEventBatch> {
     const conn = this.requireConnection(c);
-    await this.adapter.syncDiagnostics?.(conn, sinceEpochMs);
     const { reports: watchdogs, maxEpochMs } = await this.ipsScanner.pollWatchdogs(
       conn,
       sinceEpochMs,

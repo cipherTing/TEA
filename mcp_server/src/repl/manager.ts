@@ -1,29 +1,30 @@
 import type { ChildProcess } from "node:child_process";
 import { isAbortLikeError, raceWithAbort } from "../abort.js";
-import { DeviceError } from "../device/types.js";
-import { KernelRunScope, TeaKernel } from "../kernel.js";
+import { TeaError } from "../errors.js";
+import type { KernelRunScope } from "../kernel.js";
 import type { ToolCallResult } from "../reply.js";
-import type { TeaServer } from "../server.js";
-import { formatDurationSec } from "../timeline.js";
+import type { Session } from "../session.js";
+import { normalizeWorkerPlatform } from "./ipc-protocol.js";
 import {
-  StreamedOutputRecord,
   buildRunResponse,
+  buildTranspileErrorResult,
   cancelledRunResult,
   formatErrorWithCode,
-  formatSystemReminder,
   formatWorkerError,
+  normalizeRunTimeoutMs,
+  raceQueuedRun,
+  resolveRunErrorCode,
+  type StreamedOutputRecord,
 } from "./response-builder.js";
-import { TranspileError, transpileUserCode } from "./transpile.js";
+import { TranspileError, transpileUserCodeAsync } from "./transpile.js";
 import {
+  type ReplKernelPort,
   ReplWorkerClient,
-  WorkerImageRef,
-  WorkerRunResult,
+  type WorkerImageRef,
+  type WorkerRunResult,
 } from "./worker-client.js";
 
 export { formatSystemReminder } from "./response-builder.js";
-
-const DEFAULT_TIMEOUT_MS = 120_000;
-const MAX_TIMEOUT_MS = 600_000;
 
 export interface RunCodeRequest {
   code: string;
@@ -31,76 +32,107 @@ export interface RunCodeRequest {
   timeoutMs?: number;
 }
 
+/** Narrow capability port supplied by `TeaServer` (eliminates circular `server.ts` imports). */
+export interface ReplHostPort {
+  readonly sessions: {
+    getActive(): Session | null;
+  };
+}
+
+export interface ReplManagerKernelPort extends ReplKernelPort {
+  beginRun(
+    runCodeId: number | null,
+    externalSignal?: AbortSignal,
+    runDeadlineHostMs?: number | null,
+  ): KernelRunScope;
+  endRun(scope: KernelRunScope): void;
+  finalizeRun(
+    scope: KernelRunScope,
+    opts?: { timedOut?: boolean; cancelled?: boolean; timeoutMs?: number },
+  ): Promise<void>;
+  flushInFlightAsAborted(scope: KernelRunScope, errorCode?: string, errorMsg?: string): void;
+}
+
+interface ActiveRunEntry {
+  runId: number;
+  child: ChildProcess;
+  scope: KernelRunScope;
+  outputs: StreamedOutputRecord[];
+  resolve: (res: WorkerRunResult) => void;
+  reject: (err: Error, cancelled?: boolean) => void;
+}
+
+type ReplManagerState =
+  | { kind: "idle" }
+  | ({ kind: "running" } & ActiveRunEntry)
+  | { kind: "aborting"; reason: Error; cleanup: Promise<void> }
+  | { kind: "resetting"; promise: Promise<{ hadActiveWorker: boolean }> }
+  | { kind: "disposed" };
+
 export class ReplManager {
-  private readonly server: TeaServer;
-  private readonly kernel: TeaKernel;
+  private readonly host: ReplHostPort;
+  private readonly kernel: ReplManagerKernelPort;
   private readonly worker: ReplWorkerClient;
   private nextRunId = 1;
   private nextTraceRunCodeId = 1;
   private runChain: Promise<unknown> = Promise.resolve();
   private stateClearedSinceLastRun = false;
   private resetGeneration = 0;
-  private resetting: Promise<{ hadActiveWorker: boolean }> | null = null;
+  private state: ReplManagerState = { kind: "idle" };
 
-  private activeRun: {
-    runId: number;
-    child: ChildProcess;
-    scope: KernelRunScope;
-    outputs: StreamedOutputRecord[];
-    resolve: (res: WorkerRunResult) => void;
-    reject: (err: Error, cancelled?: boolean) => void;
-  } | null = null;
-
-  constructor(server: TeaServer, kernel: TeaKernel) {
-    this.server = server;
+  constructor(host: ReplHostPort, kernel: ReplManagerKernelPort) {
+    this.host = host;
     this.kernel = kernel;
+    const isActive = (child: ChildProcess, runId: number): boolean =>
+      this.state.kind === "running" && this.state.child === child && this.state.runId === runId;
     this.worker = new ReplWorkerClient(kernel, {
+      isActiveRun: isActive,
       onOutput: (child, msg) => {
-        if (this.activeRun && this.activeRun.child === child && this.activeRun.runId === msg.runId) {
-          const images = Array.isArray(msg.images)
-            ? msg.images.filter(
-                (item): item is WorkerImageRef =>
-                  Boolean(item) &&
-                  typeof item.id === "string" &&
-                  typeof item.num === "number" &&
-                  typeof item.relPath === "string",
-              )
-            : [];
-          this.activeRun.outputs.push({
-            hostEpochMs: msg.hostEpochMs,
-            orderSeq: this.activeRun.scope.allocateOrderSeq(),
-            text: msg.text,
-            images,
-          });
-        }
+        if (this.state.kind !== "running" || !isActive(child, msg.runId)) return;
+        const images: WorkerImageRef[] = Array.isArray(msg.images) ? msg.images : [];
+        this.state.outputs.push({
+          hostEpochMs: msg.hostEpochMs,
+          orderSeq: this.state.scope.allocateOrderSeq(),
+          text: msg.text,
+          images,
+        });
       },
       onResult: (child, msg) => {
-        if (this.activeRun && this.activeRun.child === child && this.activeRun.runId === msg.runId) {
-          const pending = this.activeRun;
-          this.activeRun = null;
-          pending.resolve(msg);
-        }
+        if (this.state.kind !== "running" || !isActive(child, msg.runId)) return;
+        const pending = this.state;
+        this.state = { kind: "idle" };
+        pending.resolve(msg);
       },
       onUnexpectedExit: (child, reason) => {
-        if (this.activeRun && this.activeRun.child === child) {
-          const pending = this.activeRun;
-          this.activeRun = null;
-          pending.reject(new Error(reason));
-        } else if (!this.resetting) {
+        if (this.state.kind === "running" && this.state.child === child) {
+          const pending = this.state;
+          const err = new Error(reason);
+          pending.scope.abort(err);
+          this.state = { kind: "idle" };
+          pending.reject(err);
+        } else if (this.state.kind === "idle") {
           this.stateClearedSinceLastRun = true;
         }
       },
       onError: (child, err) => {
-        if (this.activeRun && this.activeRun.child === child) {
-          const pending = this.activeRun;
-          this.activeRun = null;
+        if (this.state.kind === "running" && this.state.child === child) {
+          const pending = this.state;
+          pending.scope.abort(err);
+          this.state = { kind: "idle" };
           pending.reject(err);
         }
       },
     });
   }
 
+  private isDisposed(): boolean {
+    return this.state.kind === "disposed";
+  }
+
   async runCode(req: RunCodeRequest, signal?: AbortSignal): Promise<ToolCallResult> {
+    if (this.isDisposed()) {
+      return cancelledRunResult(`REPL shut down before execution started (${req.description}).`);
+    }
     if (signal?.aborted) {
       return cancelledRunResult(
         `tea_run_code cancelled before execution started (${req.description}).`,
@@ -117,57 +149,28 @@ export class ReplManager {
         return this.executeSerialized(req, signal);
       },
     );
-    this.runChain = run.catch(() => {});
-    if (!signal) return run;
-
-    return new Promise<ToolCallResult>((resolve, reject) => {
-      let settled = false;
-      const cleanup = () => {
-        signal.removeEventListener("abort", onQueuedAbort);
-      };
-      const onQueuedAbort = () => {
-        if (settled || startedExecution) return;
-        settled = true;
-        cleanup();
-        resolve(
-          cancelledRunResult(
-            `tea_run_code cancelled while queued (${req.description}).`,
-          ),
-        );
-      };
-      signal.addEventListener("abort", onQueuedAbort, { once: true });
-      run.then(
-        (res) => {
-          if (settled) return;
-          settled = true;
-          cleanup();
-          resolve(res);
-        },
-        (err) => {
-          if (settled) return;
-          settled = true;
-          cleanup();
-          reject(err);
-        },
-      );
-    });
+    this.runChain = run.catch(() => undefined);
+    return raceQueuedRun(run, signal, () => startedExecution, req.description);
   }
 
   async reset(signal?: AbortSignal): Promise<{ hadActiveWorker: boolean }> {
-    if (this.resetting) {
-      return raceWithAbort(this.resetting, signal, () =>
-        DeviceError.timeout("REPL reset cancelled while waiting for an active reset."),
+    if (this.state.kind === "disposed") return { hadActiveWorker: false };
+    if (this.state.kind === "resetting") {
+      return raceWithAbort(this.state.promise, signal, () =>
+        TeaError.cancelled("REPL reset cancelled while waiting for an active reset."),
       );
     }
+
     this.resetGeneration += 1;
+    const prevState = this.state;
     const op = (async (): Promise<{ hadActiveWorker: boolean }> => {
       const hadWorker = this.worker.hasActiveChild();
-      if (this.activeRun) {
-        const abortErr = DeviceError.timeout("REPL execution was aborted by REPL reset.");
-        this.activeRun.scope.abort(abortErr);
-        const pending = this.activeRun;
-        this.activeRun = null;
-        pending.reject(abortErr, true);
+      if (prevState.kind === "running") {
+        const abortErr = TeaError.cancelled("REPL execution was aborted by REPL reset.");
+        prevState.scope.abort(abortErr);
+        prevState.reject(abortErr, true);
+      } else if (prevState.kind === "aborting") {
+        await prevState.cleanup.catch(() => undefined);
       }
 
       const cleanupErrors: unknown[] = [];
@@ -177,55 +180,68 @@ export class ReplManager {
         cleanupErrors.push(err);
       }
 
-      const session = this.server.sessions.getActive();
+      // Isolate shared reset from Caller A's abort signal so cancelling one caller
+      // never leaves session draining incomplete for subsequent runs.
+      const session = this.host.sessions.getActive();
       if (session && !session.closed) {
         try {
-          await session.serialize(async () => {}, signal);
+          await session.serialize(async () => undefined);
         } catch (err) {
-          if (!session.closed) {
-            cleanupErrors.push(err);
-          }
+          if (!session.closed) cleanupErrors.push(err);
         }
       }
 
       this.stateClearedSinceLastRun = false;
-      if (cleanupErrors.length === 1) {
-        throw cleanupErrors[0];
-      }
+      if (cleanupErrors.length === 1) throw cleanupErrors[0];
       if (cleanupErrors.length > 1) {
-        throw new AggregateError(cleanupErrors, "REPL reset encountered multiple cleanup failures.");
+        throw new AggregateError(
+          cleanupErrors,
+          "REPL reset encountered multiple cleanup failures.",
+        );
       }
       return { hadActiveWorker: hadWorker };
     })().finally(() => {
-      if (this.resetting === op) {
-        this.resetting = null;
+      if (this.state.kind === "resetting" && this.state.promise === op) {
+        this.state = { kind: "idle" };
       }
     });
 
-    this.resetting = op;
-    return op;
+    this.state = { kind: "resetting", promise: op };
+    return raceWithAbort(op, signal, () =>
+      TeaError.cancelled("REPL reset cancelled while waiting for cleanup."),
+    );
   }
 
   async dispose(): Promise<void> {
+    if (this.state.kind === "disposed") return;
     this.resetGeneration += 1;
-    if (this.activeRun) {
-      const abortErr = DeviceError.timeout("REPL shut down.");
-      this.activeRun.scope.abort(abortErr);
-      const pending = this.activeRun;
-      this.activeRun = null;
-      pending.reject(abortErr, true);
+    const prev = this.state;
+    this.state = { kind: "disposed" };
+    if (prev.kind === "running") {
+      const abortErr = TeaError.cancelled("REPL shut down.");
+      prev.scope.abort(abortErr);
+      prev.reject(abortErr, true);
+    } else if (prev.kind === "aborting") {
+      await prev.cleanup.catch(() => undefined);
+    } else if (prev.kind === "resetting") {
+      await prev.promise.catch(() => undefined);
     }
     await this.worker.killWorker();
   }
 
-  private async waitForResetGate(description: string, signal?: AbortSignal): Promise<void> {
-    while (this.resetting) {
+  private async waitForTransitionGate(description: string, signal?: AbortSignal): Promise<void> {
+    while (this.state.kind === "resetting" || this.state.kind === "aborting") {
+      const pending: Promise<unknown> =
+        this.state.kind === "resetting" ? this.state.promise : this.state.cleanup;
       await raceWithAbort(
-        this.resetting.catch(() => {}),
+        pending.then(
+          () => undefined,
+          () => undefined,
+        ),
         signal,
         () =>
-          DeviceError.timeout(
-            `tea_run_code cancelled while waiting for REPL reset (${description}).`,
+          TeaError.cancelled(
+            `tea_run_code cancelled while waiting for REPL state transition (${description}).`,
           ),
       );
     }
@@ -235,10 +251,16 @@ export class ReplManager {
     req: RunCodeRequest,
     signal?: AbortSignal,
   ): Promise<ToolCallResult> {
+    if (this.isDisposed()) {
+      return cancelledRunResult(`REPL shut down before execution started (${req.description}).`);
+    }
     try {
-      await this.waitForResetGate(req.description, signal);
+      await this.waitForTransitionGate(req.description, signal);
     } catch (err) {
       return cancelledRunResult(err instanceof Error ? err.message : String(err));
+    }
+    if (this.isDisposed()) {
+      return cancelledRunResult(`REPL shut down before execution started (${req.description}).`);
     }
     if (signal?.aborted) {
       return cancelledRunResult(
@@ -247,14 +269,11 @@ export class ReplManager {
     }
 
     const startedAt = Date.now();
-    const timeoutMs = Math.min(
-      MAX_TIMEOUT_MS,
-      Math.max(100, Math.round(req.timeoutMs ?? DEFAULT_TIMEOUT_MS)),
-    );
+    const timeoutMs = normalizeRunTimeoutMs(req.timeoutMs);
     const priorStateCleared = this.stateClearedSinceLastRun;
     this.stateClearedSinceLastRun = false;
 
-    const sessionAtStart = this.server.sessions.getActive();
+    const sessionAtStart = this.host.sessions.getActive();
     const traceSession = sessionAtStart && !sessionAtStart.closed ? sessionAtStart : null;
     const traceRunCodeId = traceSession ? this.nextTraceRunCodeId++ : null;
     if (traceSession && traceRunCodeId !== null) {
@@ -269,34 +288,27 @@ export class ReplManager {
 
     let compiledJs: string;
     try {
-      compiledJs = transpileUserCode(req.code);
+      compiledJs = await transpileUserCodeAsync(req.code);
     } catch (err) {
       const msg = err instanceof TranspileError || err instanceof Error ? err.message : String(err);
-      const durationMs = Date.now() - startedAt;
-      const reminders = priorStateCleared
-        ? ["Prior REPL runtime state had been cleared; previously declared bindings no longer exist."]
-        : [];
+      const { result, reminders } = buildTranspileErrorResult(
+        Date.now() - startedAt,
+        msg,
+        priorStateCleared,
+      );
       if (traceSession && traceRunCodeId !== null) {
         traceSession.runDir.appendTrace({
           type: "run_code_end",
           run_code_id: traceRunCodeId,
           ok: false,
-          duration_ms: durationMs,
+          duration_ms: Date.now() - startedAt,
           repl_state: priorStateCleared ? "cleared" : "preserved",
           ...(reminders.length > 0 ? { reminders } : {}),
           error: msg,
         });
+        await traceSession.runDir.flush();
       }
-      const header = `status: error (${formatDurationSec(durationMs)})\nerror: ${msg}`;
-      return {
-        isError: true,
-        content: [
-          {
-            type: "text",
-            text: reminders.length > 0 ? `${header}\n\n${formatSystemReminder(reminders)}` : header,
-          },
-        ],
-      };
+      return result;
     }
 
     const myGen = this.resetGeneration;
@@ -309,30 +321,30 @@ export class ReplManager {
 
     try {
       const child = await raceWithAbort(this.worker.ensureWorker(), signal, () =>
-        DeviceError.timeout(
+        TeaError.cancelled(
           `tea_run_code cancelled while starting REPL worker (${req.description}).`,
         ),
       );
       startedChild = child;
+
       const abortPreDispatch = async (err: Error, markCleared: boolean): Promise<never> => {
         cancelled = true;
         replState = "cleared";
-        if (markCleared && this.resetGeneration === myGen) {
-          this.stateClearedSinceLastRun = true;
-        }
+        if (markCleared && this.resetGeneration === myGen) this.stateClearedSinceLastRun = true;
         scope.abort(err);
         await this.worker.killWorker(child);
         throw err;
       };
-      if (this.resetGeneration !== myGen || this.resetting !== null) {
+
+      if (this.resetGeneration !== myGen || this.state.kind !== "idle") {
         await abortPreDispatch(
-          DeviceError.timeout(`REPL execution was aborted by REPL reset (${req.description}).`),
+          TeaError.cancelled(`REPL execution was aborted by REPL reset (${req.description}).`),
           false,
         );
       }
       if (signal?.aborted) {
         await abortPreDispatch(
-          DeviceError.timeout(
+          TeaError.cancelled(
             `tea_run_code cancelled (${req.description}); worker terminated and REPL state cleared.`,
           ),
           true,
@@ -342,17 +354,21 @@ export class ReplManager {
       const runId = this.nextRunId++;
       const result = await new Promise<WorkerRunResult>((resolve, reject) => {
         let settled = false;
-        const cleanupWaiters = () => {
-          clearTimeout(timer);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const cleanupWaiters = (): void => {
+          if (timer !== undefined) {
+            clearTimeout(timer);
+            timer = undefined;
+          }
           signal?.removeEventListener("abort", onCancel);
         };
-        const settleResolve = (res: WorkerRunResult) => {
+        const settleResolve = (res: WorkerRunResult): void => {
           if (settled) return;
           settled = true;
           cleanupWaiters();
           resolve(res);
         };
-        const settleReject = (err: Error, wasCancelled = false) => {
+        const settleReject = (err: Error, wasCancelled = false): void => {
           if (settled) return;
           settled = true;
           cleanupWaiters();
@@ -360,33 +376,36 @@ export class ReplManager {
           replState = "cleared";
           reject(err);
         };
-        const abortActiveWorker = (err: Error, wasCancelled: boolean) => {
+        const abortActiveWorker = (err: Error, wasCancelled: boolean): void => {
+          // Immediately disarm timer & cancel listener so timeout and cancel never double-fire.
+          cleanupWaiters();
           replState = "cleared";
-          if (wasCancelled && this.resetGeneration === myGen) {
-            this.stateClearedSinceLastRun = true;
-          }
+          if (wasCancelled && this.resetGeneration === myGen) this.stateClearedSinceLastRun = true;
           scope.abort(err);
-          if (this.activeRun && this.activeRun.runId === runId) {
-            this.activeRun = null;
-          }
-          void this.worker.killWorker(child).finally(() => {
+          const cleanup = this.worker.killWorker(child).finally(() => {
+            if (this.state.kind === "aborting" && this.state.cleanup === cleanup) {
+              this.state = { kind: "idle" };
+            }
             settleReject(err, wasCancelled);
           });
+          if (this.state.kind === "running" && this.state.runId === runId) {
+            this.state = { kind: "aborting", reason: err, cleanup };
+          }
         };
-        const onCancel = () => {
+        const onCancel = (): void => {
           cancelled = true;
           abortActiveWorker(
-            DeviceError.timeout(
+            TeaError.cancelled(
               `tea_run_code cancelled (${req.description}); worker terminated and REPL state cleared.`,
             ),
             true,
           );
         };
         scope.runDeadlineHostMs = Date.now() + timeoutMs;
-        const timer = setTimeout(() => {
+        timer = setTimeout(() => {
           timedOut = true;
           abortActiveWorker(
-            DeviceError.timeout(
+            TeaError.timeout(
               `tea_run_code timed out after ${timeoutMs}ms (${req.description}); worker terminated and REPL state cleared.`,
             ),
             false,
@@ -399,7 +418,8 @@ export class ReplManager {
         }
         signal?.addEventListener("abort", onCancel, { once: true });
 
-        this.activeRun = {
+        this.state = {
+          kind: "running",
           runId,
           child,
           scope,
@@ -408,36 +428,26 @@ export class ReplManager {
           reject: settleReject,
         };
 
-        const handleSendFailure = (sendErr: unknown) => {
-          const err =
-            sendErr instanceof Error
-              ? sendErr
-              : new Error(`Failed to dispatch run to REPL worker: ${String(sendErr)}`);
-          abortActiveWorker(err, false);
-        };
-        if (!child.connected) {
-          handleSendFailure(new Error("REPL worker IPC channel is not connected."));
-          return;
-        }
-        try {
-          child.send(
-            { type: "run", runId, compiledJs, platform: traceSession?.platform ?? null },
-            (sendErr) => {
-              if (sendErr) handleSendFailure(sendErr);
-            },
-          );
-        } catch (sendErr) {
-          handleSendFailure(sendErr);
-        }
+        this.worker.sendRun(
+          child,
+          {
+            type: "run",
+            runId,
+            compiledJs,
+            platform: normalizeWorkerPlatform(traceSession?.platform ?? null),
+          },
+          (sendErr) => abortActiveWorker(sendErr, false),
+        );
       });
 
-      await this.kernel.finalizeRun(scope);
-      const formattedErr =
+      await this.kernel.finalizeRun(scope, {
+        cancelled: Boolean(signal?.aborted) || scope.isCancelled(),
+      });
+      const formattedError =
         !result.ok && result.error ? formatWorkerError(result.error) : undefined;
       return await buildRunResponse({
-        server: this.server,
         ok: result.ok,
-        formattedError: formattedErr,
+        formattedError,
         scope,
         outputs: streamedOutputs,
         replState,
@@ -450,33 +460,21 @@ export class ReplManager {
       const isCancelled = cancelled || Boolean(signal?.aborted) || isAbortLikeError(err);
       if (isCancelled) {
         replState = "cleared";
-        if (this.resetGeneration === myGen) {
-          this.stateClearedSinceLastRun = true;
-        }
-        if (startedChild) {
-          await this.worker.killWorker(startedChild);
-        } else if (this.resetGeneration === myGen) {
-          await this.worker.killWorker();
-        }
+        if (this.resetGeneration === myGen) this.stateClearedSinceLastRun = true;
+        if (startedChild) await this.worker.killWorker(startedChild);
+        else if (this.resetGeneration === myGen) await this.worker.killWorker();
       } else if (this.stateClearedSinceLastRun) {
         replState = "cleared";
       }
-      const code =
-        err && typeof err === "object" && "code" in err && typeof err.code === "string"
-          ? err.code
-          : isCancelled || timedOut
-            ? "timeout"
-            : undefined;
-      const formattedErr = formatErrorWithCode(msg, code);
-      const isTimedOut = !isCancelled && timedOut;
-      this.kernel.flushInFlightAsAborted(scope, code ?? "timeout", formattedErr);
+      const code = resolveRunErrorCode(err, isCancelled, timedOut);
+      const formattedError = formatErrorWithCode(msg, code);
+      this.kernel.flushInFlightAsAborted(scope, code ?? "timeout", formattedError);
       await this.kernel
-        .finalizeRun(scope, { timedOut: isTimedOut, cancelled: isCancelled })
-        .catch(() => {});
+        .finalizeRun(scope, { timedOut: !isCancelled && timedOut, cancelled: isCancelled })
+        .catch(() => undefined);
       return await buildRunResponse({
-        server: this.server,
         ok: false,
-        formattedError: formattedErr,
+        formattedError,
         scope,
         outputs: streamedOutputs,
         replState,

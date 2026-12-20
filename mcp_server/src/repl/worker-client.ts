@@ -1,49 +1,29 @@
-import { ChildProcess, spawn } from "node:child_process";
-import { readUiTreeWireMeta, type TeaKernel } from "../kernel.js";
+import { type ChildProcess, spawn } from "node:child_process";
+import { readUiTreeWireMeta } from "../kernel.js";
 import { isScreenshotHandleValue } from "../vision.js";
-import { WORKER_SOURCE } from "./worker-source.js";
+import {
+  type HostOutbound,
+  type HostRunCommand,
+  normalizeWorkerPlatform,
+  parseWorkerInbound,
+  type WorkerImageRef,
+  type WorkerOutputMessage,
+  type WorkerRpcRequest,
+  type WorkerRunResult,
+} from "./ipc-protocol.js";
+import { WORKER_ENTRY_PATH } from "./worker-source.js";
+
+export type { WorkerImageRef, WorkerRpcRequest, WorkerRunResult };
 
 const MAX_STDERR_CHARS = 2000;
+const KILL_WAIT_TIMEOUT_MS = 500;
 
-export interface WorkerRpcRequest {
-  type: "rpc";
-  rpcId: number;
-  method: string;
-  args: unknown[];
+export interface ReplKernelPort {
+  invoke(method: string, args: readonly unknown[]): Promise<unknown>;
 }
-
-export interface WorkerImageRef {
-  id: string;
-  num: number;
-  relPath: string;
-}
-
-export interface WorkerOutputMessage {
-  type: "output";
-  runId: number;
-  hostEpochMs: number;
-  text: string;
-  images?: WorkerImageRef[];
-}
-
-export interface WorkerRunResult {
-  type: "result";
-  runId: number;
-  ok: boolean;
-  error?: {
-    name: string;
-    message: string;
-    code?: string;
-  };
-}
-
-export type WorkerInbound =
-  | { type: "ready" }
-  | WorkerRpcRequest
-  | WorkerOutputMessage
-  | WorkerRunResult;
 
 export interface WorkerClientHooks {
+  isActiveRun: (child: ChildProcess, runId: number) => boolean;
   onOutput: (child: ChildProcess, msg: WorkerOutputMessage) => void;
   onResult: (child: ChildProcess, msg: WorkerRunResult) => void;
   onUnexpectedExit: (child: ChildProcess, reason: string) => void;
@@ -51,14 +31,14 @@ export interface WorkerClientHooks {
 }
 
 export class ReplWorkerClient {
-  private readonly kernel: TeaKernel;
+  private readonly kernel: ReplKernelPort;
   private readonly hooks: WorkerClientHooks;
   private child: ChildProcess | null = null;
   private childReady: Promise<void> | null = null;
-  private stderrTail = "";
+  private readonly stderrTails = new WeakMap<ChildProcess, string>();
   private readonly intentionalKills = new WeakSet<ChildProcess>();
 
-  constructor(kernel: TeaKernel, hooks: WorkerClientHooks) {
+  constructor(kernel: ReplKernelPort, hooks: WorkerClientHooks) {
     this.kernel = kernel;
     this.hooks = hooks;
   }
@@ -68,18 +48,22 @@ export class ReplWorkerClient {
   }
 
   async ensureWorker(): Promise<ChildProcess> {
-    if (this.child && this.child.connected && !this.child.killed) {
-      if (this.childReady) await this.childReady;
-      return this.child;
+    const existing = this.child;
+    if (existing?.connected && !existing.killed) {
+      const ready = this.childReady;
+      if (ready !== null) await ready;
+      if (this.child === existing && existing.connected && !existing.killed) {
+        return existing;
+      }
     }
 
-    this.stderrTail = "";
     const child = spawn(
       process.execPath,
-      ["--no-warnings=ExperimentalWarning", "-e", WORKER_SOURCE],
+      ["--no-warnings=ExperimentalWarning", WORKER_ENTRY_PATH],
       {
         stdio: ["ignore", "ignore", "pipe", "ipc"],
         env: {},
+        serialization: "advanced",
       },
     );
 
@@ -92,16 +76,16 @@ export class ReplWorkerClient {
 
     this.child = child;
     this.childReady = readyPromise;
+    this.stderrTails.set(child, "");
 
     child.stderr?.on("data", (chunk: Buffer) => {
-      this.stderrTail = (this.stderrTail + chunk.toString("utf8")).slice(
-        -MAX_STDERR_CHARS,
-      );
+      const prev = this.stderrTails.get(child) ?? "";
+      this.stderrTails.set(child, (prev + chunk.toString("utf8")).slice(-MAX_STDERR_CHARS));
     });
 
     child.on("message", (raw: unknown) => {
-      const msg = raw as WorkerInbound;
-      if (!msg || typeof msg !== "object") return;
+      const msg = parseWorkerInbound(raw);
+      if (!msg) return;
       if (msg.type === "ready") {
         markReady();
         return;
@@ -114,18 +98,15 @@ export class ReplWorkerClient {
         this.hooks.onOutput(child, msg);
         return;
       }
-      if (msg.type === "result") {
-        this.hooks.onResult(child, msg);
-      }
+      this.hooks.onResult(child, msg);
     });
 
     child.on("exit", (code, signal) => {
-      const wasCurrent = this.child === child;
-      if (wasCurrent) {
+      if (this.child === child) {
         this.child = null;
         this.childReady = null;
       }
-      const detail = this.stderrTail.trim();
+      const detail = (this.stderrTails.get(child) ?? "").trim();
       const reason = `REPL worker exited (code=${code ?? "null"}, signal=${signal ?? "null"})${detail ? `: ${detail}` : ""}`;
       failReady(new Error(reason));
       if (!this.intentionalKills.has(child)) {
@@ -134,12 +115,36 @@ export class ReplWorkerClient {
     });
 
     child.on("error", (err) => {
+      if (this.child === child) {
+        this.child = null;
+        this.childReady = null;
+      }
       failReady(err);
       this.hooks.onError(child, err);
     });
 
     await readyPromise;
     return child;
+  }
+
+  sendRun(child: ChildProcess, command: HostRunCommand, onSendError: (err: Error) => void): void {
+    if (!child.connected) {
+      onSendError(new Error("REPL worker IPC channel is not connected."));
+      return;
+    }
+    try {
+      child.send(command, (sendErr) => {
+        if (sendErr) {
+          onSendError(sendErr);
+        }
+      });
+    } catch (sendErr) {
+      onSendError(
+        sendErr instanceof Error
+          ? sendErr
+          : new Error(`Failed to dispatch run to REPL worker: ${String(sendErr)}`),
+      );
+    }
   }
 
   async killWorker(expectedChild?: ChildProcess): Promise<void> {
@@ -151,97 +156,125 @@ export class ReplWorkerClient {
     this.childReady = null;
     if (!child) return;
 
+    this.intentionalKills.add(child);
+    if (child.exitCode !== null || child.signalCode !== null) {
+      return;
+    }
+
     await new Promise<void>((resolve) => {
       let settled = false;
-      const done = () => {
+      let timer: NodeJS.Timeout | undefined;
+      const done = (): void => {
         if (settled) return;
         settled = true;
+        if (timer !== undefined) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+        child.removeListener("exit", done);
         resolve();
       };
       child.once("exit", done);
-      this.intentionalKills.add(child);
+      timer = setTimeout(done, KILL_WAIT_TIMEOUT_MS);
+      timer.unref();
       try {
         child.kill("SIGKILL");
       } catch {
         done();
       }
-      setTimeout(done, 500).unref();
     });
   }
 
+  private sendToChild(child: ChildProcess, msg: HostOutbound): void {
+    if (!child.connected) return;
+    const reportSendFailure = (err: unknown): void => {
+      if (this.child !== child || this.intentionalKills.has(child)) return;
+      const normalized =
+        err instanceof Error ? err : new Error(`REPL IPC send failed: ${String(err)}`);
+      this.hooks.onError(child, normalized);
+    };
+    try {
+      child.send(msg, (sendErr) => {
+        if (sendErr) {
+          reportSendFailure(sendErr);
+        }
+      });
+    } catch (sendErr) {
+      reportSendFailure(sendErr);
+    }
+  }
+
   private async handleRpc(child: ChildProcess, req: WorkerRpcRequest): Promise<void> {
+    if (this.child !== child || !this.hooks.isActiveRun(child, req.runId)) {
+      this.sendToChild(child, {
+        type: "rpc_result",
+        rpcId: req.rpcId,
+        runId: req.runId,
+        ok: false,
+        error: {
+          name: "Error",
+          message: "Stale RPC ignored: originating run is no longer active.",
+          code: "cancelled",
+        },
+      });
+      return;
+    }
+
     try {
       const value = await this.kernel.invoke(req.method, req.args);
-      if (child.connected) {
-        try {
-          if (isScreenshotHandleValue(value)) {
-            const { __teaImageId, __teaRelPath, ...publicFields } = value;
-            child.send(
-              {
-                type: "rpc_result",
-                rpcId: req.rpcId,
-                ok: true,
-                value: publicFields,
-                imageWire: {
-                  id: __teaImageId,
-                  relPath: __teaRelPath ?? publicFields.savedPath ?? "",
-                },
-              },
-              () => {},
-            );
-          } else {
-            const treeMeta = readUiTreeWireMeta(value);
-            if (treeMeta) {
-              child.send(
-                {
-                  type: "rpc_result",
-                  rpcId: req.rpcId,
-                  ok: true,
-                  value,
-                  treeWire: treeMeta,
-                },
-                () => {},
-              );
-            } else {
-              child.send(
-                {
-                  type: "rpc_result",
-                  rpcId: req.rpcId,
-                  ok: true,
-                  value,
-                },
-                () => {},
-              );
-            }
-          }
-        } catch {
-          // Ignore synchronous send errors if worker disconnected concurrently
-        }
+      if (this.child !== child) return;
+      if (isScreenshotHandleValue(value)) {
+        const { __teaImageId, __teaRelPath, ...publicFields } = value;
+        this.sendToChild(child, {
+          type: "rpc_result",
+          rpcId: req.rpcId,
+          runId: req.runId,
+          ok: true,
+          value: publicFields,
+          imageWire: {
+            id: __teaImageId,
+            relPath: __teaRelPath ?? publicFields.savedPath ?? "",
+          },
+        });
+        return;
       }
+      const treeMeta = readUiTreeWireMeta(value);
+      const normalizedPlatform = treeMeta ? normalizeWorkerPlatform(treeMeta.platform) : null;
+      if (normalizedPlatform) {
+        this.sendToChild(child, {
+          type: "rpc_result",
+          rpcId: req.rpcId,
+          runId: req.runId,
+          ok: true,
+          value,
+          treeWire: { platform: normalizedPlatform },
+        });
+        return;
+      }
+      this.sendToChild(child, {
+        type: "rpc_result",
+        rpcId: req.rpcId,
+        runId: req.runId,
+        ok: true,
+        value,
+      });
     } catch (err) {
+      if (this.child !== child) return;
       const code =
         err && typeof err === "object" && "code" in err && typeof err.code === "string"
           ? err.code
           : undefined;
-      if (child.connected) {
-        try {
-          child.send(
-            {
-              type: "rpc_result",
-              rpcId: req.rpcId,
-              ok: false,
-              error: {
-                name: err instanceof Error ? err.name : "Error",
-                message: err instanceof Error ? err.message : String(err),
-                ...(code ? { code } : {}),
-              },
-            },
-            () => {},
-          );
-        } catch {
-          // Ignore synchronous send errors if worker disconnected concurrently
-        }
-      }
+      this.sendToChild(child, {
+        type: "rpc_result",
+        rpcId: req.rpcId,
+        runId: req.runId,
+        ok: false,
+        error: {
+          name: err instanceof Error ? err.name : "Error",
+          message: err instanceof Error ? err.message : String(err),
+          ...(code !== undefined ? { code } : {}),
+        },
+      });
     }
   }
 }

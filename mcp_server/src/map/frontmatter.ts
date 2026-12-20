@@ -1,18 +1,16 @@
-import { FeatureKind, RouteKind } from "./params.js";
+import type { FeatureKind, RouteKind } from "./params.js";
 
-export type YamlValue =
-  | { kind: "scalar"; value: string }
-  | { kind: "list"; items: string[] }
-  | { kind: "null" };
+type YamlValue =
+  { kind: "scalar"; value: string } | { kind: "list"; items: string[] } | { kind: "null" };
 
-export type FrontmatterRoute =
+type FrontmatterRoute =
   | { kind: "omitted_or_empty" }
   | { kind: "explicit_page" }
   | { kind: "list" }
   | { kind: "kind"; route: RouteKind }
   | { kind: "invalid"; raw: string };
 
-export type FrontmatterFeatureKind =
+type FrontmatterFeatureKind =
   | { state: "omitted_or_empty" }
   | { state: "list"; lineNo: number }
   | { state: "empty_quoted"; lineNo: number }
@@ -59,17 +57,13 @@ export function isValidIsoDate(s: string): boolean {
   const month = Number(m[2]);
   const day = Number(m[3]);
   const dt = new Date(Date.UTC(year, month - 1, day));
-  return (
-    dt.getUTCFullYear() === year &&
-    dt.getUTCMonth() === month - 1 &&
-    dt.getUTCDate() === day
-  );
+  return dt.getUTCFullYear() === year && dt.getUTCMonth() === month - 1 && dt.getUTCDate() === day;
 }
 
 export function isValidSourceRun(s: string): boolean {
   const m = /^runs\/(\d{4}-\d{2}-\d{2})-[0-9a-f]{10}$/.exec(s);
-  if (!m) return false;
-  return isValidIsoDate(m[1]!);
+  const datePart = m?.[1];
+  return datePart !== undefined && isValidIsoDate(datePart);
 }
 
 function emptyFrontmatter(): MapFrontmatter {
@@ -113,20 +107,23 @@ function readScalarField(
 
 function trimRightChars(s: string, chars: string): string {
   let end = s.length;
-  while (end > 0 && chars.includes(s[end - 1]!)) {
+  while (end > 0) {
+    const ch = s[end - 1];
+    if (ch === undefined || !chars.includes(ch)) break;
     end -= 1;
   }
   return s.slice(0, end);
 }
 
-export function stripUnquotedComment(input: string): string {
+function stripUnquotedComment(input: string): string {
   let quote: string | null = null;
   let escaped = false;
   let atTokenStart = true;
   const n = input.length;
   let i = 0;
   while (i < n) {
-    const ch = input[i]!;
+    const ch = input[i];
+    if (ch === undefined) break;
     if (escaped) {
       escaped = false;
       i += 1;
@@ -161,7 +158,8 @@ export function stripUnquotedComment(input: string): string {
         continue;
       }
       if (ch === "#") {
-        if (i === 0 || /\s/.test(input[i - 1]!)) {
+        const prev = i > 0 ? input[i - 1] : undefined;
+        if (i === 0 || (prev !== undefined && /\s/.test(prev))) {
           return input.slice(0, i).trimEnd();
         }
         atTokenStart = false;
@@ -172,15 +170,13 @@ export function stripUnquotedComment(input: string): string {
         i += 1;
         continue;
       }
+      const next = i + 1 < n ? input[i + 1] : undefined;
+      const nextIsBoundary = next === undefined || /\s/.test(next);
       if (ch === "[" || ch === ",") {
         atTokenStart = true;
-      } else if (ch === ":" && (i + 1 === n || /\s/.test(input[i + 1]!))) {
+      } else if (ch === ":" && nextIsBoundary) {
         atTokenStart = true;
-      } else if (
-        ch === "-" &&
-        atTokenStart &&
-        (i + 1 === n || /\s/.test(input[i + 1]!))
-      ) {
+      } else if (ch === "-" && atTokenStart && nextIsBoundary) {
         atTokenStart = true;
       } else {
         atTokenStart = false;
@@ -191,18 +187,101 @@ export function stripUnquotedComment(input: string): string {
   return input.trimEnd();
 }
 
-export function unquoteScalar(raw: string): string {
-  const val = raw.trim();
-  if (val.length >= 2 && val.startsWith('"') && val.endsWith('"')) {
-    return val.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, "\\");
-  }
-  if (val.length >= 2 && val.startsWith("'") && val.endsWith("'")) {
-    return val.slice(1, -1).replace(/''/g, "'");
-  }
-  return val;
+function decodeDoubleQuotedEscapes(inner: string): string {
+  return inner.replace(/\\(["\\/ntr])/g, (_full, esc: string) => {
+    switch (esc) {
+      case "n":
+        return "\n";
+      case "t":
+        return "\t";
+      case "r":
+        return "\r";
+      case "/":
+        return "/";
+      case '"':
+        return '"';
+      case "\\":
+        return "\\";
+      default:
+        return `\\${esc}`;
+    }
+  });
 }
 
-export function parseInlineList(
+type ParsedScalar = { ok: true; value: string; isQuoted: boolean } | { ok: false; error: string };
+
+function parseScalar(raw: string): ParsedScalar {
+  const val = raw.trim();
+  if (!val) return { ok: true, value: "", isQuoted: false };
+
+  if (val.startsWith('"')) {
+    let i = 1;
+    let escaped = false;
+    let closeIdx = -1;
+    while (i < val.length) {
+      const ch = val[i];
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        closeIdx = i;
+        break;
+      }
+      i += 1;
+    }
+    if (closeIdx < 0) {
+      return { ok: false, error: "malformed YAML double-quoted string: missing closing quote" };
+    }
+    if (closeIdx !== val.length - 1) {
+      return {
+        ok: false,
+        error:
+          "malformed YAML double-quoted string: unexpected trailing characters after closing quote",
+      };
+    }
+    return {
+      ok: true,
+      value: decodeDoubleQuotedEscapes(val.slice(1, closeIdx)),
+      isQuoted: true,
+    };
+  }
+
+  if (val.startsWith("'")) {
+    let i = 1;
+    let closeIdx = -1;
+    while (i < val.length) {
+      if (val[i] === "'") {
+        if (i + 1 < val.length && val[i + 1] === "'") {
+          i += 2;
+          continue;
+        }
+        closeIdx = i;
+        break;
+      }
+      i += 1;
+    }
+    if (closeIdx < 0) {
+      return { ok: false, error: "malformed YAML single-quoted string: missing closing quote" };
+    }
+    if (closeIdx !== val.length - 1) {
+      return {
+        ok: false,
+        error:
+          "malformed YAML single-quoted string: unexpected trailing characters after closing quote",
+      };
+    }
+    return {
+      ok: true,
+      value: val.slice(1, closeIdx).replace(/''/g, "'"),
+      isQuoted: true,
+    };
+  }
+
+  return { ok: true, value: val, isQuoted: false };
+}
+
+function parseInlineList(
   raw: string,
 ): { ok: true; items: string[] } | { ok: false; error: string } {
   const inner = raw.trim();
@@ -221,7 +300,8 @@ export function parseInlineList(
   let i = 0;
 
   while (i < n) {
-    const ch = content[i]!;
+    const ch = content[i];
+    if (ch === undefined) break;
     if (escaped) {
       cur += ch;
       escaped = false;
@@ -260,8 +340,9 @@ export function parseInlineList(
         continue;
       }
       if (ch === ",") {
-        const item = unquoteScalar(cur);
-        if (item) out.push(item);
+        const parsed = parseScalar(cur);
+        if (!parsed.ok) return { ok: false, error: `inline array item error: ${parsed.error}` };
+        if (parsed.value) out.push(parsed.value);
         cur = "";
         atTokenStart = true;
         i += 1;
@@ -281,8 +362,9 @@ export function parseInlineList(
   if (quote !== null) {
     return { ok: false, error: "inline array has an unclosed quote" };
   }
-  const tail = unquoteScalar(cur);
-  if (tail) out.push(tail);
+  const tail = parseScalar(cur);
+  if (!tail.ok) return { ok: false, error: `inline array item error: ${tail.error}` };
+  if (tail.value) out.push(tail.value);
   return { ok: true, items: out };
 }
 
@@ -306,18 +388,109 @@ function stringList(raw: Map<string, YamlValue>, key: string): string[] {
   return [];
 }
 
+function handleListItem(
+  relPath: string,
+  lineno: number,
+  afterIndent: string,
+  currentListKey: string | null,
+  raw: Map<string, YamlValue>,
+  errors: string[],
+): void {
+  if (!currentListKey) {
+    errors.push(`${relPath}:${lineno} list item \`- ...\` has no parent key`);
+    return;
+  }
+  const itemRaw = stripUnquotedComment(afterIndent.slice(2).trim());
+  const parsedItem = parseScalar(itemRaw);
+  if (!parsedItem.ok) {
+    errors.push(`${relPath}:${lineno} ${parsedItem.error}`);
+    return;
+  }
+  const item = parsedItem.value;
+  const existing = raw.get(currentListKey);
+  if (existing?.kind === "list") {
+    if (item) existing.items.push(item);
+  } else if (!existing || existing.kind === "null") {
+    raw.set(currentListKey, { kind: "list", items: item ? [item] : [] });
+  } else {
+    errors.push(
+      `${relPath}:${lineno} key \`${currentListKey}\` has both a scalar value and list items`,
+    );
+  }
+}
+
+function populateRouteField(
+  fm: MapFrontmatter,
+  raw: Map<string, YamlValue>,
+  keyLines: Map<string, number>,
+): void {
+  fm.routeLine = keyLines.get("route") ?? null;
+  const routeVal = raw.get("route");
+  if (!routeVal || routeVal.kind === "null") {
+    fm.route = { kind: "omitted_or_empty" };
+    return;
+  }
+  if (routeVal.kind === "list") {
+    fm.route = { kind: "list" };
+    return;
+  }
+  const trimmed = routeVal.value.trim();
+  if (trimmed === "") {
+    fm.route = { kind: "omitted_or_empty" };
+  } else if (trimmed === "page") {
+    fm.route = { kind: "explicit_page" };
+  } else if (
+    trimmed === "layout" ||
+    trimmed === "branch" ||
+    trimmed === "modal" ||
+    trimmed === "external"
+  ) {
+    fm.route = { kind: "kind", route: trimmed };
+  } else {
+    fm.route = { kind: "invalid", raw: trimmed };
+  }
+}
+
+function populateFeatureKindField(
+  fm: MapFrontmatter,
+  raw: Map<string, YamlValue>,
+  keyLines: Map<string, number>,
+): void {
+  const kindLine = keyLines.get("kind") ?? null;
+  fm.kindLine = kindLine;
+  const kindVal = raw.get("kind");
+  if (!kindVal || kindVal.kind === "null") {
+    fm.kind = { state: "omitted_or_empty" };
+    return;
+  }
+  if (kindVal.kind === "list") {
+    fm.kind = { state: "list", lineNo: kindLine ?? 1 };
+    return;
+  }
+  const trimmed = kindVal.value.trim();
+  if (trimmed === "") {
+    fm.kind = { state: "empty_quoted", lineNo: kindLine ?? 1 };
+  } else if (trimmed === "panel" || trimmed === "section" || trimmed === "overlay") {
+    fm.kind = { state: "valid", value: trimmed, lineNo: kindLine ?? 1 };
+  } else {
+    fm.kind = { state: "invalid", value: trimmed, lineNo: kindLine ?? 1 };
+  }
+}
+
 export function parseFrontmatter(
   lines: readonly string[],
   relPath: string,
 ): { frontmatter: MapFrontmatter; bodyStart: number } {
   const fm = emptyFrontmatter();
-  if (lines.length === 0 || trimRightChars(lines[0]!, " \t\r") !== "---") {
+  const firstLine = lines[0];
+  if (firstLine === undefined || trimRightChars(firstLine, " \t\r") !== "---") {
     return { frontmatter: fm, bodyStart: 0 };
   }
 
   let endIdx = -1;
   for (let i = 1; i < lines.length; i += 1) {
-    if (trimRightChars(lines[i]!, " \t\r") === "---") {
+    const candidate = lines[i];
+    if (candidate !== undefined && trimRightChars(candidate, " \t\r") === "---") {
       endIdx = i;
       break;
     }
@@ -335,13 +508,14 @@ export function parseFrontmatter(
   let currentListKey: string | null = null;
 
   for (let idx = 1; idx < endIdx; idx += 1) {
+    const rawLine = lines[idx];
+    if (rawLine === undefined) continue;
     const lineno = idx + 1;
-    const line = lines[idx]!.replace(/\r$/, "");
+    const line = rawLine.replace(/\r$/, "");
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith("#")) continue;
 
-    const leadingWsMatch = line.match(/^\s*/);
-    const leadingWs = leadingWsMatch ? leadingWsMatch[0]! : "";
+    const leadingWs = line.match(/^\s*/)?.[0] ?? "";
     if (leadingWs.includes("\t")) {
       fm.errors.push(`${relPath}:${lineno} YAML frontmatter indentation cannot use Tab`);
       continue;
@@ -351,27 +525,9 @@ export function parseFrontmatter(
     const indent = line.length - afterIndent.length;
     if (indent > 0 || afterIndent.startsWith("- ")) {
       if (afterIndent.startsWith("- ")) {
-        if (!currentListKey) {
-          fm.errors.push(`${relPath}:${lineno} list item \`- ...\` has no parent key`);
-          continue;
-        }
-        const key = currentListKey;
-        const itemRaw = stripUnquotedComment(afterIndent.slice(2).trim());
-        const item = unquoteScalar(itemRaw);
-        const existing = raw.get(key);
-        if (existing?.kind === "list") {
-          if (item) existing.items.push(item);
-        } else if (!existing || existing.kind === "null") {
-          raw.set(key, { kind: "list", items: item ? [item] : [] });
-        } else {
-          fm.errors.push(
-            `${relPath}:${lineno} key \`${key}\` has both a scalar value and list items`,
-          );
-        }
+        handleListItem(relPath, lineno, afterIndent, currentListKey, raw, fm.errors);
       } else {
-        fm.errors.push(
-          `${relPath}:${lineno} unsupported YAML indentation: ${afterIndent}`,
-        );
+        fm.errors.push(`${relPath}:${lineno} unsupported YAML indentation: ${afterIndent}`);
       }
       continue;
     }
@@ -390,6 +546,14 @@ export function parseFrontmatter(
       continue;
     }
 
+    const firstLineForKey = keyLines.get(key);
+    if (firstLineForKey !== undefined) {
+      fm.errors.push(
+        `${relPath}:${lineno} duplicate YAML key \`${key}\` (first defined at line ${firstLineForKey})`,
+      );
+      continue;
+    }
+
     keyLines.set(key, lineno);
     const rest = stripUnquotedComment(vRaw.trim());
     if (!rest) {
@@ -403,14 +567,16 @@ export function parseFrontmatter(
         fm.errors.push(`${relPath}:${lineno} ${parsedList.error}`);
       }
     } else {
-      const val = unquoteScalar(rest);
-      const isQuoted =
-        (rest.startsWith('"') && rest.endsWith('"')) ||
-        (rest.startsWith("'") && rest.endsWith("'"));
-      if (!isQuoted && (val === "null" || val === "~")) {
+      const parsedScalar = parseScalar(rest);
+      if (!parsedScalar.ok) {
+        fm.errors.push(`${relPath}:${lineno} ${parsedScalar.error}`);
+      } else if (
+        !parsedScalar.isQuoted &&
+        (parsedScalar.value === "null" || parsedScalar.value === "~")
+      ) {
         raw.set(key, { kind: "null" });
       } else {
-        raw.set(key, { kind: "scalar", value: val });
+        raw.set(key, { kind: "scalar", value: parsedScalar.value });
         currentListKey = key;
       }
     }
@@ -419,55 +585,9 @@ export function parseFrontmatter(
   fm.name = scalarOpt(raw, "name");
   fm.appId = scalarOpt(raw, "app_id");
   fm.deprecatedParentLine = keyLines.get("parent") ?? null;
-  fm.routeLine = keyLines.get("route") ?? null;
-
-  const routeVal = raw.get("route");
-  if (!routeVal || routeVal.kind === "null") {
-    fm.route = { kind: "omitted_or_empty" };
-  } else if (routeVal.kind === "list") {
-    fm.route = { kind: "list" };
-  } else {
-    const trimmed = routeVal.value.trim();
-    if (trimmed === "") {
-      fm.route = { kind: "omitted_or_empty" };
-    } else if (trimmed === "page") {
-      fm.route = { kind: "explicit_page" };
-    } else if (
-      trimmed === "layout" ||
-      trimmed === "branch" ||
-      trimmed === "modal" ||
-      trimmed === "external"
-    ) {
-      fm.route = { kind: "kind", route: trimmed };
-    } else {
-      fm.route = { kind: "invalid", raw: trimmed };
-    }
-  }
-
+  populateRouteField(fm, raw, keyLines);
   fm.backAction = readScalarField(raw, keyLines, "back_action");
-
-  const kindLine = keyLines.get("kind") ?? null;
-  fm.kindLine = kindLine;
-  const kindVal = raw.get("kind");
-  if (!kindVal || kindVal.kind === "null") {
-    fm.kind = { state: "omitted_or_empty" };
-  } else if (kindVal.kind === "list") {
-    fm.kind = { state: "list", lineNo: kindLine ?? 1 };
-  } else {
-    const trimmed = kindVal.value.trim();
-    if (trimmed === "") {
-      fm.kind = { state: "empty_quoted", lineNo: kindLine ?? 1 };
-    } else if (
-      trimmed === "panel" ||
-      trimmed === "section" ||
-      trimmed === "overlay"
-    ) {
-      fm.kind = { state: "valid", value: trimmed, lineNo: kindLine ?? 1 };
-    } else {
-      fm.kind = { state: "invalid", value: trimmed, lineNo: kindLine ?? 1 };
-    }
-  }
-
+  populateFeatureKindField(fm, raw, keyLines);
   fm.trigger = readScalarField(raw, keyLines, "trigger");
   fm.dismiss = readScalarField(raw, keyLines, "dismiss");
   fm.status = readScalarField(raw, keyLines, "status");

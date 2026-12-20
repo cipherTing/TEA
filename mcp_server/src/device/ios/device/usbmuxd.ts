@@ -1,5 +1,6 @@
 import net from "node:net";
 import { currentAbortSignal } from "../../../abort.js";
+import { TeaError } from "../../../errors.js";
 import { DeviceError } from "../../types.js";
 import {
   type PlistValue,
@@ -18,7 +19,7 @@ const USBMUX_HEADER_BYTES = 16;
 const USBMUX_MAX_FRAME_BYTES = 16 * 1024 * 1024;
 const DEFAULT_HANDSHAKE_TIMEOUT_MS = 5_000;
 
-export interface UsbmuxDevice {
+interface UsbmuxDevice {
   deviceId: number;
   serialNumber: string;
   connectionType: string;
@@ -80,9 +81,12 @@ function readSingleUsbmuxFrameAndPromote(
   const timer = setTimeout(() => {
     fail(DeviceError.timeout(`Timed out waiting for usbmuxd response after ${timeoutMs} ms.`));
   }, timeoutMs);
+  timer.unref();
 
-  const onSocketError = (err: Error) => fail(DeviceError.unreachable(`usbmuxd socket error: ${err.message}`));
-  const onSocketClose = () => fail(DeviceError.unreachable("usbmuxd socket closed before completing handshake."));
+  const onSocketError = (err: Error) =>
+    fail(DeviceError.unreachable(`usbmuxd socket error: ${err.message}`));
+  const onSocketClose = () =>
+    fail(DeviceError.unreachable("usbmuxd socket closed before completing handshake."));
 
   const onData = (chunk: Buffer) => {
     if (settled) return;
@@ -132,13 +136,13 @@ function readSingleUsbmuxFrameAndPromote(
   socket.on("close", onSocketClose);
 }
 
-export async function listUsbmuxDevices(
+async function listUsbmuxDevices(
   socketPath: string = DEFAULT_USBMUXD_SOCKET,
   timeoutMs: number = DEFAULT_HANDSHAKE_TIMEOUT_MS,
 ): Promise<UsbmuxDevice[]> {
   const extSignal = currentAbortSignal();
   if (extSignal?.aborted) {
-    throw DeviceError.timeout("usbmuxd ListDevices cancelled.");
+    throw TeaError.cancelled("usbmuxd ListDevices cancelled.");
   }
   return new Promise<UsbmuxDevice[]>((resolve, reject) => {
     const socket = net.createConnection(socketPath);
@@ -158,7 +162,7 @@ export async function listUsbmuxDevices(
       else resolve(devices ?? []);
     };
 
-    const onAbort = () => done(DeviceError.timeout("usbmuxd ListDevices cancelled."));
+    const onAbort = () => done(TeaError.cancelled("usbmuxd ListDevices cancelled."));
     extSignal?.addEventListener("abort", onAbort, { once: true });
 
     connectTimer = setTimeout(() => {
@@ -189,8 +193,6 @@ export async function listUsbmuxDevices(
         ProgName: "tea-mcp",
         kLibUSBMuxVersion: 3,
       });
-      socket.write(encodeUsbmuxPacket(1, reqXml));
-
       readSingleUsbmuxFrameAndPromote(
         socket,
         timeoutMs,
@@ -219,6 +221,15 @@ export async function listUsbmuxDevices(
         },
         (err) => done(err),
       );
+      try {
+        socket.write(encodeUsbmuxPacket(1, reqXml));
+      } catch (err) {
+        done(
+          DeviceError.unreachable(
+            `Failed to write ListDevices request to usbmuxd: ${err instanceof Error ? err.message : String(err)}`,
+          ),
+        );
+      }
     });
 
     socket.once("error", onPreConnectError);
@@ -291,23 +302,47 @@ export class UsbmuxForwarder {
       activeSockets.add(muxSocket);
       muxSocket.once("close", () => activeSockets.delete(muxSocket));
 
+      let pairSettled = false;
+      let connectTimer: ReturnType<typeof setTimeout> | null = null;
+      const clearConnectTimer = () => {
+        if (connectTimer) {
+          clearTimeout(connectTimer);
+          connectTimer = null;
+        }
+      };
+
       const abortPair = (err?: Error) => {
+        if (pairSettled) return;
+        pairSettled = true;
+        clearConnectTimer();
         if (err) opts?.onConnectionError?.(err);
         if (!muxSocket.destroyed) muxSocket.destroy();
         if (!clientSocket.destroyed) clientSocket.destroy();
       };
 
       const onPrePromoteClientError = () => abortPair();
+      const onPrePromoteClientClose = () => abortPair();
       const onPreConnectError = (err: Error) => {
         abortPair(DeviceError.unreachable(`usbmuxd Connect socket error: ${err.message}`));
       };
 
+      connectTimer = setTimeout(() => {
+        abortPair(
+          DeviceError.timeout(
+            `Timed out connecting to usbmuxd at "${socketPath}" after ${handshakeTimeoutMs}ms.`,
+          ),
+        );
+      }, handshakeTimeoutMs);
+      connectTimer.unref();
+
       clientSocket.once("error", onPrePromoteClientError);
+      clientSocket.once("close", onPrePromoteClientClose);
       muxSocket.once("error", onPreConnectError);
 
       muxSocket.once("connect", () => {
+        clearConnectTimer();
         muxSocket.removeListener("error", onPreConnectError);
-        if (closed || clientSocket.destroyed) {
+        if (closed || pairSettled || clientSocket.destroyed) {
           abortPair();
           return;
         }
@@ -319,13 +354,12 @@ export class UsbmuxForwarder {
           DeviceID: usbMatch.deviceId,
           PortNumber: htons(devicePort),
         });
-        muxSocket.write(encodeUsbmuxPacket(tag, reqXml));
 
         readSingleUsbmuxFrameAndPromote(
           muxSocket,
           handshakeTimeoutMs,
           (payload, trailing) => {
-            if (closed || clientSocket.destroyed) {
+            if (closed || pairSettled || clientSocket.destroyed) {
               abortPair();
               return;
             }
@@ -337,12 +371,14 @@ export class UsbmuxForwarder {
               return;
             }
 
+            pairSettled = true;
             // Lossless stream promotion: push back any TCP payload coalesced after the plist frame
             if (trailing.length > 0) {
               muxSocket.unshift(trailing);
             }
 
             clientSocket.removeListener("error", onPrePromoteClientError);
+            clientSocket.removeListener("close", onPrePromoteClientClose);
             muxSocket.on("error", () => {
               if (!clientSocket.destroyed) clientSocket.destroy();
             });
@@ -352,24 +388,49 @@ export class UsbmuxForwarder {
             clientSocket.once("close", () => {
               if (!muxSocket.destroyed) muxSocket.destroy();
             });
+            muxSocket.once("close", (hadError) => {
+              if (clientSocket.destroyed) return;
+              if (hadError || !muxSocket.readableEnded) {
+                clientSocket.destroy();
+              } else if (!clientSocket.writableEnded) {
+                clientSocket.end();
+              }
+            });
 
             muxSocket.pipe(clientSocket);
             clientSocket.pipe(muxSocket);
           },
           (err) => abortPair(err),
         );
+
+        try {
+          muxSocket.write(encodeUsbmuxPacket(tag, reqXml));
+        } catch (err) {
+          abortPair(
+            DeviceError.unreachable(
+              `Failed to write usbmuxd Connect request: ${err instanceof Error ? err.message : String(err)}`,
+            ),
+          );
+        }
       });
     });
 
     server.unref();
 
     const localPort = await new Promise<number>((resolve, reject) => {
-      server.once("error", (err) => {
+      const onStartupError = (err: Error) => {
         reject(
           DeviceError.unreachable(`Failed to bind local usbmuxd forwarder port: ${err.message}`),
         );
-      });
+      };
+      server.once("error", onStartupError);
       server.listen(opts?.localPort ?? 0, "127.0.0.1", () => {
+        server.removeListener("error", onStartupError);
+        server.on("error", (err) => {
+          opts?.onConnectionError?.(
+            DeviceError.unreachable(`usbmuxd forwarder server error: ${err.message}`),
+          );
+        });
         const addr = server.address();
         if (!addr || typeof addr === "string") {
           server.close(() =>

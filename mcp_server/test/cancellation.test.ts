@@ -9,16 +9,16 @@ import {
   ProtocolErrorCode,
 } from "@modelcontextprotocol/client";
 import { currentAbortSignal, runWithAbortSignal } from "../src/abort.js";
-import { AndroidConnection, AndroidProvider } from "../src/device/android.js";
+import { type AndroidConnection, AndroidProvider } from "../src/device/android.js";
 import {
-  AnrReport,
-  Connection,
-  CrashReport,
+  type AnrReport,
+  type Connection,
+  type CrashReport,
   DeviceError,
-  DeviceProvider,
-  EnvBaseline,
-  PrepareResult,
-  UiSignals,
+  type DeviceProvider,
+  type EnvBaseline,
+  type PrepareResult,
+  type UiSignals,
 } from "../src/device/types.js";
 import { SERVER_INSTRUCTIONS } from "../src/guidance.js";
 import { createTeaMcpServer } from "../src/mcp.js";
@@ -26,7 +26,7 @@ import { RunDir } from "../src/run-dir.js";
 import { TeaServer } from "../src/server.js";
 import { Session, SessionManager } from "../src/session.js";
 import { createDirectToolHandlers } from "./helpers/tea-tools.js";
-import { TimelineEvent } from "../src/timeline.js";
+import type { TimelineEvent } from "../src/timeline.js";
 
 function createTestWorkspace(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "tea-cancel-test-"));
@@ -196,8 +196,8 @@ describe("end-to-end cancellation, queuing, and error formatting", () => {
       ac.abort(new Error("user cancelled"));
 
       await expect(pending).rejects.toMatchObject({
-        name: "DeviceError",
-        kind: "timeout",
+        name: "TeaError",
+        kind: "cancelled",
         code: "timeout",
       });
       expect(Date.now() - cancelAt).toBeLessThan(500);
@@ -232,8 +232,8 @@ describe("end-to-end cancellation, queuing, and error formatting", () => {
         const t1 = Date.now();
         ac1.abort();
         await expect(openUrlPromise).rejects.toMatchObject({
-          name: "DeviceError",
-          kind: "timeout",
+          name: "TeaError",
+          kind: "cancelled",
           code: "timeout",
         });
         expect(Date.now() - t1).toBeLessThan(1500);
@@ -249,8 +249,8 @@ describe("end-to-end cancellation, queuing, and error formatting", () => {
         const t2 = Date.now();
         ac2.abort();
         await expect(shotPromise).rejects.toMatchObject({
-          name: "DeviceError",
-          kind: "timeout",
+          name: "TeaError",
+          kind: "cancelled",
           code: "timeout",
         });
         expect(Date.now() - t2).toBeLessThan(1500);
@@ -356,7 +356,7 @@ describe("end-to-end cancellation, queuing, and error formatting", () => {
 
       const cancelAt = Date.now();
       ac2.abort();
-      await expect(op2Promise).rejects.toMatchObject({ kind: "timeout" });
+      await expect(op2Promise).rejects.toMatchObject({ kind: "cancelled", code: "timeout" });
       expect(Date.now() - cancelAt).toBeLessThan(100);
       expect(op2Ran).toBe(false);
 
@@ -364,7 +364,7 @@ describe("end-to-end cancellation, queuing, and error formatting", () => {
       await expect(op3Promise).resolves.toBe("op3");
       expect(op2Ran).toBe(false);
       expect(order).toEqual(["op1:start", "op1:end", "op3"]);
-      session.close();
+      await session.close();
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

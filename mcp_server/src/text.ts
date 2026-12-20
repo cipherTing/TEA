@@ -32,13 +32,14 @@ export function portablePattern(pattern: string): string {
   let classNegated = false;
 
   for (let i = 0; i < chars.length; i += 1) {
-    const ch = chars[i]!;
+    const ch = chars[i];
+    if (ch === undefined) continue;
     if (ch === "\\") {
       i += 1;
-      if (i >= chars.length) {
+      const escaped = chars[i];
+      if (escaped === undefined) {
         throw new Error(PORTABLE_REGEX_ERR);
       }
-      const escaped = chars[i]!;
       let classBody: string | null = null;
       if (escaped === "d" || escaped === "D") classBody = "0-9";
       else if (escaped === "w" || escaped === "W") classBody = "a-zA-Z0-9_";
@@ -92,19 +93,16 @@ export function portablePattern(pattern: string): string {
       continue;
     }
 
-    if (ch === "&" && inClass && chars[i + 1] === "&") {
+    const next = chars[i + 1];
+    if (ch === "&" && inClass && next === "&") {
       throw new Error(PORTABLE_REGEX_ERR);
     }
 
-    if (ch === "(" && !inClass && (chars[i + 1] === "?" || chars[i + 1] === "*")) {
+    if (ch === "(" && !inClass && (next === "?" || next === "*")) {
       throw new Error(PORTABLE_REGEX_ERR);
     }
 
-    if (
-      (ch === "*" || ch === "+" || ch === "?" || ch === "}") &&
-      !inClass &&
-      chars[i + 1] === "+"
-    ) {
+    if ((ch === "*" || ch === "+" || ch === "?" || ch === "}") && !inClass && next === "+") {
       throw new Error(PORTABLE_REGEX_ERR);
     }
 
@@ -121,34 +119,46 @@ export function portablePattern(pattern: string): string {
   } catch (err) {
     throw new Error(
       `Invalid regular expression: ${err instanceof Error ? err.message : String(err)}`,
+      { cause: err },
     );
   }
   return out;
 }
 
 export interface CompactBounds {
-  left: number;
-  top: number;
-  right: number;
-  bottom: number;
+  readonly left: number;
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+}
+
+export interface CompactTreeDimensions {
+  readonly width: number;
+  readonly height: number;
+  readonly rotation?: number;
+}
+
+const COMPACT_TREE_HEADER_RE = /^\[(\d+)x(\d+)(?:\s+rotation=(-?\d+))?\]$/;
+
+/** Parse a single compact tree header line (`[WxH]` or `[WxH rotation=R]`), rejecting zero/negative sizes. */
+export function parseCompactTreeHeaderLine(trimmedLine: string): CompactTreeDimensions | null {
+  const m = COMPACT_TREE_HEADER_RE.exec(trimmedLine);
+  if (!m?.[1] || !m[2]) return null;
+  const width = Number.parseInt(m[1], 10);
+  const height = Number.parseInt(m[2], 10);
+  if (!(width > 0 && height > 0)) return null;
+  if (m[3] !== undefined) {
+    return { width, height, rotation: Number.parseInt(m[3], 10) };
+  }
+  return { width, height };
 }
 
 /** Extract viewport dimensions and optional rotation from the compact tree header line. */
-export function parseCompactTreeDimensions(
-  tree: string,
-): { width: number; height: number; rotation?: number } | null {
+export function parseCompactTreeDimensions(tree: string): CompactTreeDimensions | null {
   const lines = tree.split(/\r?\n/, 4);
   for (const rawLine of lines) {
-    const line = rawLine.trim();
-    const m = /^\[(\d+)x(\d+)(?:\s+rotation=(-?\d+))?\]$/.exec(line);
-    if (!m) continue;
-    const width = Number.parseInt(m[1]!, 10);
-    const height = Number.parseInt(m[2]!, 10);
-    if (!(width > 0 && height > 0)) return null;
-    if (m[3] !== undefined) {
-      return { width, height, rotation: Number.parseInt(m[3], 10) };
-    }
-    return { width, height };
+    const parsed = parseCompactTreeHeaderLine(rawLine.trim());
+    if (parsed) return parsed;
   }
   return null;
 }

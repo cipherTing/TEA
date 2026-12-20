@@ -63,10 +63,7 @@ export interface DevicectlDeps {
   unlink: (filePath: string) => Promise<void>;
 }
 
-function extractDevicectlError(
-  json: Record<string, unknown> | null,
-  res: ExecFileResult,
-): string {
+function extractDevicectlError(json: Record<string, unknown> | null, res: ExecFileResult): string {
   const errObj = asRecord(json?.error);
   const userInfo = asRecord(errObj?.userInfo);
   const userInfoDesc = asRecord(userInfo?.NSLocalizedDescription);
@@ -80,7 +77,7 @@ function extractDevicectlError(
 
 function parseMajorVersion(osVersion: string): number {
   const m = /^(\d+)/.exec(osVersion.trim());
-  return m ? Number.parseInt(m[1]!, 10) : 0;
+  return m?.[1] ? Number.parseInt(m[1], 10) : 0;
 }
 
 function parseTimestampMs(raw: unknown): number | undefined {
@@ -163,7 +160,7 @@ export class DevicectlClient {
       }
 
       const info = asRecord(parsed?.info);
-      if (!res.success || info?.outcome === "failure" || Boolean(parsed?.error)) {
+      if (!res.success || info?.outcome === "failure" || parsed?.error) {
         throw DeviceError.command(
           `xcrun ${fullArgs.slice(0, 4).join(" ")} failed: ${extractDevicectlError(parsed, res)}`,
         );
@@ -175,15 +172,16 @@ export class DevicectlClient {
       }
       return parsed;
     } finally {
-      await this.deps.unlink(jsonPath).catch(() => {});
+      await this.deps.unlink(jsonPath).catch((err: unknown) => {
+        void err;
+      });
     }
   }
 
   async listDevices(): Promise<PhysicalIosDevice[]> {
     const json = await this.runJsonCommand(["list", "devices"]);
-    const rawDevices = Array.isArray(asRecord(json.result)?.devices)
-      ? (asRecord(json.result)!.devices as unknown[])
-      : [];
+    const resultRec = asRecord(json.result);
+    const rawDevices = Array.isArray(resultRec?.devices) ? resultRec.devices : [];
     const devices: PhysicalIosDevice[] = [];
 
     for (const raw of rawDevices) {
@@ -235,11 +233,7 @@ export class DevicectlClient {
   }
 
   async installApp(device: string, appPath: string): Promise<void> {
-    await this.runJsonCommand(
-      ["device", "install", "app", "--device", device],
-      [appPath],
-      120_000,
-    );
+    await this.runJsonCommand(["device", "install", "app", "--device", device], [appPath], 120_000);
   }
 
   async listApps(device: string): Promise<DevicectlAppEntry[]> {
@@ -268,9 +262,8 @@ export class DevicectlClient {
   }
 
   private parseAppsResponse(json: Record<string, unknown>): DevicectlAppEntry[] {
-    const rawApps = Array.isArray(asRecord(json.result)?.apps)
-      ? (asRecord(json.result)!.apps as unknown[])
-      : [];
+    const resultRec = asRecord(json.result);
+    const rawApps = Array.isArray(resultRec?.apps) ? resultRec.apps : [];
     const apps: DevicectlAppEntry[] = [];
     for (const raw of rawApps) {
       const rec = asRecord(raw);
@@ -324,7 +317,17 @@ export class DevicectlClient {
       const msg = err instanceof Error ? err.message : String(err);
       if (/unknown subcommand|unexpected argument/i.test(msg)) {
         await this.runJsonCommand(
-          ["device", "process", "signal", "--device", device, "--pid", String(pid), "--signal", "SIGKILL"],
+          [
+            "device",
+            "process",
+            "signal",
+            "--device",
+            device,
+            "--pid",
+            String(pid),
+            "--signal",
+            "SIGKILL",
+          ],
           [],
           timeoutMs,
         );
@@ -334,7 +337,10 @@ export class DevicectlClient {
     }
   }
 
-  async listProcesses(device: string, timeoutMs: number = 10_000): Promise<DevicectlProcessEntry[]> {
+  async listProcesses(
+    device: string,
+    timeoutMs: number = 10_000,
+  ): Promise<DevicectlProcessEntry[]> {
     const json = await this.runJsonCommand(
       ["device", "info", "processes", "--device", device],
       [],

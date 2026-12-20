@@ -1,12 +1,20 @@
-import { asRecord } from "./device/process.js";
-import { DeviceError } from "./device/types.js";
+import { isPlainObject } from "./abort.js";
+import { TeaError } from "./errors.js";
 import type {
   FastFindResult,
   FastLocateBatchOutput,
   FastLocateTargetSpec,
+  JevService,
 } from "./jev/service.js";
-import { assertAllowedKeys } from "./params.js";
-import type { TeaServer } from "./server.js";
+import { formatZodError } from "./protocol/format-error.js";
+import {
+  FastFindByImageObjectSchema,
+  FastFindByImagePositionalArgsSchema,
+} from "./protocol/schemas.js";
+
+export interface VisionServicePort {
+  getJevService(): JevService | Promise<JevService>;
+}
 
 export interface ScreenshotHandleLike {
   __teaImageId: string;
@@ -39,8 +47,11 @@ export interface FastFindExecutionMetadata {
 }
 
 export function isScreenshotHandleValue(value: unknown): value is ScreenshotHandleLike {
-  const rec = asRecord(value);
-  return Boolean(rec && typeof rec.__teaImageId === "string" && rec.__teaImageId.trim().length > 0);
+  return (
+    isPlainObject(value) &&
+    typeof value.__teaImageId === "string" &&
+    value.__teaImageId.trim().length > 0
+  );
 }
 
 export function extractLocateClickTarget(
@@ -49,176 +60,171 @@ export function extractLocateClickTarget(
 ): LocateClickTarget | null {
   if (raw.kind !== "locate") return null;
   if (raw.ok === false || raw.refused === true) {
-    throw DeviceError.failure(
+    throw TeaError.failure(
       "vision_target_not_found",
       `Cannot ${actionLabel} visual target because localization was refused.`,
     );
   }
-  const center = asRecord(raw.center);
-  const cx = center && typeof center.x === "number" && Number.isFinite(center.x) ? center.x : undefined;
-  const cy = center && typeof center.y === "number" && Number.isFinite(center.y) ? center.y : undefined;
+  const center = isPlainObject(raw.center) ? raw.center : null;
+  const cx =
+    center && typeof center.x === "number" && Number.isFinite(center.x) ? center.x : undefined;
+  const cy =
+    center && typeof center.y === "number" && Number.isFinite(center.y) ? center.y : undefined;
   if (raw.present !== true || cx === undefined || cy === undefined) {
     const prob =
       typeof raw.presenceProbability === "number" && Number.isFinite(raw.presenceProbability)
         ? ` (presenceProbability=${raw.presenceProbability.toFixed(3)})`
         : "";
-    throw DeviceError.failure(
+    throw TeaError.failure(
       "vision_target_not_found",
       `Cannot ${actionLabel} visual target because it was not confidently present${prob}.`,
     );
   }
   const expW =
-    typeof raw.expectedWidth === "number" && Number.isFinite(raw.expectedWidth) && raw.expectedWidth > 0
+    typeof raw.expectedWidth === "number" &&
+    Number.isFinite(raw.expectedWidth) &&
+    raw.expectedWidth > 0
       ? Math.round(raw.expectedWidth)
       : undefined;
   const expH =
-    typeof raw.expectedHeight === "number" && Number.isFinite(raw.expectedHeight) && raw.expectedHeight > 0
+    typeof raw.expectedHeight === "number" &&
+    Number.isFinite(raw.expectedHeight) &&
+    raw.expectedHeight > 0
       ? Math.round(raw.expectedHeight)
       : undefined;
-  const desc = typeof raw.description === "string" && raw.description.trim() ? raw.description.trim() : undefined;
+  const desc =
+    typeof raw.description === "string" && raw.description.trim()
+      ? raw.description.trim()
+      : undefined;
 
   return {
     x: cx,
     y: cy,
-    ...(expW !== undefined && expH !== undefined ? { expectedWidth: expW, expectedHeight: expH } : {}),
+    ...(expW !== undefined && expH !== undefined
+      ? { expectedWidth: expW, expectedHeight: expH }
+      : {}),
     ...(desc ? { description: desc } : {}),
   };
 }
 
-function readMinPresence(raw: Record<string, unknown>, opLabel: string): number | undefined {
-  if (raw.minPresenceProbability === undefined) return undefined;
-  if (typeof raw.minPresenceProbability !== "number" || !Number.isFinite(raw.minPresenceProbability)) {
-    throw DeviceError.failure("invalid_argument", `${opLabel} minPresenceProbability must be a finite number.`);
+function normalizeFastFindArgs(
+  rawArg1: unknown,
+  rawArg2: unknown,
+  rawArg3: unknown,
+): {
+  shotHandle: ScreenshotHandleLike;
+  mode: "single" | "batch";
+  targets: Record<string, FastLocateTargetSpec>;
+} {
+  const args: unknown[] = [rawArg1, rawArg2, rawArg3];
+  while (args.length > 0 && args[args.length - 1] === undefined) {
+    args.pop();
   }
-  return raw.minPresenceProbability;
+
+  const targets = Object.create(null) as Record<string, FastLocateTargetSpec>;
+
+  // Positional form: (shot, target, opts?)
+  if (isScreenshotHandleValue(args[0])) {
+    const parsed = FastFindByImagePositionalArgsSchema.safeParse(args);
+    if (!parsed.success) {
+      throw TeaError.failure(
+        "invalid_argument",
+        formatZodError(args, parsed.error, "fastFindByImage"),
+      );
+    }
+    const [shotHandle, target, extra] = parsed.data;
+    targets.target = {
+      target,
+      ...(extra?.minPresenceProbability !== undefined
+        ? { minPresenceProbability: extra.minPresenceProbability }
+        : {}),
+    };
+    return { shotHandle, mode: "single", targets };
+  }
+
+  // Object form: ({ shot, target | targets, minPresenceProbability? })
+  if (args.length > 1) {
+    throw TeaError.failure(
+      "invalid_argument",
+      "fastFindByImage expects (shot, target, opts?) or ({ shot, target | targets, minPresenceProbability? }).",
+    );
+  }
+  const parsedObj = FastFindByImageObjectSchema.safeParse(args[0]);
+  if (!parsedObj.success) {
+    throw TeaError.failure(
+      "invalid_argument",
+      formatZodError(args[0], parsedObj.error, "fastFindByImage"),
+    );
+  }
+  const obj = parsedObj.data;
+  const defaultMinProb = obj.minPresenceProbability;
+  if ("target" in obj) {
+    targets.target = {
+      target: obj.target,
+      ...(defaultMinProb !== undefined ? { minPresenceProbability: defaultMinProb } : {}),
+    };
+    return { shotHandle: obj.shot, mode: "single", targets };
+  }
+
+  for (const [key, entry] of Object.entries(obj.targets)) {
+    if (typeof entry === "string") {
+      targets[key] = {
+        target: entry,
+        ...(defaultMinProb !== undefined ? { minPresenceProbability: defaultMinProb } : {}),
+      };
+    } else {
+      const minProb = entry.minPresenceProbability ?? defaultMinProb;
+      targets[key] = {
+        target: entry.target,
+        ...(minProb !== undefined ? { minPresenceProbability: minProb } : {}),
+      };
+    }
+  }
+  return { shotHandle: obj.shot, mode: "batch", targets };
 }
 
 export async function executeFastFindByImage(
-  server: TeaServer,
+  port: VisionServicePort,
   rawArg1: unknown,
   rawArg2: unknown,
   rawArg3: unknown,
   resolveHandle: (handle: ScreenshotHandleLike) => Promise<ResolvedShotInput>,
   signal?: AbortSignal,
-): Promise<{ output: FastFindResult | FastLocateBatchOutput; meta: FastFindExecutionMetadata }> {
-  const svc = server.getJevService();
-
-  let shotHandle: ScreenshotHandleLike;
-  let mode: "single" | "batch" = "single";
-  const targets: Record<string, FastLocateTargetSpec> = {};
-
-  if (isScreenshotHandleValue(rawArg1)) {
-    shotHandle = rawArg1;
-    if (asRecord(rawArg2)) {
-      throw DeviceError.failure(
-        "invalid_argument",
-        'fastFindByImage positional form expects a string target as the second argument: use fastFindByImage(shot, "target") or the object form fastFindByImage({ shot, targets: { ... } }).',
-      );
-    }
-    if (typeof rawArg2 !== "string" || !rawArg2.trim()) {
-      throw DeviceError.failure(
-        "invalid_argument",
-        "fastFindByImage(shot, target) requires a non-empty target description string.",
-      );
-    }
-    const extra = rawArg3 === undefined ? {} : asRecord(rawArg3);
-    if (!extra) {
-      throw DeviceError.failure("invalid_argument", "fastFindByImage third argument must be an options object.");
-    }
-    assertAllowedKeys(extra, ["minPresenceProbability"], "fastFindByImage");
-    const minProb = readMinPresence(extra, "fastFindByImage");
-    targets.target = {
-      target: rawArg2.trim(),
-      ...(minProb !== undefined ? { minPresenceProbability: minProb } : {}),
-    };
-  } else {
-    const obj = asRecord(rawArg1);
-    if (!obj) {
-      throw DeviceError.failure(
-        "invalid_argument",
-        "fastFindByImage expects (shot, target, opts?) or ({ shot, target | targets, minPresenceProbability? }).",
-      );
-    }
-    assertAllowedKeys(obj, ["shot", "target", "targets", "minPresenceProbability"], "fastFindByImage");
-    if (!isScreenshotHandleValue(obj.shot)) {
-      throw DeviceError.failure(
-        "invalid_argument",
-        "fastFindByImage requires `shot` to be a ScreenshotHandle returned by tea.screenshot().",
-      );
-    }
-    shotHandle = obj.shot;
-    const defaultMinProb = readMinPresence(obj, "fastFindByImage");
-    const hasSingle = obj.target !== undefined;
-    const hasBatch = obj.targets !== undefined;
-    if (hasSingle === hasBatch) {
-      throw DeviceError.failure(
-        "invalid_argument",
-        hasSingle
-          ? "fastFindByImage accepts either `target` or `targets`, not both."
-          : "fastFindByImage requires either `target` (string) or `targets` (Record<string, string>).",
-      );
-    }
-    if (hasSingle) {
-      if (typeof obj.target !== "string" || !obj.target.trim()) {
-        throw DeviceError.failure(
-          "invalid_argument",
-          "fastFindByImage `target` must be a non-empty English description.",
-        );
-      }
-      targets.target = {
-        target: obj.target.trim(),
-        ...(defaultMinProb !== undefined ? { minPresenceProbability: defaultMinProb } : {}),
-      };
-    } else {
-      const targetMap = asRecord(obj.targets);
-      if (!targetMap) {
-        throw DeviceError.failure(
-          "invalid_argument",
-          "fastFindByImage `targets` must be an object mapping names to English target descriptions.",
-        );
-      }
-      mode = "batch";
-      for (const [key, val] of Object.entries(targetMap)) {
-        if (typeof val === "string") {
-          targets[key] = {
-            target: val.trim(),
-            ...(defaultMinProb !== undefined ? { minPresenceProbability: defaultMinProb } : {}),
-          };
-          continue;
-        }
-        const entryObj = asRecord(val);
-        if (!entryObj) {
-          throw DeviceError.failure(
-            "invalid_argument",
-            `fastFindByImage targets.${key} must be a non-empty string description.`,
-          );
-        }
-        assertAllowedKeys(entryObj, ["target", "minPresenceProbability"], `fastFindByImage.targets.${key}`);
-        if (typeof entryObj.target !== "string" || !entryObj.target.trim()) {
-          throw DeviceError.failure(
-            "invalid_argument",
-            `fastFindByImage targets.${key}.target must be a non-empty English description.`,
-          );
-        }
-        const itemMinProb = readMinPresence(entryObj, `fastFindByImage.targets.${key}`) ?? defaultMinProb;
-        targets[key] = {
-          target: entryObj.target.trim(),
-          ...(itemMinProb !== undefined ? { minPresenceProbability: itemMinProb } : {}),
-        };
-      }
-    }
-  }
+): Promise<{
+  output: FastFindResult | FastLocateBatchOutput;
+  meta: FastFindExecutionMetadata;
+}> {
+  const svc = await port.getJevService();
+  const { shotHandle, mode, targets } = normalizeFastFindArgs(rawArg1, rawArg2, rawArg3);
 
   const resolved = await resolveHandle(shotHandle);
   const batchOut = await svc.locate(
     {
-      shot: { ref: "screen", bytes: resolved.bytes, width: resolved.width, height: resolved.height },
+      shot: {
+        ref: "screen",
+        bytes: resolved.bytes,
+        width: resolved.width,
+        height: resolved.height,
+      },
       targets,
     },
     signal,
   );
+
+  let output: FastFindResult | FastLocateBatchOutput = batchOut;
+  if (mode === "single") {
+    const single = batchOut.target;
+    if (!single) {
+      throw TeaError.failure(
+        "vision_error",
+        "Visual localization did not return a result for target.",
+      );
+    }
+    output = single;
+  }
+
   return {
-    output: mode === "single" ? batchOut.target! : batchOut,
+    output,
     meta: {
       mode,
       targetKeys: Object.keys(targets),

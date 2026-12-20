@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isPlainObject } from "../abort.js";
 
 export interface ApkVersionInfo {
   versionCode: number | null;
@@ -54,7 +55,16 @@ export function resolveApk(opts?: ResolveApkOptions): string | null {
   const bases = [opts?.cwd ?? process.cwd(), opts?.repoDir ?? repoRoot()];
   const rels = [
     path.join("apps", "android-helper", "app", "build", "outputs", "apk", "debug", "app-debug.apk"),
-    path.join("apps", "android-helper", "app", "build", "outputs", "apk", "release", "app-release.apk"),
+    path.join(
+      "apps",
+      "android-helper",
+      "app",
+      "build",
+      "outputs",
+      "apk",
+      "release",
+      "app-release.apk",
+    ),
   ];
 
   for (const base of bases) {
@@ -77,16 +87,18 @@ export function apkVersionInfo(apkPath: string): ApkVersionInfo | null {
   const metaPath = path.join(path.dirname(apkPath), "output-metadata.json");
   if (!existsSync(metaPath)) return null;
   try {
-    const meta = JSON.parse(readFileSync(metaPath, "utf8")) as {
-      elements?: Array<{ versionCode?: unknown; versionName?: unknown }>;
-    };
-    const elem = meta.elements?.[0];
+    const parsed: unknown = JSON.parse(readFileSync(metaPath, "utf8"));
+    if (!isPlainObject(parsed) || !Array.isArray(parsed.elements)) return null;
+    const elem = parsed.elements[0];
+    if (!isPlainObject(elem)) return null;
     const versionCode =
-      typeof elem?.versionCode === "number" && Number.isInteger(elem.versionCode) && elem.versionCode > 0
+      typeof elem.versionCode === "number" &&
+      Number.isInteger(elem.versionCode) &&
+      elem.versionCode > 0
         ? elem.versionCode
         : null;
     const versionName =
-      typeof elem?.versionName === "string" && elem.versionName.trim()
+      typeof elem.versionName === "string" && elem.versionName.trim()
         ? elem.versionName.trim()
         : null;
     if (versionCode === null && versionName === null) return null;

@@ -7,6 +7,7 @@ import {
   asTextOutput,
   defaultExecFile,
   execFailureDetail,
+  parseJsonObject,
 } from "../../process.js";
 import { DeviceError, redactHomePath } from "../../types.js";
 import {
@@ -16,9 +17,10 @@ import {
   parsePlistXml,
   serializePlistXml,
 } from "../plist.js";
+import { extractZipSafely } from "../release-assets.js";
 import { SIMULATOR_RUNNER_BUNDLE_ID } from "../simulator-build.js";
 
-export const DEFAULT_DEVICE_RUNNER_BUNDLE_ID = SIMULATOR_RUNNER_BUNDLE_ID;
+const DEFAULT_DEVICE_RUNNER_BUNDLE_ID = SIMULATOR_RUNNER_BUNDLE_ID;
 
 const FORBIDDEN_EMBEDDED_FRAMEWORK_PATTERNS: readonly RegExp[] = [
   /^XC.*\.framework$/i,
@@ -81,7 +83,7 @@ export function parseProvisioningProfilePlist(
     typeof entitlements["application-identifier"] === "string"
       ? entitlements["application-identifier"].trim()
       : "";
-  if (!appIdRaw || !appIdRaw.includes(".")) {
+  if (!appIdRaw?.includes(".")) {
     throw DeviceError.failure(
       "signing_profile_invalid",
       `Provisioning profile ${name} (${uuid}) has invalid application-identifier "${appIdRaw}".`,
@@ -118,8 +120,9 @@ export function parseProvisioningProfilePlist(
       : "";
   const teamId = teamIdentifiers[0] || entTeamId || appIdPrefix;
   const developerCertSha1s = Array.isArray(root.DeveloperCertificates)
-    ? root.DeveloperCertificates.filter((item): item is Buffer => Buffer.isBuffer(item) && item.length > 0)
-        .map((item) => createHash("sha1").update(item).digest("hex").toUpperCase())
+    ? root.DeveloperCertificates.filter(
+        (item): item is Buffer => Buffer.isBuffer(item) && item.length > 0,
+      ).map((item) => createHash("sha1").update(item).digest("hex").toUpperCase())
     : [];
 
   let expirationEpochMs: number;
@@ -241,16 +244,16 @@ export function parseValidCodesignIdentities(stdout: string): CodesignIdentity[]
   const result: CodesignIdentity[] = [];
   for (const line of stdout.split(/\r?\n/)) {
     const match = VALID_IDENTITY_LINE_RE.exec(line);
-    if (!match) continue;
-    const sha1 = match[1]!.toUpperCase();
+    if (!match?.[1] || !match[2]) continue;
+    const sha1 = match[1].toUpperCase();
     if (seen.has(sha1)) continue;
     seen.add(sha1);
-    result.push({ sha1, name: match[2]! });
+    result.push({ sha1, name: match[2] });
   }
   return result;
 }
 
-export interface ProfileSkipSummary {
+interface ProfileSkipSummary {
   expired: number;
   udidMismatch: number;
   noMatchingCert: number;
@@ -329,7 +332,8 @@ export async function resolveProvisioningProfileAndIdentity(
       path.join(homeDir, "Library", "MobileDevice", "Provisioning Profiles"),
     ];
     for (let dirRank = 0; dirRank < profileDirs.length; dirRank++) {
-      const dir = profileDirs[dirRank]!;
+      const dir = profileDirs[dirRank];
+      if (!dir) continue;
       scannedDirectories.push(dir);
       let entries: string[];
       try {
@@ -354,31 +358,67 @@ export async function resolveProvisioningProfileAndIdentity(
   }> = [];
   let explicitFailureReason: string | null = null;
 
-  for (const candidate of candidateFiles) {
-    const safeCandidatePath = redactHomePath(candidate.filePath, homeDir);
-    const cmsRes = await execFile("security", ["cms", "-D", "-i", candidate.filePath], {
-      timeout: 15_000,
-    });
-    if (!cmsRes.success) {
+  type CandidateScanOutcome =
+    | { kind: "parse_failed"; reason: string }
+    | { kind: "parsed"; profile: ParsedProvisioningProfile; dirRank: number; safePath: string };
+
+  const scanConcurrency = 4;
+  const outcomes: CandidateScanOutcome[] = new Array(candidateFiles.length);
+  let nextIdx = 0;
+  const workerCount = Math.min(scanConcurrency, candidateFiles.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (true) {
+        const idx = nextIdx;
+        nextIdx += 1;
+        if (idx >= candidateFiles.length) break;
+        const candidate = candidateFiles[idx];
+        if (!candidate) continue;
+        const safeCandidatePath = redactHomePath(candidate.filePath, homeDir);
+        const cmsRes = await execFile("security", ["cms", "-D", "-i", candidate.filePath], {
+          timeout: 15_000,
+        });
+        if (!cmsRes.success) {
+          outcomes[idx] = {
+            kind: "parse_failed",
+            reason: `Failed to decode provisioning profile "${safeCandidatePath}": ${execFailureDetail(cmsRes, "security cms failed")}`,
+          };
+          continue;
+        }
+        try {
+          const profile = parseProvisioningProfilePlist(
+            asTextOutput(cmsRes.stdout),
+            candidate.filePath,
+            safeCandidatePath,
+          );
+          outcomes[idx] = {
+            kind: "parsed",
+            profile,
+            dirRank: candidate.dirRank,
+            safePath: safeCandidatePath,
+          };
+        } catch (err) {
+          outcomes[idx] = {
+            kind: "parse_failed",
+            reason:
+              err instanceof Error
+                ? err.message
+                : `Failed to parse provisioning profile "${safeCandidatePath}".`,
+          };
+        }
+      }
+    }),
+  );
+
+  for (const outcome of outcomes) {
+    if (!outcome) continue;
+    if (outcome.kind === "parse_failed") {
       skipped.parseFailed++;
-      explicitFailureReason = `Failed to decode provisioning profile "${safeCandidatePath}": ${execFailureDetail(cmsRes, "security cms failed")}`;
+      explicitFailureReason = outcome.reason;
       continue;
     }
 
-    let profile: ParsedProvisioningProfile;
-    try {
-      profile = parseProvisioningProfilePlist(
-        asTextOutput(cmsRes.stdout),
-        candidate.filePath,
-        safeCandidatePath,
-      );
-    } catch (err) {
-      skipped.parseFailed++;
-      explicitFailureReason =
-        err instanceof Error ? err.message : `Failed to parse provisioning profile "${safeCandidatePath}".`;
-      continue;
-    }
-
+    const { profile, dirRank } = outcome;
     if (seenUuids.has(profile.uuid)) {
       skipped.duplicateUuid++;
       continue;
@@ -411,11 +451,13 @@ export async function resolveProvisioningProfileAndIdentity(
       continue;
     }
 
+    const certName = identityBySha1.get(matchedSha1);
+    if (certName === undefined) continue;
     matches.push({
       profile,
       certSha1: matchedSha1,
-      certName: identityBySha1.get(matchedSha1)!,
-      dirRank: candidate.dirRank,
+      certName,
+      dirRank,
     });
   }
 
@@ -424,7 +466,8 @@ export async function resolveProvisioningProfileAndIdentity(
       const safeExplicitPath = explicitPath ? redactHomePath(explicitPath, homeDir) : "";
       throw DeviceError.failure(
         "signing_profile_invalid",
-        explicitFailureReason ?? `Explicit provisioning profile "${safeExplicitPath}" is not usable.`,
+        explicitFailureReason ??
+          `Explicit provisioning profile "${safeExplicitPath}" is not usable.`,
       );
     }
     const safeScannedDirs = scannedDirectories.map((dir) => redactHomePath(dir, homeDir));
@@ -441,7 +484,8 @@ export async function resolveProvisioningProfileAndIdentity(
 
   matches.sort((a, b) => {
     if (a.profile.getTaskAllow !== b.profile.getTaskAllow) return a.profile.getTaskAllow ? -1 : 1;
-    const prioDiff = patternPriority(b.profile.bundlePattern) - patternPriority(a.profile.bundlePattern);
+    const prioDiff =
+      patternPriority(b.profile.bundlePattern) - patternPriority(a.profile.bundlePattern);
     if (prioDiff !== 0) return prioDiff;
     if (b.profile.expirationEpochMs !== a.profile.expirationEpochMs) {
       return b.profile.expirationEpochMs - a.profile.expirationEpochMs;
@@ -450,7 +494,10 @@ export async function resolveProvisioningProfileAndIdentity(
     return a.profile.uuid.localeCompare(b.profile.uuid);
   });
 
-  const best = matches[0]!;
+  const best = matches[0];
+  if (!best) {
+    throw DeviceError.failure("signing_profile_missing", "No matching provisioning profile found.");
+  }
   return {
     profile: best.profile,
     certSha1: best.certSha1,
@@ -514,12 +561,13 @@ async function pathExists(targetPath: string): Promise<boolean> {
   }
 }
 
-async function assertNoForbiddenFrameworks(frameworksDir: string): Promise<void> {
+async function assertNoForbiddenFrameworks(frameworksDir: string, homeDir: string): Promise<void> {
+  const safeFrameworksDir = redactHomePath(frameworksDir, homeDir);
   for (const name of await listDirSafe(frameworksDir)) {
     if (FORBIDDEN_EMBEDDED_FRAMEWORK_PATTERNS.some((re) => re.test(name))) {
       throw DeviceError.failure(
         "unsigned_ipa_invalid",
-        `Unsigned iOS helper .ipa contains forbidden embedded test framework "${name}" under ${frameworksDir}. ` +
+        `Unsigned iOS helper .ipa contains forbidden embedded test framework "${name}" under ${safeFrameworksDir}. ` +
           `Rebuild with apps/ios-helper/scripts/build-device-unsigned.sh so XC*.framework/Testing.framework are stripped.`,
       );
     }
@@ -568,6 +616,8 @@ export async function checkCachedResignedDeviceRunner(
   opts: EnsureResignedRunnerOptions,
 ): Promise<CachedResignedRunnerCheck> {
   const execFile = opts.execFile ?? defaultExecFile;
+  const homeDir = opts.homeDir ?? os.homedir();
+  const safeIpaPath = redactHomePath(opts.ipaPath, homeDir);
 
   let ipaBytes: Buffer;
   try {
@@ -575,7 +625,7 @@ export async function checkCachedResignedDeviceRunner(
   } catch (err) {
     throw DeviceError.failure(
       "unsigned_ipa_missing",
-      `Unable to read unsigned iOS helper .ipa at "${opts.ipaPath}": ${err instanceof Error ? err.message : String(err)}`,
+      `Unable to read unsigned iOS helper .ipa at "${safeIpaPath}": ${err instanceof Error ? err.message : String(err)}`,
     );
   }
   const ipaSha256 = createHash("sha256").update(ipaBytes).digest("hex");
@@ -583,7 +633,7 @@ export async function checkCachedResignedDeviceRunner(
   const resolved = await resolveProvisioningProfileAndIdentity({
     udid: opts.udid,
     explicitProfilePath: opts.explicitProfilePath,
-    homeDir: opts.homeDir,
+    homeDir,
     nowMs: opts.nowMs,
     execFile,
     readDir: opts.readDir,
@@ -612,10 +662,11 @@ export async function checkCachedResignedDeviceRunner(
 
   if (!opts.force && (await pathExists(metaPath))) {
     try {
-      const meta = JSON.parse(await fsp.readFile(metaPath, "utf8")) as Partial<ResignCacheMeta>;
-      const cachedAppPath =
-        typeof meta.signedAppName === "string" ? path.join(cacheDir, meta.signedAppName) : "";
+      const meta = parseJsonObject(await fsp.readFile(metaPath, "utf8"));
+      const signedAppName = typeof meta?.signedAppName === "string" ? meta.signedAppName : "";
+      const cachedAppPath = signedAppName ? path.join(cacheDir, signedAppName) : "";
       if (
+        meta &&
         meta.ipaSha256 === ipaSha256 &&
         meta.profileUuid === resolved.profile.uuid &&
         meta.certSha1 === resolved.certSha1 &&
@@ -624,14 +675,17 @@ export async function checkCachedResignedDeviceRunner(
         cachedAppPath &&
         (await pathExists(path.join(cachedAppPath, "Info.plist")))
       ) {
+        const helperBundleIds = Array.isArray(meta.helperBundleIds)
+          ? meta.helperBundleIds.filter(
+              (item): item is string => typeof item === "string" && item.length > 0,
+            )
+          : [derived.bundleId];
         return {
           hit: true,
           result: {
             signedAppPath: cachedAppPath,
             runnerBundleId: derived.bundleId,
-            helperBundleIds: Array.isArray(meta.helperBundleIds)
-              ? meta.helperBundleIds
-              : [derived.bundleId],
+            helperBundleIds: helperBundleIds.length > 0 ? helperBundleIds : [derived.bundleId],
             cacheKey,
             reusedCache: true,
             ipaSha256,
@@ -655,24 +709,24 @@ export async function ensureResignedDeviceRunner(
   opts: EnsureResignedRunnerOptions,
 ): Promise<ResignedRunnerResult> {
   const execFile = opts.execFile ?? defaultExecFile;
+  const homeDir = opts.homeDir ?? os.homedir();
+  const safeIpaPath = redactHomePath(opts.ipaPath, homeDir);
   const checked = await checkCachedResignedDeviceRunner(opts);
   if (checked.hit) return checked.result;
 
-  const { cacheKey, cacheDir, metaPath, ipaSha256, resolved, derived } = checked;
+  const { cacheKey, cacheDir, ipaSha256, resolved, derived } = checked;
 
   await fsp.mkdir(opts.cacheRootDir, { recursive: true });
   const stagingDir = path.join(opts.cacheRootDir, `.staging-${cacheKey}-${randomUUID()}`);
+  const finalStageDir = path.join(opts.cacheRootDir, `.commit-${cacheKey}-${randomUUID()}`);
+  let committed = false;
   await fsp.mkdir(stagingDir, { recursive: true });
 
   try {
-    const unzipRes = await execFile("unzip", ["-q", "-o", opts.ipaPath, "-d", stagingDir], {
-      timeout: 60_000,
+    await extractZipSafely(opts.ipaPath, stagingDir, homeDir, {
+      execFile,
+      timeoutMs: 60_000,
     });
-    if (!unzipRes.success) {
-      throw DeviceError.command(
-        `Failed to unpack unsigned iOS helper .ipa "${opts.ipaPath}": ${execFailureDetail(unzipRes, "unzip failed")}`,
-      );
-    }
 
     const payloadDir = path.join(stagingDir, "Payload");
     const payloadEntries = (await listDirSafe(payloadDir))
@@ -683,7 +737,7 @@ export async function ensureResignedDeviceRunner(
     if (!appDirName) {
       throw DeviceError.failure(
         "unsigned_ipa_invalid",
-        `No .app bundle found under Payload/ inside "${opts.ipaPath}".`,
+        `No .app bundle found under Payload/ inside "${safeIpaPath}".`,
       );
     }
 
@@ -692,20 +746,20 @@ export async function ensureResignedDeviceRunner(
     if (!(await pathExists(infoPlistPath))) {
       throw DeviceError.failure(
         "unsigned_ipa_invalid",
-        `Missing Info.plist inside "${appDirName}" unpacked from "${opts.ipaPath}".`,
+        `Missing Info.plist inside "${appDirName}" unpacked from "${safeIpaPath}".`,
       );
     }
 
     // Verify no embedded XC*.framework / Testing.framework exist
     const appFrameworksDir = path.join(stagedAppPath, "Frameworks");
-    await assertNoForbiddenFrameworks(appFrameworksDir);
+    await assertNoForbiddenFrameworks(appFrameworksDir, homeDir);
 
     const plugInsDir = path.join(stagedAppPath, "PlugIns");
     const pluginEntries = (await listDirSafe(plugInsDir))
       .filter((name) => name.endsWith(".xctest"))
       .sort((a, b) => a.localeCompare(b));
     for (const pluginName of pluginEntries) {
-      await assertNoForbiddenFrameworks(path.join(plugInsDir, pluginName, "Frameworks"));
+      await assertNoForbiddenFrameworks(path.join(plugInsDir, pluginName, "Frameworks"), homeDir);
     }
 
     // Patch CFBundleIdentifier in outer Info.plist (compiled binary plist requires plutil)
@@ -720,7 +774,10 @@ export async function ensureResignedDeviceRunner(
       );
     }
 
-    await fsp.copyFile(resolved.profile.filePath, path.join(stagedAppPath, "embedded.mobileprovision"));
+    await fsp.copyFile(
+      resolved.profile.filePath,
+      path.join(stagedAppPath, "embedded.mobileprovision"),
+    );
     await removeStaleCodeSignatures(stagedAppPath);
 
     const entitlementsPath = path.join(stagingDir, "entitlements.plist");
@@ -749,10 +806,9 @@ export async function ensureResignedDeviceRunner(
     }
     await runCodesign(execFile, resolved.certSha1, stagedAppPath, entitlementsPath);
 
-    await fsp.rm(cacheDir, { recursive: true, force: true });
-    await fsp.mkdir(cacheDir, { recursive: true });
-    const finalAppPath = path.join(cacheDir, appDirName);
-    await fsp.rename(stagedAppPath, finalAppPath);
+    // Atomic cache swap: assemble app + resign-meta.json inside finalStageDir before renaming into cacheDir
+    await fsp.mkdir(finalStageDir, { recursive: true });
+    await fsp.rename(stagedAppPath, path.join(finalStageDir, appDirName));
 
     const helperBundleIds = [derived.bundleId];
     const meta: ResignCacheMeta = {
@@ -764,10 +820,18 @@ export async function ensureResignedDeviceRunner(
       certSha1: resolved.certSha1,
       applicationIdentifier: derived.applicationIdentifier,
     };
-    await fsp.writeFile(metaPath, `${JSON.stringify(meta, null, 2)}\n`, "utf8");
+    await fsp.writeFile(
+      path.join(finalStageDir, "resign-meta.json"),
+      `${JSON.stringify(meta, null, 2)}\n`,
+      "utf8",
+    );
+
+    await fsp.rm(cacheDir, { recursive: true, force: true });
+    await fsp.rename(finalStageDir, cacheDir);
+    committed = true;
 
     return {
-      signedAppPath: finalAppPath,
+      signedAppPath: path.join(cacheDir, appDirName),
       runnerBundleId: derived.bundleId,
       helperBundleIds,
       cacheKey,
@@ -780,6 +844,13 @@ export async function ensureResignedDeviceRunner(
       applicationIdentifier: derived.applicationIdentifier,
     };
   } finally {
-    await fsp.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+    await fsp.rm(stagingDir, { recursive: true, force: true }).catch((err: unknown) => {
+      void err;
+    });
+    if (!committed) {
+      await fsp.rm(finalStageDir, { recursive: true, force: true }).catch((err: unknown) => {
+        void err;
+      });
+    }
   }
 }

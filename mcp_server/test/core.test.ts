@@ -13,7 +13,6 @@ import { SERVER_INSTRUCTIONS, buildApiReference } from "../src/guidance.js";
 import { formatDelaySec } from "../src/kernel.js";
 import { TeaServer } from "../src/server.js";
 import {
-  SELECTOR_KEYS,
   assertAllowedKeys,
   extractSelector,
   wireCriteria,
@@ -28,10 +27,10 @@ import { AndroidProvider } from "../src/device/android.js";
 import { IosDeviceProvider, IosSimulatorProvider } from "../src/device/ios/index.js";
 import { Session, SessionManager, createDefaultProvider } from "../src/session.js";
 import {
-  DeviceProvider,
+  type DeviceProvider,
   EXPOSED_PLATFORMS,
   TARGET_PLATFORMS,
-  TargetPlatform,
+  type TargetPlatform,
   emptyEnvBaseline,
   emptyUiSignals,
   foregroundHeader,
@@ -46,7 +45,7 @@ import {
   truncateChars,
 } from "../src/text.js";
 import {
-  RunTimelineEntry,
+  type RunTimelineEntry,
   TIMELINE_CONTENT_INDENT,
   TimelineBuffer,
   collapseRunTimelineEntries,
@@ -59,7 +58,7 @@ import {
 } from "../src/timeline.js";
 
 describe("core stateless utilities", () => {
-  it("creates workspace-relative run directories with shots, trees, logs, and trace.jsonl", () => {
+  it("creates workspace-relative run directories with shots, trees, logs, and trace.jsonl", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-workspace-"));
     try {
       const root = RunDir.resolveRoot(tmp);
@@ -79,12 +78,14 @@ describe("core stateless utilities", () => {
       expect(run.notice()).not.toContain("crash/ANR");
 
       const shot = run.saveShot(new Uint8Array([1, 2, 3]), "jpeg", "screenshot");
+      await run.flush();
       expect(shot.absPath.endsWith("-screenshot.jpg")).toBe(true);
       expect(shot.runRelPath).toBe("shots/0001-screenshot.jpg");
       expect(path.join(root, shot.relPath)).toBe(shot.absPath);
       expect(fs.existsSync(shot.absPath)).toBe(true);
 
       const savedTree = run.saveTree("[1080x2400 rotation=0]\n- TextView text=\"Hi\"\n");
+      await run.flush();
       expect(savedTree.absPath.endsWith("0001-uitree.txt")).toBe(true);
       expect(savedTree.runRelPath).toBe("trees/0001-uitree.txt");
       expect(savedTree.relPath).toBe(`${run.relative}/trees/0001-uitree.txt`);
@@ -103,6 +104,7 @@ describe("core stateless utilities", () => {
 
       run.appendTrace({ type: "session_start", session_id: "s-1", goal: "verify" });
       run.appendTrace({ type: "tool", op: "tea_get_api_reference", ok: true });
+      await run.flush();
       const lines = fs
         .readFileSync(run.tracePath(), "utf8")
         .trim()
@@ -368,15 +370,6 @@ describe("core stateless utilities", () => {
     expect(wired.element_type).toBe("Button");
     expect(() => wireCriteria({ anchorText: "Row 1" })).toThrow(/anchorText/);
 
-    expect(SELECTOR_KEYS).toEqual([
-      "matchText",
-      "matchLabel",
-      "matchType",
-      "matchId",
-      "anchorText",
-      "matchIndex",
-      "matchMode",
-    ]);
     expect(
       extractSelector({
         matchText: "Save",
@@ -831,6 +824,7 @@ describe("core stateless utilities", () => {
       expect(wdEv?.detail).toContain("0x8badf00d");
       expect(wdEv?.detail).toContain("watchdog-0001.log");
 
+      await session.runDir.flush();
       const traceRows = fs
         .readFileSync(session.runDir.tracePath(), "utf8")
         .trim()
@@ -855,9 +849,9 @@ describe("core stateless utilities", () => {
       await sm.stopAsync();
 
       // Default providerFactory resolves Android, iOS Simulator & iOS Device providers and rejects unsupported platforms without leaving orphan runs/
-      expect(createDefaultProvider("android")).toBeInstanceOf(AndroidProvider);
-      expect(createDefaultProvider("ios-simulator")).toBeInstanceOf(IosSimulatorProvider);
-      expect(createDefaultProvider("ios-device")).toBeInstanceOf(IosDeviceProvider);
+      expect(await createDefaultProvider("android")).toBeInstanceOf(AndroidProvider);
+      expect(await createDefaultProvider("ios-simulator")).toBeInstanceOf(IosSimulatorProvider);
+      expect(await createDefaultProvider("ios-device")).toBeInstanceOf(IosDeviceProvider);
       const unsupportedTmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-sm-unsupported-"));
       try {
         const defaultSm = new SessionManager();
@@ -1315,7 +1309,7 @@ describe("core stateless utilities", () => {
       const trueEventEpoch1 = 1_700_000_001_234;
       const trueEventEpoch2 = 1_700_000_003_456;
       const passiveEventEpoch = 1_700_000_000_777;
-      let passiveQueue = [
+      const passiveQueue = [
         {
           epochMs: passiveEventEpoch,
           kind: "user_interaction" as const,
@@ -1423,6 +1417,7 @@ describe("core stateless utilities", () => {
         "com.example.AppA -> com.example.AppB",
       ]);
 
+      await runDir.flush();
       const rows = fs
         .readFileSync(runDir.tracePath(), "utf8")
         .trim()

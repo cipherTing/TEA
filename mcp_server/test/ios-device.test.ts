@@ -5,12 +5,12 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { currentAbortSignal, runWithAbortSignal } from "../src/abort.js";
-import {
-  type DevicectlAppEntry,
+import type {
+  DevicectlAppEntry,
   DevicectlClient,
-  type DeviceCrashFile,
-  type DeviceLockState,
-  type PhysicalIosDevice,
+  DeviceCrashFile,
+  DeviceLockState,
+  PhysicalIosDevice,
 } from "../src/device/ios/device/devicectl.js";
 import {
   type IosDeviceConnection,
@@ -19,7 +19,7 @@ import {
 } from "../src/device/ios/index.js";
 import type { ResignedRunnerResult } from "../src/device/ios/device/resigner.js";
 import { parsePlistXml } from "../src/device/ios/plist.js";
-import { UsbmuxForwarder } from "../src/device/ios/device/usbmuxd.js";
+import type { UsbmuxForwarder } from "../src/device/ios/device/usbmuxd.js";
 import type { IosSpawnedProcess } from "../src/device/process.js";
 import { DeviceError, emptyEnvBaseline } from "../src/device/types.js";
 import { errorDetail } from "../src/failure.js";
@@ -565,7 +565,13 @@ describe("IosDeviceProvider", () => {
       return true;
     };
     await h.provider.dispose(conn);
-    expect(h.events).toEqual(["http:/landing", "sigterm-sent", "runner-exited", "usbmux-close"]);
+    expect(h.events).toEqual([
+      "http:/landing",
+      "sigterm-sent",
+      "runner-exited",
+      "cleanup-stale:TeaHelperUITests-Runner",
+      "usbmux-close",
+    ]);
     expect(fs.existsSync(conn.xctestrunTempDir!)).toBe(false);
   });
 
@@ -620,8 +626,9 @@ describe("IosDeviceProvider", () => {
       expect(err).toBeInstanceOf(DeviceError);
       const de = err as DeviceError;
       expect(de.code).toBe("helper_setup_required");
-      expect(de.message).toContain("build-device-unsigned.sh");
-      expect(de.message).toContain('runHelperSetup({ platform: "ios-device"');
+      expect(de.message).toContain("TeaHelper-unsigned-arm64.ipa");
+      expect(de.message).not.toContain("build-device-unsigned.sh");
+      expect(de.message).not.toContain("runHelperSetup(");
       expect(de.message).not.toContain("setup-helper.mjs --platform ios-device");
       return true;
     });
@@ -635,7 +642,7 @@ describe("IosDeviceProvider", () => {
       const de = err as DeviceError;
       expect(de.code).toBe("helper_setup_required");
       expect(de.message).toMatch(/not cached yet/);
-      expect(de.message).toContain('runHelperSetup({ platform: "ios-device"');
+      expect(de.message).not.toContain("runHelperSetup(");
       expect(de.message).not.toContain("setup-helper.mjs --platform ios-device");
       return true;
     });
@@ -648,7 +655,7 @@ describe("IosDeviceProvider", () => {
       const de = err as DeviceError;
       expect(de.code).toBe("helper_setup_required");
       expect(de.message).toMatch(/not installed/);
-      expect(de.message).toContain('runHelperSetup({ platform: "ios-device"');
+      expect(de.message).not.toContain("runHelperSetup(");
       expect(de.message).not.toContain("setup-helper.mjs --platform ios-device");
       return true;
     });
@@ -1090,7 +1097,9 @@ describe("IosDeviceProvider", () => {
     const h = createHarness();
     const seenPaths: string[] = [];
     let readyFlag = false;
-    const origFetch = h.provider["adapter"]["fetchImpl"];
+    const origFetch = (
+      h.provider as unknown as { adapter: { fetchImpl: typeof globalThis.fetch } }
+    ).adapter.fetchImpl;
     const customFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const parsed = new URL(String(input));
       if (parsed.pathname === "/accessibility_ready") {
@@ -1298,7 +1307,9 @@ describe("IosDeviceProvider", () => {
     let pingCount = 0;
     let boundaryStatus = 200;
 
-    const origFetch = h.provider["adapter"]["fetchImpl"];
+    const origFetch = (
+      h.provider as unknown as { adapter: { fetchImpl: typeof globalThis.fetch } }
+    ).adapter.fetchImpl;
     const customFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const parsed = new URL(String(input));
       if (parsed.pathname === "/ping") {
@@ -1427,7 +1438,7 @@ describe("IosDeviceProvider", () => {
       ac.abort(new Error("cancelled"));
       await expect(
         runWithAbortSignal(ac.signal, () => provider.launch(connection, "com.example.shop")),
-      ).rejects.toMatchObject({ kind: "timeout" });
+      ).rejects.toMatchObject({ kind: "cancelled", code: "timeout" });
       expect(timeline).toEqual([]);
 
       // 3. POST /resolve_target round-trip

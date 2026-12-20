@@ -1,6 +1,6 @@
 import path from "node:path";
 import { truncateChars } from "../text.js";
-import { MapFrontmatter, parseFrontmatter } from "./frontmatter.js";
+import { type MapFrontmatter, parseFrontmatter } from "./frontmatter.js";
 
 export interface ParsedLink {
   lineNo: number;
@@ -69,11 +69,8 @@ function countDivOpens(line: string): number {
     const idx = lower.indexOf("<div", pos);
     if (idx < 0) break;
     const after = idx + 4;
-    if (
-      after === lower.length ||
-      /\s/.test(lower[after]!) ||
-      lower[after] === ">"
-    ) {
+    const nextCh = lower[after];
+    if (nextCh === undefined || /\s/.test(nextCh) || nextCh === ">") {
       count += 1;
     }
     pos = after;
@@ -104,37 +101,34 @@ function stripInlineCode(line: string): string {
   let i = 0;
   let plainStart = 0;
   while (i < n) {
-    if (line[i] === "`") {
-      let j = i;
-      while (j < n && line[j] === "`") j += 1;
-      const ticks = j - i;
-      const marker = line.slice(i, j);
-      let k = j;
-      let closePos = -1;
-      while (true) {
-        const pos = line.indexOf(marker, k);
-        if (pos < 0) break;
-        let endPos = pos + ticks;
-        if (
-          (pos === j || line[pos - 1] !== "`") &&
-          (endPos === n || line[endPos] !== "`")
-        ) {
-          closePos = pos;
-          break;
-        }
-        while (endPos < n && line[endPos] === "`") endPos += 1;
-        k = endPos;
-      }
-      if (closePos >= 0) {
-        if (i > plainStart) out += line.slice(plainStart, i);
-        i = closePos + ticks;
-        plainStart = i;
-        continue;
-      }
-      i = j;
-    } else {
+    if (line[i] !== "`") {
       i += 1;
+      continue;
     }
+    let j = i;
+    while (j < n && line[j] === "`") j += 1;
+    const ticks = j - i;
+    const marker = line.slice(i, j);
+    let k = j;
+    let closePos = -1;
+    while (true) {
+      const pos = line.indexOf(marker, k);
+      if (pos < 0) break;
+      let endPos = pos + ticks;
+      if ((pos === j || line[pos - 1] !== "`") && (endPos === n || line[endPos] !== "`")) {
+        closePos = pos;
+        break;
+      }
+      while (endPos < n && line[endPos] === "`") endPos += 1;
+      k = endPos;
+    }
+    if (closePos >= 0) {
+      if (i > plainStart) out += line.slice(plainStart, i);
+      i = closePos + ticks;
+      plainStart = i;
+      continue;
+    }
+    i = j;
   }
   if (plainStart < n) out += line.slice(plainStart);
   return out;
@@ -216,7 +210,7 @@ function cleanJumpTrigger(line: string, rawMatch: string): string | null {
   } else {
     cleaned = s
       .replace(rawMatch, "")
-      .replace(/  /g, " ")
+      .replace(/ {2}/g, " ")
       .trim()
       .replace(/[。，,]+$/, "")
       .trim();
@@ -258,8 +252,10 @@ export function parseMarkdownDoc(relPath: string, content: string): ParsedDoc {
   let divOpenLine: number | null = null;
 
   for (let idx = bodyStart; idx < lines.length; idx += 1) {
+    const rawLine = lines[idx];
+    if (rawLine === undefined) continue;
     const lineno = idx + 1;
-    const line = lines[idx]!.replace(/\r$/, "");
+    const line = rawLine.replace(/\r$/, "");
 
     if (!inFence) {
       const openFence = matchFenceOpen(line);
@@ -281,10 +277,7 @@ export function parseMarkdownDoc(relPath: string, content: string): ParsedDoc {
       }
     } else {
       const stripped = line.trim();
-      if (
-        stripped.length >= fenceLen &&
-        Array.from(stripped).every((c) => c === fenceChar)
-      ) {
+      if (stripped.length >= fenceLen && Array.from(stripped).every((c) => c === fenceChar)) {
         inFence = false;
         fenceChar = "";
         fenceLen = 0;
@@ -318,8 +311,10 @@ export function parseMarkdownDoc(relPath: string, content: string): ParsedDoc {
       }
     }
 
-    const opens = countDivOpens(line);
-    const closes = countDivCloses(line);
+    // Strip inline code BEFORE counting HTML <div> tags so `` `<div>` `` never opens a block.
+    const cleaned = stripInlineCode(line);
+    const opens = countDivOpens(cleaned);
+    const closes = countDivCloses(cleaned);
     if (opens > 0 && divDepth === 0) {
       divOpenLine = lineno;
       if (currentH2 === "UI Layout") {
@@ -330,7 +325,6 @@ export function parseMarkdownDoc(relPath: string, content: string): ParsedDoc {
       blankLinesInDiv.push(lineno);
     }
 
-    const cleaned = stripInlineCode(line);
     if ((divDepth > 0 || opens > 0) && scanWikilinks(cleaned).length > 0) {
       wikilinksInDiv.push(lineno);
     }
@@ -341,48 +335,41 @@ export function parseMarkdownDoc(relPath: string, content: string): ParsedDoc {
       divOpenLine = null;
     }
 
-    if (prevDivDepth === 0 && opens === 0) {
-      if (!summaryDone && !seenFirstH2) {
-        const trimmed = line.trim();
-        if (!trimmed) {
-          if (summaryBuf.length > 0) summaryDone = true;
-        } else if (
-          !trimmed.startsWith("![[") &&
-          !trimmed.startsWith("--- ") &&
-          trimmed !== "---"
-        ) {
-          summaryBuf.push(trimmed);
-        }
-      }
+    if (prevDivDepth !== 0 || opens !== 0) continue;
 
-      const inJumpsSection = currentH2 === "Navigation";
-      for (const found of scanWikilinks(cleaned)) {
-        if (!found.rawTarget) {
-          emptyWikilinkLines.push(lineno);
-          continue;
-        }
-        if (found.isEmbed && isImageTarget(found.filePart)) {
-          imageEmbedCount += 1;
-        }
-        const triggerText = inJumpsSection
-          ? cleanJumpTrigger(line, found.rawMatch)
-          : null;
-        links.push({
-          lineNo: lineno,
-          isEmbed: found.isEmbed,
-          rawTarget: found.rawTarget,
-          filePart: found.filePart,
-          anchorPart: found.anchorPart,
-          display: found.display,
-          inJumpsSection,
-          triggerText,
-        });
+    if (!summaryDone && !seenFirstH2) {
+      const trimmed = line.trim();
+      if (!trimmed) {
+        if (summaryBuf.length > 0) summaryDone = true;
+      } else if (!trimmed.startsWith("![[") && !trimmed.startsWith("--- ") && trimmed !== "---") {
+        summaryBuf.push(trimmed);
       }
+    }
+
+    const inJumpsSection = currentH2 === "Navigation";
+    for (const found of scanWikilinks(cleaned)) {
+      if (!found.rawTarget) {
+        emptyWikilinkLines.push(lineno);
+        continue;
+      }
+      if (found.isEmbed && isImageTarget(found.filePart)) {
+        imageEmbedCount += 1;
+      }
+      const triggerText = inJumpsSection ? cleanJumpTrigger(line, found.rawMatch) : null;
+      links.push({
+        lineNo: lineno,
+        isEmbed: found.isEmbed,
+        rawTarget: found.rawTarget,
+        filePart: found.filePart,
+        anchorPart: found.anchorPart,
+        display: found.display,
+        inJumpsSection,
+        triggerText,
+      });
     }
   }
 
-  const summary =
-    summaryBuf.length === 0 ? null : truncateChars(summaryBuf.join(" "), 120);
+  const summary = summaryBuf.length === 0 ? null : truncateChars(summaryBuf.join(" "), 120);
 
   return {
     relPath,

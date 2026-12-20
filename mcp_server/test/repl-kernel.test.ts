@@ -3,26 +3,26 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  AnrReport,
-  Connection,
-  CrashReport,
+  type AnrReport,
+  type Connection,
+  type CrashReport,
   DeviceError,
-  DeviceOp,
-  DeviceProvider,
-  EnvBaseline,
-  PrepareResult,
-  TargetPlatform,
-  TransientWaitResult,
-  UiSignals,
-  WatchdogReport,
+  type DeviceOp,
+  type DeviceProvider,
+  type EnvBaseline,
+  type PrepareResult,
+  type TargetPlatform,
+  type TransientWaitResult,
+  type UiSignals,
+  type WatchdogReport,
 } from "../src/device/types.js";
-import { JevService } from "../src/jev/service.js";
+import type { JevService } from "../src/jev/service.js";
 import { extractExpandedWindows, sanitizeTraceValue } from "../src/kernel.js";
-import { AppInfo } from "../src/reply.js";
+import type { AppInfo } from "../src/reply.js";
 import { TeaServer } from "../src/server.js";
 import { SessionManager } from "../src/session.js";
 import { createDirectToolHandlers, connectInMemoryMcpClient } from "./helpers/tea-tools.js";
-import { simpleTimelineEvent, TimelineEvent } from "../src/timeline.js";
+import { simpleTimelineEvent, type TimelineEvent } from "../src/timeline.js";
 import { createSolidPng } from "./png-fixture.js";
 
 async function makePngBytes(shade = 90): Promise<Buffer> {
@@ -792,8 +792,8 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(actText).toMatch(/>>> click\(text="Welcome"\)\s+ok \d+\.\ds/);
       expect(actText).toMatch(/>>> click\(200,500\)\s+ok \d+\.\ds/);
       expect(actText).toMatch(/>>> longPress\(50,50%\)\s+ok \d+\.\ds/);
-      expect(actText).toMatch(/fastFindByImage\s+present \(540,1200\)  \d+\.\ds/);
-      expect(actText).toMatch(/fastFindByImage\s+sendBtn=\(540,1200\), missingBtn=absent, refusedBtn=refused  \d+\.\ds/);
+      expect(actText).toMatch(/fastFindByImage\s+present \(540,1200\) {2}\d+\.\ds/);
+      expect(actText).toMatch(/fastFindByImage\s+sendBtn=\(540,1200\), missingBtn=absent, refusedBtn=refused {2}\d+\.\ds/);
 
       // 2b. Multi-tree read during page change preserves baselinePage -> page_changed appears in run timeline
       harness.currentPage = "com.demo/.LoginActivity";
@@ -1639,8 +1639,8 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(out).toContain("empty_text: 'invalid_selector'");
       expect(out).toContain("bad_mode: 'invalid_selector'");
       expect(out).toContain("bad_regex: 'invalid_selector'");
-      expect(out).toMatch(/waitTransient\s+matched toast "已保存 3 条"  \d+\.\ds/);
-      expect(out).toMatch(/waitTransient\s+timed out  \d+\.\ds/);
+      expect(out).toMatch(/waitTransient\s+matched toast "已保存 3 条" {2}\d+\.\ds/);
+      expect(out).toMatch(/waitTransient\s+timed out {2}\d+\.\ds/);
 
       // portablePattern translates \s and \d to portable ASCII classes
       expect(harness.waitTransientCalls).toEqual([
@@ -2601,7 +2601,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-ios-app-semantics-"));
     let activeBundle = "com.apple.Preferences";
     let pageCalls = 0;
-    let pendingSignalEvents: Array<{ epochMs: number; kind: "notification"; pkg: string | null; component: null; pid: null; detail: string }> = [];
+    const pendingSignalEvents: Array<{ epochMs: number; kind: "notification"; pkg: string | null; component: null; pid: null; detail: string }> = [];
     let signalClockBiasMs = 0;
     const iosMock: DeviceProvider = {
       platform: iosVariant,
@@ -3750,7 +3750,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(iosOut).toContain("plainHasRef: false");
       expect(iosOut).toMatch(/>>> click\("@7k2mpq"\)\s+ok \d+\.\ds/);
       expect(iosOut).toMatch(/>>> longPress\("@7k2mpq"\)\s+ok \d+\.\ds/);
-      expect(iosOut).toMatch(/uiTree\s+.*\(4 lines\)  \d+\.\ds/);
+      expect(iosOut).toMatch(/uiTree\s+.*\(4 lines\) {2}\d+\.\ds/);
       for (const k of [
         "badFormatNoAt",
         "badFormatLegacy",
@@ -4124,7 +4124,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       typedArr: new Uint8Array([1, 2, 3]),
       nodeBuf: Buffer.from("raw"),
       big: 9007199254740993n,
-      map: new Map<unknown, unknown>([["k", new RegExp("abc")]]),
+      map: new Map<unknown, unknown>([["k", /abc/]]),
       set: new Set<unknown>(["a", 123n]),
       tree: "SKIP_ME",
       matches: "SKIP_ME",
@@ -4829,7 +4829,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
   it("reports isAccessibilityReady elapsedMs, remainingMs, and formatted detail across launch, fallback, ready=true, closeApp, and direct kernel scope", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-ios-ready-timing-"));
     let readyFlag = false;
-    let returnedApp: string | null = null;
+    const returnedApp: string | null = null;
     let rawDetail: string | undefined = "accessibility server is not ready yet.";
     const iosBase = createMockHarness();
     const iosProvider: DeviceProvider = {
@@ -5483,8 +5483,8 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(dragOut).toContain("[vision_target_not_found] op=drag");
       expect(dragOut).toContain("Cannot drag visual target");
       expect(dragOut).toContain("Invalid key \"bogus\"");
-      expect(dragOut).toContain("Non-finite number (NaN)");
-      expect(dragOut).toContain("Non-finite number (Infinity)");
+      expect(dragOut).toContain("received NaN");
+      expect(dragOut).toContain("received Infinity");
       expect(dragOut).not.toContain("received null");
       expect(dragOut).toContain("sleptMs: 25");
       expect(dragOut).toContain("badSleepCode: 'invalid_argument'");

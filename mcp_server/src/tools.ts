@@ -1,31 +1,33 @@
 import { existsSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import path from "node:path";
 import type { McpServer, ServerContext } from "@modelcontextprotocol/server";
 import { raceWithAbort, runWithAbortSignal } from "./abort.js";
 import {
-  DeviceError,
-  TargetPlatform,
   foregroundField,
   foregroundHeader,
   platformOsFamily,
+  type TargetPlatform,
 } from "./device/types.js";
+import { isTimeoutOrCancelled, TeaError } from "./errors.js";
 import { errorDetail } from "./failure.js";
 import { buildApiReference } from "./guidance.js";
 import {
-  LandingParams,
+  type LandingParams,
   LandingParamsSchema,
-  PreflightParams,
+  type PreflightParams,
   PreflightParamsSchema,
-  TeaGetApiReferenceParams,
+  type TeaGetApiReferenceParams,
   TeaGetApiReferenceParamsSchema,
-  TeaRunCodeParams,
+  type TeaRunCodeParams,
   TeaRunCodeParamsSchema,
   toPortableMcpSchema,
 } from "./params.js";
 import { formatSystemReminder } from "./repl/manager.js";
-import { ToolCallResult, errorReply, okReply } from "./reply.js";
+import { errorReply, okReply, type ToolCallResult } from "./reply.js";
 import { formatLocalIsoTimestamp } from "./run-dir.js";
-import { TeaServer } from "./server.js";
+import type { TeaServer } from "./server.js";
+import type { Session } from "./session.js";
 
 const VISION_UNAVAILABLE_REMINDER =
   "Visual localization is not configured for this session; do not call tea.fastFindByImage().";
@@ -33,20 +35,22 @@ const VISION_UNAVAILABLE_REMINDER =
 const IOS_SIMULATOR_HARDWARE_KEYBOARD_REMINDER =
   'iOS Simulator has "Connect Hardware Keyboard" enabled (hardwareKeyboardConnected=true). STOP before operating the device and inform the user: while enabled, tapping input fields suppresses the on-screen software keyboard, so keyboard-driven floating inputs, accessory toolbars, and layout-avoidance behaviors may never appear—risking false App bug reports. Ask the user to disable it in Simulator via Shift+Cmd+K (I/O -> Keyboard -> Connect Hardware Keyboard) before proceeding, or confirm if they want to continue with it enabled.';
 
+async function rollbackPreflightSession(server: TeaServer, session: Session): Promise<void> {
+  await server.sessions.stopAsync(session).catch(() => false);
+  await session.close().catch(() => undefined);
+  await rm(session.runDir.absPath(), { recursive: true, force: true }).catch(() => undefined);
+}
+
 export async function executePreflight(
   server: TeaServer,
   params: PreflightParams,
   signal?: AbortSignal,
 ): Promise<ToolCallResult> {
-  const abortPreflight = async (session?: unknown): Promise<ToolCallResult> => {
-    if (session && server.sessions.getActive() === session) {
-      await server.sessions.stopAsync();
-    }
-    return errorReply(errorDetail(DeviceError.timeout("preflight cancelled."), "preflight"));
-  };
   if (signal?.aborted) {
-    return abortPreflight();
+    return errorReply(errorDetail(TeaError.cancelled("preflight cancelled."), "preflight"));
   }
+
+  let createdSession: Session | null = null;
   try {
     let didResetRepl = false;
     const { session, replacedRunDir } = await server.sessions.start(params, signal, {
@@ -55,20 +59,40 @@ export async function executePreflight(
         await server.repl.reset(sig);
       },
     });
-    if (signal?.aborted) return abortPreflight(session);
+    createdSession = session;
+
+    if (signal?.aborted) {
+      await rollbackPreflightSession(server, session);
+      return errorReply(errorDetail(TeaError.cancelled("preflight cancelled."), "preflight"));
+    }
+
     if (replacedRunDir !== null && !didResetRepl) {
       await server.repl.reset(signal);
-      if (signal?.aborted) return abortPreflight(session);
+      if (signal?.aborted) {
+        await rollbackPreflightSession(server, session);
+        return errorReply(errorDetail(TeaError.cancelled("preflight cancelled."), "preflight"));
+      }
     }
 
     const runtimeInfo = session.provider.runtimeInfo
       ? await raceWithAbort(
-          runWithAbortSignal(signal, () => session.provider.runtimeInfo!(session.connection)),
+          runWithAbortSignal(signal, () => {
+            const fn = session.provider.runtimeInfo;
+            return fn ? fn.call(session.provider, session.connection) : Promise.resolve(null);
+          }),
           signal,
-          () => DeviceError.timeout("preflight cancelled."),
-        ).catch(() => null)
+          () => TeaError.cancelled("preflight cancelled."),
+        ).catch((err) => {
+          if (signal?.aborted || isTimeoutOrCancelled(err)) throw err;
+          session.recordPollWarning("preflight.runtimeInfo", err);
+          return null;
+        })
       : null;
-    if (signal?.aborted) return abortPreflight(session);
+
+    if (signal?.aborted) {
+      await rollbackPreflightSession(server, session);
+      return errorReply(errorDetail(TeaError.cancelled("preflight cancelled."), "preflight"));
+    }
 
     const visionConfigStatus = server.getJevConfigStatus();
     const preflightWarnings = [...session.warnings];
@@ -107,6 +131,7 @@ export async function executePreflight(
       ...(replacedRunDir !== null ? { replaced_run_dir: replacedRunDir } : {}),
       ...(preflightWarnings.length > 0 ? { warnings: preflightWarnings } : {}),
     });
+    await session.runDir.flush();
 
     const lines = [
       `session_id: ${session.id}`,
@@ -126,10 +151,17 @@ export async function executePreflight(
 
     return okReply(lines.join("\n"));
   } catch (err) {
+    if (createdSession) {
+      await rollbackPreflightSession(server, createdSession);
+    }
     const msg = err instanceof Error ? err.message : String(err);
-    return errorReply(
-      errorDetail(err instanceof DeviceError ? err : DeviceError.command(msg), "preflight"),
-    );
+    const teaErr =
+      err instanceof TeaError
+        ? err
+        : signal?.aborted
+          ? TeaError.cancelled("preflight cancelled.", { cause: err })
+          : TeaError.command(msg, { cause: err });
+    return errorReply(errorDetail(teaErr, "preflight"));
   }
 }
 
@@ -139,50 +171,74 @@ export async function executeLanding(
   signal?: AbortSignal,
 ): Promise<ToolCallResult> {
   if (signal?.aborted) {
-    return errorReply(errorDetail(DeviceError.timeout("landing cancelled."), "landing"));
+    return errorReply(errorDetail(TeaError.cancelled("landing cancelled."), "landing"));
   }
 
-  let session;
+  let session: Session;
   try {
     session = server.sessions.requireActive();
   } catch (err) {
-    return errorReply(errorDetail(err as DeviceError, "landing"));
+    const teaErr =
+      err instanceof TeaError
+        ? err
+        : TeaError.command(err instanceof Error ? err.message : String(err), { cause: err });
+    return errorReply(errorDetail(teaErr, "landing"));
   }
 
   try {
     await session.serialize(async () => {
       if (!signal?.aborted && !session.closed) {
-        await session.pollDeviceEvents().catch(() => {});
+        await session.pollDeviceEvents().catch((err) => {
+          if (!signal?.aborted && !session.closed) {
+            session.recordPollWarning("landing.pollDeviceEvents", err);
+          }
+        });
       }
       if (!signal?.aborted && !session.closed) {
         await session.provider
           .perform(session.connection, "landing", { reason: params.reason, note: params.note })
-          .catch(() => "");
+          .catch((err) => {
+            if (!signal?.aborted && !session.closed) {
+              session.recordPollWarning("landing.perform", err);
+            }
+            return "";
+          });
       }
     }, signal);
   } catch (err) {
-    if (signal?.aborted || (err instanceof DeviceError && err.kind === "timeout")) {
-      return errorReply(
-        errorDetail(
-          err instanceof DeviceError ? err : DeviceError.timeout("landing cancelled."),
-          "landing",
-        ),
-      );
-    }
+    const teaErr =
+      err instanceof TeaError
+        ? err
+        : signal?.aborted
+          ? TeaError.cancelled("landing cancelled.", { cause: err })
+          : TeaError.command(err instanceof Error ? err.message : String(err), { cause: err });
+    return errorReply(errorDetail(teaErr, "landing"));
   }
 
   if (signal?.aborted) {
-    return errorReply(errorDetail(DeviceError.timeout("landing cancelled."), "landing"));
+    return errorReply(errorDetail(TeaError.cancelled("landing cancelled."), "landing"));
   }
 
-  session.runDir.appendTrace({
-    type: "session_end",
-    reason: params.reason,
-    note: params.note,
-  });
+  try {
+    session.runDir.appendTrace({
+      type: "session_end",
+      reason: params.reason,
+      note: params.note,
+    });
+    await session.runDir.flush();
+  } catch (err) {
+    session.recordPollWarning("landing.trace", err);
+  }
 
-  await server.sessions.stopAsync();
-  await server.repl.reset();
+  // CAS stop: never tear down a concurrent newer session that replaced `session`.
+  const stoppedExpected = await server.sessions.stopAsync(session);
+  if (stoppedExpected) {
+    try {
+      await server.repl.reset();
+    } catch (err) {
+      session.recordPollWarning("landing.replReset", err);
+    }
+  }
 
   const endedAtMs = Date.now();
   const endedAt = formatLocalIsoTimestamp(new Date(endedAtMs));
@@ -229,10 +285,7 @@ export async function executeGetApiReference(
 ): Promise<ToolCallResult> {
   if (signal?.aborted) {
     return errorReply(
-      errorDetail(
-        DeviceError.timeout("tea_get_api_reference cancelled."),
-        "tea_get_api_reference",
-      ),
+      errorDetail(TeaError.cancelled("tea_get_api_reference cancelled."), "tea_get_api_reference"),
     );
   }
 
@@ -252,12 +305,13 @@ export async function executeGetApiReference(
       platform: targetPlatform,
       ...(requestedPlatform ? { requested_platform: requestedPlatform } : {}),
     });
+    await active.runDir.flush();
   } else if (params.platform) {
     targetPlatform = params.platform;
   } else {
     return errorReply(
       errorDetail(
-        DeviceError.failure(
+        TeaError.failure(
           "invalid_argument",
           "tea_get_api_reference requires `platform` when no device session is active (call `preflight` first, then call `tea_get_api_reference({})`; `tea.map.*` queries do not require `tea_get_api_reference`).",
         ),
@@ -268,7 +322,7 @@ export async function executeGetApiReference(
 
   return okReply(
     buildApiReference(
-      server,
+      { hasJevService: () => server.hasJevService() },
       targetPlatform,
       requestedPlatform ? { requestedPlatform } : undefined,
     ),

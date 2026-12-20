@@ -1,21 +1,15 @@
 import { z } from "zod/v4";
 
-export const RouteKindSchema = z.enum([
-  "page",
-  "layout",
-  "branch",
-  "modal",
-  "external",
-]);
+const RouteKindSchema = z.enum(["page", "layout", "branch", "modal", "external"]);
 export type RouteKind = z.infer<typeof RouteKindSchema>;
 
-export const FeatureKindSchema = z.enum(["panel", "section", "overlay"]);
+const FeatureKindSchema = z.enum(["panel", "section", "overlay"]);
 export type FeatureKind = z.infer<typeof FeatureKindSchema>;
 
-export const MapDirectionSchema = z.enum(["both", "in", "out"]);
+const MapDirectionSchema = z.enum(["both", "in", "out"]);
 export type MapDirection = z.infer<typeof MapDirectionSchema>;
 
-export const MapEdgeTypeSchema = z.enum([
+const MapEdgeTypeSchema = z.enum([
   "parent",
   "nav",
   "lateral",

@@ -2,13 +2,11 @@ import { createHash } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { type ExecFileFn, type FsOps, asTextOutput } from "../process.js";
+import { isTimeoutOrCancelled } from "../../errors.js";
+import { type ExecFileFn, type FsOps, type FsStatLike, asTextOutput } from "../process.js";
 import { DeviceError } from "../types.js";
 import { isPlistDict, parsePlistXml } from "./plist.js";
-import {
-  getTeaPackageVersion,
-  resolvePrebuiltSimulatorReleaseDir,
-} from "./release-assets.js";
+import { getTeaPackageVersion } from "./release-assets.js";
 
 export const SIMULATOR_RUNNER_BUNDLE_ID = "dev.tea.helper.uitests.xctrunner";
 
@@ -21,7 +19,7 @@ export interface SimulatorBuildDeps extends FsOps {
   helperRootDir?: () => string;
 }
 
-export function parseXcodeVersionTag(stdout: string): string {
+function parseXcodeVersionTag(stdout: string): string {
   const lines = stdout
     .split(/\r?\n/)
     .map((l) => l.trim())
@@ -75,10 +73,7 @@ export async function resolveHelperRootDir(
   throw DeviceError.command("Could not locate apps/ios-helper/scripts/build-simulator.sh.");
 }
 
-async function collectTrackedHelperSourceFiles(
-  deps: FsOps,
-  helperRoot: string,
-): Promise<string[]> {
+async function collectTrackedHelperSourceFiles(deps: FsOps, helperRoot: string): Promise<string[]> {
   const trackedExts = [".swift", ".h", ".m", ".plist", ".pbxproj", ".strings", ".png", ".json"];
   const relSet = new Set<string>();
 
@@ -91,7 +86,7 @@ async function collectTrackedHelperSourceFiles(
     }
     for (const name of [...entries].sort()) {
       const full = path.join(dirPath, name);
-      let st;
+      let st: FsStatLike;
       try {
         st = await deps.stat(full);
       } catch {
@@ -179,7 +174,7 @@ export async function resolveSimulatorCacheDir(
     });
     if (verOut.success) xcodeTag = parseXcodeVersionTag(asTextOutput(verOut.stdout));
   } catch (err) {
-    if (err instanceof DeviceError && err.kind === "timeout") throw err;
+    if (isTimeoutOrCancelled(err)) throw err;
   }
 
   const sourceHash = await computeHelperSourceHash(deps, helperRoot);
@@ -189,54 +184,4 @@ export async function resolveSimulatorCacheDir(
     "ios-helper",
     `${version}-${getArch(deps)}-${xcodeTag}-${sourceHash}`,
   );
-}
-
-export async function findCachedXctestrun(
-  deps: Pick<FsOps, "readDir">,
-  productsDir: string,
-): Promise<string | null> {
-  try {
-    const entries = await deps.readDir(productsDir);
-    const match = entries.find((name) => name.endsWith(".xctestrun"));
-    return match ? path.join(productsDir, match) : null;
-  } catch {
-    return null;
-  }
-}
-
-export interface ReadySimulatorBuild {
-  xctestrunPath: string;
-  cacheDir: string;
-  productsDir: string;
-}
-
-async function findReadyInDir(
-  deps: Pick<FsOps, "readDir">,
-  cacheDir: string,
-): Promise<ReadySimulatorBuild | null> {
-  const productsDir = path.join(cacheDir, "Build", "Products");
-  const cached = await findCachedXctestrun(deps, productsDir);
-  return cached ? { xctestrunPath: cached, cacheDir, productsDir } : null;
-}
-
-/**
- * Pure read-only lookup for an already-ready iOS Simulator helper `.xctestrun`.
- * Never invokes `xcodebuild` or `build-simulator.sh` and never downloads over the network.
- */
-export async function findReadySimulatorXctestrun(
-  deps: SimulatorBuildDeps,
-  signal?: AbortSignal,
-): Promise<ReadySimulatorBuild | null> {
-  const env = deps.env?.() ?? process.env;
-  const explicitCacheDir = env.TEA_IOS_HELPER_CACHE_DIR?.trim();
-  if (explicitCacheDir) return findReadyInDir(deps, explicitCacheDir);
-
-  const releaseDir = resolvePrebuiltSimulatorReleaseDir(deps.homeDir?.() ?? os.homedir());
-  if (env.TEA_RELEASE_BASE_URL?.trim()) return findReadyInDir(deps, releaseDir);
-
-  const helperRoot = await resolveHelperRootDir(deps).catch(() => null);
-  if (helperRoot) {
-    return findReadyInDir(deps, await resolveSimulatorCacheDir(deps, helperRoot, signal));
-  }
-  return findReadyInDir(deps, releaseDir);
 }

@@ -1,16 +1,12 @@
+import type { AppInfo } from "../../app-info.js";
+import type { FsOps, SpawnFn, SpawnedProcess } from "../process.js";
 import {
-  type ExecFileFn,
-  type FsOps,
-  type SpawnFn,
-  type SpawnedProcess,
-} from "../process.js";
-import {
-  Connection,
+  type Connection,
   DeviceError,
   type PrepareOptions,
-  ProviderRuntimeInfo,
+  type PrepareResult,
+  type ProviderRuntimeInfo,
 } from "../types.js";
-import type { AppInfo } from "../../reply.js";
 import type { DevicectlClient, PhysicalIosDevice } from "./device/devicectl.js";
 import type { ParsedIpsDiagnostic } from "./ips.js";
 import { normalizeIosUdid } from "./plist.js";
@@ -62,15 +58,16 @@ export interface IosHostAdapter<TConn extends IosHostConnection = IosHostConnect
     requested: string | null | undefined,
     waitForPing: WaitForPingFn,
     opts?: PrepareOptions,
-  ): Promise<{ connection: TConn; warnings: string[] }>;
-  disposeHost(c: IosHostConnection): Promise<void>;
-  listRawApps(c: IosHostConnection, includeSystemApps: boolean): Promise<AppInfo[]>;
-  launchApp(c: IosHostConnection, bundleId: string): Promise<void>;
-  resolveReportsDir(c: IosHostConnection): string;
-  matchesDiagnostic?(diag: ParsedIpsDiagnostic, c: IosHostConnection): boolean;
-  excludedDiagnosticApps?(c: IosHostConnection): ReadonlySet<string> | undefined;
-  syncDiagnostics?(c: IosHostConnection, sinceEpochMs: number): Promise<void>;
-  runtimeInfo?(c: IosHostConnection): Promise<ProviderRuntimeInfo | null>;
+  ): Promise<PrepareResult<TConn>>;
+  markDisposing?(c: TConn): void;
+  disposeHost(c: TConn): Promise<void>;
+  listRawApps(c: TConn, includeSystemApps: boolean): Promise<AppInfo[]>;
+  launchApp(c: TConn, bundleId: string): Promise<void>;
+  resolveReportsDir(c: TConn): string;
+  matchesDiagnostic?(diag: ParsedIpsDiagnostic, c: TConn): boolean;
+  excludedDiagnosticApps?(c: TConn): ReadonlySet<string> | undefined;
+  syncDiagnostics?(c: TConn, sinceEpochMs: number): Promise<void>;
+  runtimeInfo?(c: TConn): Promise<ProviderRuntimeInfo | null>;
 }
 
 export interface BootedSimulator {
@@ -103,7 +100,7 @@ export function selectBootedSimulator(
     }
     return hit;
   }
-  if (booted.length === 1) return booted[0]!;
+  if (booted.length === 1 && booted[0]) return booted[0];
   const candidates = booted.map((s) => `${s.name} (${s.udid})`).join(", ");
   throw DeviceError.failure(
     "invalid_argument",
@@ -126,8 +123,7 @@ export function selectPhysicalDevice(
     const norm = normalizeIosUdid(trimmed);
     const hit = devices.find(
       (d) =>
-        normalizeIosUdid(d.udid) === norm ||
-        d.identifier.toLowerCase() === trimmed.toLowerCase(),
+        normalizeIosUdid(d.udid) === norm || d.identifier.toLowerCase() === trimmed.toLowerCase(),
     );
     if (!hit) {
       const candidates = devices
@@ -141,7 +137,7 @@ export function selectPhysicalDevice(
     return hit;
   }
   const connected = devices.filter((d) => d.tunnelState.toLowerCase() === "connected");
-  if (connected.length === 1) return connected[0]!;
+  if (connected.length === 1 && connected[0]) return connected[0];
   if (connected.length > 1) {
     const candidates = connected.map((d) => `${d.name} (${d.udid})`).join(", ");
     throw DeviceError.failure(
@@ -149,7 +145,7 @@ export function selectPhysicalDevice(
       `Expected 1 connected physical iOS device; found ${connected.length}. ${flagHint}: ${candidates}.`,
     );
   }
-  if (devices.length === 1) return devices[0]!;
+  if (devices.length === 1 && devices[0]) return devices[0];
   const candidates = devices
     .map((d) => `${d.name} (${d.udid}, tunnel=${d.tunnelState})`)
     .join(", ");
@@ -248,8 +244,11 @@ export function spawnXctestrunRunner(opts: {
     return tail ? `${exitedDetail}: ${tail}` : exitedDetail;
   };
 
+  const ignoreLateError = (err: unknown) => {
+    void err;
+  };
   const stopMonitor = () => {
-    proc.on?.("error", () => {});
+    proc.on?.("error", ignoreLateError);
     proc.removeListener?.("error", onError);
     proc.removeListener?.("exit", onExit);
     proc.stdout?.removeListener?.("data", appendTail);
@@ -265,5 +264,3 @@ export function spawnXctestrunRunner(opts: {
     stopMonitor,
   };
 }
-
-export type { ExecFileFn };

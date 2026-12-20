@@ -1,92 +1,66 @@
 import { z } from "zod/v4";
-import { MATCH_MODES, PressKeySchema, SwipeDirectionSchema } from "../params.js";
-import {
-  MapInspectOptionsSchema,
-  MapOverviewOptionsSchema,
-  MapRouteOptionsSchema,
-} from "../map/params.js";
+
+// ---- Platform & Protocol Primitives (Zero Upward Imports) ----
+
+export const TARGET_PLATFORMS = ["android", "ios-simulator", "ios-device"] as const;
+export type TargetPlatform = (typeof TARGET_PLATFORMS)[number];
+
+export const EXPOSED_PLATFORMS = ["android", "ios-simulator"] as const;
+export type ExposedPlatform = (typeof EXPOSED_PLATFORMS)[number];
+
+export type OsFamily = "android" | "ios";
+
+export function isIosPlatform(platform: TargetPlatform | OsFamily | null | undefined): boolean {
+  return platform === "ios" || platform === "ios-simulator" || platform === "ios-device";
+}
+
+export const PlatformSchema = z.enum(EXPOSED_PLATFORMS);
+
+export const MATCH_MODES = ["exact", "contains", "regex"] as const;
+export type MatchMode = (typeof MATCH_MODES)[number];
+const MatchModeSchema = z.enum(MATCH_MODES);
+
+const SWIPE_DIRECTIONS = ["up", "down", "left", "right"] as const;
+const SwipeDirectionSchema = z.enum(SWIPE_DIRECTIONS);
+
+const PRESS_KEYS = [
+  "home",
+  "enter",
+  "backspace",
+  "paste",
+  "back",
+  "recents",
+  "notifications",
+] as const;
+export type PressKey = (typeof PRESS_KEYS)[number];
+export const PressKeySchema = z.enum(PRESS_KEYS);
+
+export const LandingReasonSchema = z.enum(["completed", "blocked"]);
 
 /** Component-bound deterministic 6-char lowercase base36 ref (`@[0-9a-z]{6}`, 7–8 on collision). */
 export const ELEMENT_REF_REGEX = /^@[0-9a-z]{6,8}$/;
 
-/** Single source of truth for all common `tea.*` RPC methods (both Android & iOS). */
-export const TEA_METHOD_NAMES = [
-  "getCapabilities",
-  "listApps",
-  "openApp",
-  "closeApp",
-  "openUrl",
-  "uiTree",
-  "screenshot",
-  "click",
-  "typeText",
-  "setClipboard",
-  "scroll",
-  "swipe",
-  "drag",
-  "pressKey",
-  "fastFindByImage",
-  "waitTransient",
-  "sleep",
-  "map.overview",
-  "map.inspect",
-  "map.route",
-] as const;
-
-/** iOS-only RPC methods exposed on `tea` when running on iOS platforms. */
-export const TEA_IOS_ONLY_METHODS = ["isAccessibilityReady"] as const;
-
-/** All RPC method names registered in the REPL worker namespace. */
-export const TEA_ALL_METHOD_NAMES = [
-  ...TEA_METHOD_NAMES.filter((m) => !m.startsWith("map.")),
-  ...TEA_IOS_ONLY_METHODS,
-  ...TEA_METHOD_NAMES.filter((m) => m.startsWith("map.")),
-] as const;
-
-export const TEA_WORKER_TOP_METHODS = [
-  "getCapabilities",
-  "listApps",
-  "openApp",
-  "closeApp",
-  "openUrl",
-  "isAccessibilityReady",
-  "uiTree",
-  "screenshot",
-  "click",
-  "typeText",
-  "setClipboard",
-  "scroll",
-  "swipe",
-  "drag",
-  "pressKey",
-  "fastFindByImage",
-  "waitTransient",
-  "sleep",
-] as const;
-
-export const TEA_WORKER_MAP_METHODS = ["overview", "inspect", "route"] as const;
-
 // ---- Reusable Primitive & Target Schemas ----
 
-export const FiniteNumberSchema = z.number().refine(Number.isFinite, {
+const FiniteNumberSchema = z.number().refine(Number.isFinite, {
   message: "Expected a finite number",
 });
 
 export const CoordTupleSchema = z.tuple([FiniteNumberSchema, FiniteNumberSchema]);
 
-export const PixelOffsetSchema = z.tuple([FiniteNumberSchema, FiniteNumberSchema]);
+const PixelOffsetSchema = z.tuple([FiniteNumberSchema, FiniteNumberSchema]);
 
-export const CoordUnitSchema = z.enum(["px", "percent"]);
+const CoordUnitSchema = z.enum(["px", "percent"]);
 
-export const ElementRefSchema = z.string().regex(
-  ELEMENT_REF_REGEX,
-  'Expected component short ref "@<6-8 lowercase base36>" (e.g. "@7k2mpq")',
-);
-
-export const MatchModeSchema = z.enum(MATCH_MODES);
+export const ElementRefSchema = z
+  .string()
+  .regex(
+    ELEMENT_REF_REGEX,
+    'Expected component short ref "@<6-8 lowercase base36>" (e.g. "@7k2mpq")',
+  );
 
 export const SelectorSchema = z
-  .object({
+  .strictObject({
     matchText: z.string().optional(),
     matchLabel: z.string().optional(),
     matchType: z.string().optional(),
@@ -95,7 +69,6 @@ export const SelectorSchema = z
     matchIndex: z.number().int().min(0).optional(),
     matchMode: MatchModeSchema.optional(),
   })
-  .strict()
   .refine(
     (s) =>
       s.matchText !== undefined ||
@@ -105,15 +78,14 @@ export const SelectorSchema = z
     { message: "Provide at least one matchText, matchLabel, matchType, or matchId field" },
   );
 
-export const RectBoundsSchema = z
-  .object({
+const RectBoundsSchema = z
+  .strictObject({
     left: FiniteNumberSchema,
     top: FiniteNumberSchema,
     right: FiniteNumberSchema,
     bottom: FiniteNumberSchema,
     unit: CoordUnitSchema.optional(),
   })
-  .strict()
   .refine((r) => r.left < r.right && r.top < r.bottom, {
     message: "Rect bounds must satisfy left < right and top < bottom",
   })
@@ -130,11 +102,9 @@ export const RectBoundsSchema = z
  * Exact presence/refusal checks are still run by `extractLocateClickTarget` so
  * `vision_target_not_found` error semantics remain intact.
  */
-export const VisionMatchSchema = z
-  .object({
-    kind: z.literal("locate"),
-  })
-  .passthrough();
+const VisionMatchSchema = z.looseObject({
+  kind: z.literal("locate"),
+});
 
 export const ActionTargetSchema = z.union([
   ElementRefSchema,
@@ -147,16 +117,14 @@ export const ActionTargetSchema = z.union([
 
 export const NoArgsSchema = z.tuple([]);
 
-export const ListAppsOptionsSchema = z
-  .object({
-    includeSystemApps: z.boolean().optional(),
-    query: z.string().optional(),
-  })
-  .strict();
+export const ListAppsOptionsSchema = z.strictObject({
+  includeSystemApps: z.boolean().optional(),
+  query: z.string().optional(),
+});
 
 export const OpenAppArgsSchema = z.tuple([
   z.string().trim().min(1, "appId must be a non-empty string"),
-  z.object({ entry: z.string().optional() }).strict().optional(),
+  z.strictObject({ entry: z.string().optional() }).optional(),
 ]);
 
 export const CloseAppArgsSchema = z.tuple([
@@ -190,37 +158,34 @@ const WindowIdSchema = z
   .min(1, "window ID must be non-empty")
   .refine((s) => !/[\s,]/.test(s), "window ID must not contain whitespace or commas");
 
-export const UiTreeOptionsSchema = z
-  .object({
-    includeSystemUi: z.boolean().optional(),
-    includeInvisible: z.boolean().optional(),
-    windows: z.array(WindowIdSchema).min(1, "windows must be a non-empty array when provided").optional(),
-  })
-  .strict();
+export const UiTreeOptionsSchema = z.strictObject({
+  includeSystemUi: z.boolean().optional(),
+  includeInvisible: z.boolean().optional(),
+  windows: z
+    .array(WindowIdSchema)
+    .min(1, "windows must be a non-empty array when provided")
+    .optional(),
+});
 
-export const ScreenshotOptionsSchema = z.object({}).strict();
+export const ScreenshotOptionsSchema = z.strictObject({});
 
-export const RefClickOptionsSchema = z
-  .object({
-    longPress: z.boolean().optional(),
-    durationMs: FiniteNumberSchema.min(40).max(10_000).optional(),
-    timeoutMs: z.number().int().min(0).max(500).optional(),
-    offset: PixelOffsetSchema.optional(),
-  })
-  .strict();
+export const RefClickOptionsSchema = z.strictObject({
+  longPress: z.boolean().optional(),
+  durationMs: FiniteNumberSchema.min(40).max(10_000).optional(),
+  timeoutMs: z.number().int().min(0).max(500).optional(),
+  offset: PixelOffsetSchema.optional(),
+});
 
-export const SelectorClickOptionsSchema = z
-  .object({
-    includeSystemUi: z.boolean().optional(),
-    longPress: z.boolean().optional(),
-    durationMs: FiniteNumberSchema.min(40).max(10_000).optional(),
-    timeoutMs: z.number().int().min(0).max(500).optional(),
-    offset: PixelOffsetSchema.optional(),
-  })
-  .strict();
+export const SelectorClickOptionsSchema = z.strictObject({
+  includeSystemUi: z.boolean().optional(),
+  longPress: z.boolean().optional(),
+  durationMs: FiniteNumberSchema.min(40).max(10_000).optional(),
+  timeoutMs: z.number().int().min(0).max(500).optional(),
+  offset: PixelOffsetSchema.optional(),
+});
 
 export const CoordClickOptionsSchema = z
-  .object({
+  .strictObject({
     unit: CoordUnitSchema.optional(),
     description: z.string().optional(),
     longPress: z.boolean().optional(),
@@ -228,14 +193,13 @@ export const CoordClickOptionsSchema = z
     expectedWidth: FiniteNumberSchema.positive().optional(),
     expectedHeight: FiniteNumberSchema.positive().optional(),
   })
-  .strict()
   .refine((o) => (o.expectedWidth !== undefined) === (o.expectedHeight !== undefined), {
     message: "Provide both expectedWidth and expectedHeight together",
   });
 
 export const TypeTextArgsSchema = z.tuple([
   z.string(),
-  z.object({ append: z.boolean().optional() }).strict().optional(),
+  z.strictObject({ append: z.boolean().optional() }).optional(),
 ]);
 
 export const SetClipboardArgsSchema = z.tuple([
@@ -244,36 +208,28 @@ export const SetClipboardArgsSchema = z.tuple([
 
 export const PressKeyArgsSchema = z.tuple([
   PressKeySchema,
-  z.object({ count: z.number().int().min(1).max(200).optional() }).strict().optional(),
+  z.strictObject({ count: z.number().int().min(1).max(200).optional() }).optional(),
 ]);
 
-export const WithinTargetSchema = z.union([
-  ElementRefSchema,
-  RectBoundsSchema,
-  SelectorSchema,
-]);
+const WithinTargetSchema = z.union([ElementRefSchema, RectBoundsSchema, SelectorSchema]);
 
-export function makeDirectionalGestureSchema(maxDurationMs: number) {
-  return z
-    .object({
-      direction: SwipeDirectionSchema,
-      within: WithinTargetSchema.optional(),
-      distance: FiniteNumberSchema.min(10).max(90).optional(),
-      durationMs: FiniteNumberSchema.min(50).max(maxDurationMs).optional(),
-      includeSystemUi: z.boolean().optional(),
-    })
-    .strict();
+function makeDirectionalGestureSchema(maxDurationMs: number) {
+  return z.strictObject({
+    direction: SwipeDirectionSchema,
+    within: WithinTargetSchema.optional(),
+    distance: FiniteNumberSchema.min(10).max(90).optional(),
+    durationMs: FiniteNumberSchema.min(50).max(maxDurationMs).optional(),
+    includeSystemUi: z.boolean().optional(),
+  });
 }
 
-export function makeExplicitGestureSchema(maxDurationMs: number) {
-  return z
-    .object({
-      from: CoordTupleSchema,
-      to: CoordTupleSchema,
-      unit: CoordUnitSchema.optional(),
-      durationMs: FiniteNumberSchema.min(50).max(maxDurationMs).optional(),
-    })
-    .strict();
+function makeExplicitGestureSchema(maxDurationMs: number) {
+  return z.strictObject({
+    from: CoordTupleSchema,
+    to: CoordTupleSchema,
+    unit: CoordUnitSchema.optional(),
+    durationMs: FiniteNumberSchema.min(50).max(maxDurationMs).optional(),
+  });
 }
 
 export const ScrollOptionsSchema = z.union([
@@ -286,52 +242,88 @@ export const SwipeOptionsSchema = z.union([
   makeExplicitGestureSchema(1000),
 ]);
 
-export const DragOptionsSchema = z
-  .object({
-    unit: CoordUnitSchema.optional(),
-    holdStartMs: z.number().int().min(0).max(5_000).optional(),
-    durationMs: z.number().int().min(50).max(3_000).optional(),
-    holdEndMs: z.number().int().min(0).max(2_000).optional(),
-    includeSystemUi: z.boolean().optional(),
-    fromOffset: PixelOffsetSchema.optional(),
-    toOffset: PixelOffsetSchema.optional(),
+export const DragOptionsSchema = z.strictObject({
+  unit: CoordUnitSchema.optional(),
+  holdStartMs: z.number().int().min(0).max(5_000).optional(),
+  durationMs: z.number().int().min(50).max(3_000).optional(),
+  holdEndMs: z.number().int().min(0).max(2_000).optional(),
+  includeSystemUi: z.boolean().optional(),
+  fromOffset: PixelOffsetSchema.optional(),
+  toOffset: PixelOffsetSchema.optional(),
+});
+
+export const WaitTransientOptionsSchema = z.strictObject({
+  matchText: z.string().refine((s) => s.trim().length > 0, "matchText must be non-empty"),
+  matchMode: MatchModeSchema.optional(),
+  timeoutMs: z.number().int().min(100).max(5_000).optional(),
+});
+
+// ---- Visual Localization Schemas ----
+
+const UNSAFE_OBJECT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+const MinPresenceProbabilitySchema = FiniteNumberSchema.min(0.01).max(1.0);
+
+const ScreenshotHandleWireSchema = z.looseObject({
+  __teaImageId: z.string().trim().min(1, "ScreenshotHandle requires a non-empty __teaImageId"),
+  __teaRelPath: z.string().optional(),
+  width: z.number().optional(),
+  height: z.number().optional(),
+  format: z.string().optional(),
+  savedPath: z.string().optional(),
+});
+
+const FastFindByImagePositionalOptionsSchema = z.strictObject({
+  minPresenceProbability: MinPresenceProbabilitySchema.optional(),
+});
+
+const FastFindByImageTargetEntrySchema = z.union([
+  z.string().trim().min(1, "target description must be a non-empty string"),
+  z.strictObject({
+    target: z.string().trim().min(1, "target description must be a non-empty string"),
+    minPresenceProbability: MinPresenceProbabilitySchema.optional(),
+  }),
+]);
+
+const FastFindByImageTargetsMapSchema = z
+  .record(z.string().trim().min(1), FastFindByImageTargetEntrySchema)
+  .refine((targets) => Object.keys(targets).length >= 1 && Object.keys(targets).length <= 8, {
+    message: "targets must contain between 1 and 8 entries",
   })
-  .strict();
+  .refine((targets) => Object.keys(targets).every((k) => !UNSAFE_OBJECT_KEYS.has(k)), {
+    message: "targets must not use reserved prototype property names",
+  });
 
-export const WaitTransientOptionsSchema = z
-  .object({
-    matchText: z.string().refine((s) => s.trim().length > 0, "matchText must be non-empty"),
-    matchMode: MatchModeSchema.optional(),
-    timeoutMs: z.number().int().min(100).max(5_000).optional(),
-  })
-  .strict();
+const FastFindByImageSingleObjectSchema = z.strictObject({
+  shot: ScreenshotHandleWireSchema,
+  target: z.string().trim().min(1, "target must be a non-empty English description"),
+  minPresenceProbability: MinPresenceProbabilitySchema.optional(),
+});
 
-export const FastFindByImagePlaceholderSchema = z.any();
+const FastFindByImageBatchObjectSchema = z.strictObject({
+  shot: ScreenshotHandleWireSchema,
+  targets: FastFindByImageTargetsMapSchema,
+  minPresenceProbability: MinPresenceProbabilitySchema.optional(),
+});
 
-/**
- * Registry mapping every `tea.*` RPC method to its primary Zod v4 schema so
- * CI contract gates can cross-verify complete protocol coverage.
- */
-export const TEA_RPC_SCHEMAS = {
-  getCapabilities: NoArgsSchema,
-  listApps: ListAppsOptionsSchema,
-  openApp: OpenAppArgsSchema,
-  closeApp: CloseAppArgsSchema,
-  openUrl: OpenUrlArgsSchema,
-  isAccessibilityReady: IsAccessibilityReadyArgsSchema,
-  uiTree: UiTreeOptionsSchema,
-  screenshot: ScreenshotOptionsSchema,
-  click: ActionTargetSchema,
-  typeText: TypeTextArgsSchema,
-  setClipboard: SetClipboardArgsSchema,
-  scroll: ScrollOptionsSchema,
-  swipe: SwipeOptionsSchema,
-  drag: DragOptionsSchema,
-  pressKey: PressKeyArgsSchema,
-  fastFindByImage: FastFindByImagePlaceholderSchema,
-  waitTransient: WaitTransientOptionsSchema,
-  sleep: SleepArgsSchema,
-  "map.overview": MapOverviewOptionsSchema,
-  "map.inspect": MapInspectOptionsSchema,
-  "map.route": MapRouteOptionsSchema,
-} as const satisfies Record<(typeof TEA_ALL_METHOD_NAMES)[number], z.ZodType>;
+export const FastFindByImageObjectSchema = z.union([
+  FastFindByImageSingleObjectSchema,
+  FastFindByImageBatchObjectSchema,
+]);
+
+export const FastFindByImagePositionalArgsSchema = z.union([
+  z.tuple([
+    ScreenshotHandleWireSchema,
+    z.string().trim().min(1, "target must be a non-empty English description"),
+  ]),
+  z.tuple([
+    ScreenshotHandleWireSchema,
+    z.string().trim().min(1, "target must be a non-empty English description"),
+    FastFindByImagePositionalOptionsSchema.optional(),
+  ]),
+]);
+
+export const FastFindByImageArgsSchema = z.union([
+  FastFindByImagePositionalArgsSchema,
+  z.tuple([FastFindByImageObjectSchema]),
+]);

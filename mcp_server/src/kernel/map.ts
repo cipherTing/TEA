@@ -1,69 +1,78 @@
-import { z } from "zod/v4";
-import { handleMapInspect, handleMapOverview, handleMapRoute } from "../map/index.js";
+import type { z } from "zod/v4";
+import {
+  handleMapInspect,
+  handleMapOverview,
+  handleMapRoute,
+  type MapInspectResult,
+  type MapOverviewResult,
+  type MapRouteResult,
+} from "../map/index.js";
 import {
   MapInspectOptionsSchema,
   MapOverviewOptionsSchema,
   MapRouteOptionsSchema,
 } from "../map/params.js";
 import { formatZodError } from "../protocol/index.js";
-import { KernelContext, TraceCallContext, sanitizeTraceValue } from "./types.js";
+import type { TraceCallContext } from "./scope.js";
+import { type KernelContext, sanitizeTraceValue } from "./types.js";
 
-function summarizeMapResult(
-  op: "map.overview" | "map.inspect" | "map.route",
-  sc: Record<string, unknown>,
-): Record<string, unknown> {
-  const reportLen = typeof sc.report === "string" ? sc.report.length : 0;
-  if (op === "map.overview") {
-    return {
-      ...(sc.initialized !== undefined ? { initialized: sc.initialized } : {}),
-      ...(sc.multiple !== undefined ? { multiple: sc.multiple } : {}),
-      ...(Array.isArray(sc.projects) ? { project_count: sc.projects.length } : {}),
-      ...(sc.project !== undefined ? { project: sc.project } : {}),
-      ...(sc.page_count !== undefined ? { page_count: sc.page_count } : {}),
-      ...(sc.feature_count !== undefined ? { feature_count: sc.feature_count } : {}),
-      ...(sc.domain_count !== undefined ? { domain_count: sc.domain_count } : {}),
-      ...(sc.audit_errors !== undefined ? { audit_errors: sc.audit_errors } : {}),
-      ...(sc.audit_warnings !== undefined ? { audit_warnings: sc.audit_warnings } : {}),
-    };
+function summarizeMapOverview(res: MapOverviewResult): Record<string, unknown> {
+  if (!res.initialized) {
+    return { initialized: false };
   }
-  if (op === "map.inspect") {
-    return {
-      ...(sc.project !== undefined ? { project: sc.project } : {}),
-      report_chars: reportLen,
-    };
+  if ("multiple" in res) {
+    return { initialized: true, multiple: true, project_count: res.projects.length };
   }
-  const routes = Array.isArray(sc.routes) ? (sc.routes as Array<Record<string, unknown>>) : [];
-  const first = routes[0];
   return {
-    ...(sc.project !== undefined ? { project: sc.project } : {}),
-    ...(sc.found !== undefined ? { found: sc.found } : {}),
-    ...(sc.already_at !== undefined ? { already_at: sc.already_at } : {}),
-    ...(first && first.hops !== undefined ? { hops: first.hops } : {}),
-    ...(first && Array.isArray(first.nodes) ? { nodes: first.nodes } : {}),
+    initialized: true,
+    project: res.project,
+    page_count: res.page_count,
+    feature_count: res.feature_count,
+    domain_count: res.domain_count,
+    ...(res.audit_errors !== undefined ? { audit_errors: res.audit_errors } : {}),
+    ...(res.audit_warnings !== undefined ? { audit_warnings: res.audit_warnings } : {}),
   };
 }
 
-function runMapQuery<T extends z.ZodObject<z.ZodRawShape>>(
+function summarizeMapInspect(res: MapInspectResult): Record<string, unknown> {
+  return {
+    project: res.project,
+    report_chars: res.report.length,
+  };
+}
+
+function summarizeMapRoute(res: MapRouteResult): Record<string, unknown> {
+  const first = Array.isArray(res.routes) ? res.routes[0] : undefined;
+  return {
+    project: res.project,
+    ...(res.found !== undefined ? { found: res.found } : {}),
+    ...(res.already_at !== undefined ? { already_at: res.already_at } : {}),
+    ...(first ? { hops: first.hops, nodes: first.nodes } : {}),
+  };
+}
+
+async function runMapQuery<TSchema extends z.ZodObject<z.ZodRawShape>, TResult>(
   ctx: KernelContext,
   op: "map.overview" | "map.inspect" | "map.route",
-  schema: T,
+  schema: TSchema,
   rawOpts: unknown,
-  runner: (parsed: z.infer<T>) => Record<string, unknown>,
+  runner: (parsed: z.infer<TSchema>) => Promise<TResult>,
+  summarize: (result: TResult) => Record<string, unknown>,
   traceCtx?: TraceCallContext,
-): Record<string, unknown> {
+): Promise<TResult> {
   const input = rawOpts ?? {};
   const parsed = schema.strict().safeParse(input);
   if (!parsed.success) {
     throw ctx.invalidArg(op, formatZodError(input, parsed.error, op));
   }
   if (traceCtx) traceCtx.args = sanitizeTraceValue(parsed.data);
-  let data: Record<string, unknown>;
+  let data: TResult;
   try {
-    data = runner(parsed.data as z.infer<T>);
+    data = await runner(parsed.data as z.infer<TSchema>);
   } catch (err) {
     throw ctx.invalidArg(op, err instanceof Error ? err.message : String(err));
   }
-  if (traceCtx) traceCtx.result = summarizeMapResult(op, data);
+  if (traceCtx) traceCtx.result = summarize(data);
   return data;
 }
 
@@ -71,13 +80,14 @@ export function executeMapOverview(
   ctx: KernelContext,
   rawOpts?: unknown,
   traceCtx?: TraceCallContext,
-) {
+): Promise<MapOverviewResult> {
   return runMapQuery(
     ctx,
     "map.overview",
     MapOverviewOptionsSchema,
     rawOpts,
-    (parsed) => handleMapOverview(ctx.server.maps, parsed, ctx.server.mapContext()),
+    (parsed) => handleMapOverview(ctx.host.maps, parsed, ctx.host.mapContext()),
+    summarizeMapOverview,
     traceCtx,
   );
 }
@@ -86,13 +96,14 @@ export function executeMapInspect(
   ctx: KernelContext,
   rawOpts: unknown,
   traceCtx?: TraceCallContext,
-) {
+): Promise<MapInspectResult> {
   return runMapQuery(
     ctx,
     "map.inspect",
     MapInspectOptionsSchema,
     rawOpts,
-    (parsed) => handleMapInspect(ctx.server.maps, parsed, ctx.server.mapContext()),
+    (parsed) => handleMapInspect(ctx.host.maps, parsed, ctx.host.mapContext()),
+    summarizeMapInspect,
     traceCtx,
   );
 }
@@ -101,13 +112,14 @@ export function executeMapRoute(
   ctx: KernelContext,
   rawOpts: unknown,
   traceCtx?: TraceCallContext,
-) {
+): Promise<MapRouteResult> {
   return runMapQuery(
     ctx,
     "map.route",
     MapRouteOptionsSchema,
     rawOpts,
-    (parsed) => handleMapRoute(ctx.server.maps, parsed, ctx.server.mapContext()),
+    (parsed) => handleMapRoute(ctx.host.maps, parsed, ctx.host.mapContext()),
+    summarizeMapRoute,
     traceCtx,
   );
 }

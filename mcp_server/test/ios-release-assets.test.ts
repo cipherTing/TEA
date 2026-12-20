@@ -304,6 +304,7 @@ describe("iOS Simulator GitHub Release asset downloader & SHA256SUMS verificatio
     });
     const goodZip = buildStoreZip({
       "Build/Products/TeaHelper.xctestrun": "<plist>fallback</plist>\n",
+      "Build/Products/Debug-iphonesimulator/TeaHelperUITests-Runner.app/Info.plist": "<plist/>\n",
     });
     let currentZip = badZip;
 
@@ -323,13 +324,13 @@ describe("iOS Simulator GitHub Release asset downloader & SHA256SUMS verificatio
     });
 
     const homeDir = makeTempDir("tea-release-extract-");
-    // 1. Missing .xctestrun fails cleanly and leaves no temp artifacts
+    // 1. Missing TeaHelperUITests-Runner.app fails cleanly and leaves no temp artifacts
     await expect(
       downloadAndExtractSimulatorRelease({
         homeDir,
         env: { TEA_RELEASE_BASE_URL: baseUrl },
       }),
-    ).rejects.toThrow(/missing Build\/Products\/\*\.xctestrun/);
+    ).rejects.toThrow(/missing TeaHelperUITests-Runner\.app/);
     const parentDir = path.dirname(resolvePrebuiltSimulatorReleaseDir(homeDir, version));
     expect(fs.readdirSync(parentDir)).toEqual([]);
 
@@ -383,6 +384,7 @@ describe("iOS Simulator GitHub Release asset downloader & SHA256SUMS verificatio
     });
     const cleanZip = buildStoreZip({
       "Build/Products/TeaHelper.xctestrun": "<plist/>\n",
+      "Build/Products/Debug-iphonesimulator/TeaHelperUITests-Runner.app/Info.plist": "<plist/>\n",
     });
     let activeZip = traversalZip;
 
@@ -424,7 +426,10 @@ describe("iOS Simulator GitHub Release asset downloader & SHA256SUMS verificatio
         platform: "darwin",
         execFile: async (_file, args) => {
           const destDir = args[args.length - 1]!;
-          fs.mkdirSync(path.join(destDir, "Build", "Products"), { recursive: true });
+          fs.mkdirSync(
+            path.join(destDir, "Build", "Products", "Debug-iphonesimulator", "TeaHelperUITests-Runner.app"),
+            { recursive: true },
+          );
           fs.writeFileSync(path.join(destDir, "Build", "Products", "TeaHelper.xctestrun"), "<plist/>");
           fs.symlinkSync("/etc/hosts", path.join(destDir, "Build", "Products", "evil-link"));
           return { success: true, stdout: "", stderr: "" };

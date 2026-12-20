@@ -14,7 +14,7 @@ import {
 } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { SERVER_INSTRUCTIONS, buildApiReference } from "../src/guidance.js";
-import { JevService } from "../src/jev/service.js";
+import type { JevService } from "../src/jev/service.js";
 import { SERVER_INFO } from "../src/mcp.js";
 import { filterAppsByQuery } from "../src/reply.js";
 import { TeaServer } from "../src/server.js";

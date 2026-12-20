@@ -1,35 +1,105 @@
 import { randomBytes } from "node:crypto";
-import {
-  appendFileSync,
-  mkdirSync,
-  realpathSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, realpathSync, rmSync, statSync } from "node:fs";
+import { appendFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { TeaError } from "./errors.js";
+import type { MethodTraceType } from "./protocol/method-specs.js";
+import type { TargetPlatform } from "./protocol/schemas.js";
+import type { EventKind } from "./timeline.js";
 
-export type RunTraceEntryType =
-  | "session_start"
-  | "run_code_start"
-  | "action"
-  | "observe"
-  | "vision"
-  | "map"
-  | "event"
-  | "run_code_end"
-  | "tool"
-  | "session_end";
-
-export interface RunTraceEntry {
-  type: RunTraceEntryType;
-  [key: string]: unknown;
+export interface SessionStartTraceEntry {
+  readonly type: "session_start";
+  readonly session_id: string;
+  readonly goal: string;
+  readonly platform?: TargetPlatform;
+  readonly device?: string;
+  readonly app?: string | null;
+  readonly page?: string | null;
+  readonly vision_config_status?: string;
+  readonly vision_config_missing?: readonly string[];
+  readonly vision_config_invalid?: readonly string[];
+  readonly hardware_keyboard_connected?: boolean | null;
+  readonly replaced_run_dir?: string;
+  readonly warnings?: readonly string[];
 }
 
+export interface RunCodeStartTraceEntry {
+  readonly type: "run_code_start";
+  readonly run_code_id: number;
+  readonly description: string;
+  readonly timeout_ms: number;
+  readonly code: string;
+}
+
+export interface MethodTraceEntry {
+  readonly type: MethodTraceType;
+  readonly run_code_id?: number;
+  readonly op: string;
+  readonly args?: unknown;
+  readonly app?: string | null;
+  readonly page?: string | null;
+  readonly ok: boolean;
+  readonly duration_ms: number;
+  readonly shot?: string;
+  readonly tree?: string;
+  readonly delayed_ms?: number;
+  readonly queue_wait_ms?: number;
+  readonly warning?: string;
+  readonly result?: unknown;
+  readonly error_code?: string;
+  readonly error_msg?: string;
+}
+
+export interface DeviceEventTraceEntry {
+  readonly type: "event";
+  readonly run_code_id?: number;
+  readonly event_epoch_ms: number;
+  readonly kind: EventKind;
+  readonly pkg: string | null;
+  readonly component: string | null;
+  readonly detail: string;
+  readonly log?: string;
+}
+
+export interface RunCodeEndTraceEntry {
+  readonly type: "run_code_end";
+  readonly run_code_id: number;
+  readonly ok: boolean;
+  readonly duration_ms: number;
+  readonly repl_state: "preserved" | "cleared";
+  readonly inspected_text?: readonly string[];
+  readonly inspected_images?: readonly string[];
+  readonly reminders?: readonly string[];
+  readonly error?: string;
+}
+
+export interface ToolTraceEntry {
+  readonly type: "tool";
+  readonly op: string;
+  readonly ok: boolean;
+  readonly platform?: TargetPlatform;
+  readonly requested_platform?: TargetPlatform;
+}
+
+export interface SessionEndTraceEntry {
+  readonly type: "session_end";
+  readonly reason: string;
+  readonly note?: string;
+}
+
+export type RunTraceEntry =
+  | SessionStartTraceEntry
+  | RunCodeStartTraceEntry
+  | MethodTraceEntry
+  | DeviceEventTraceEntry
+  | RunCodeEndTraceEntry
+  | ToolTraceEntry
+  | SessionEndTraceEntry;
+
 export interface SavedRunFile {
-  absPath: string;
-  relPath: string;
-  runRelPath: string;
+  readonly absPath: string;
+  readonly relPath: string;
+  readonly runRelPath: string;
 }
 
 function localDateString(date: Date): string {
@@ -37,10 +107,7 @@ function localDateString(date: Date): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
-export function formatLocalIsoTimestamp(
-  date: Date = new Date(),
-  includeMs = false,
-): string {
+export function formatLocalIsoTimestamp(date: Date = new Date(), includeMs = false): string {
   const pad = (n: number, len = 2) => String(n).padStart(len, "0");
   const msPart = includeMs ? `.${pad(date.getMilliseconds(), 3)}` : "";
   return (
@@ -51,6 +118,17 @@ export function formatLocalIsoTimestamp(
 
 function randomHex5Bytes(): string {
   return randomBytes(5).toString("hex");
+}
+
+function sanitizeTag(raw: string, fallback: string): string {
+  return raw.replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || fallback;
+}
+
+function resolveShotExtension(format: string): "png" | "webp" | "jpg" {
+  const lower = format.toLowerCase();
+  if (lower === "png") return "png";
+  if (lower === "webp") return "webp";
+  return "jpg";
 }
 
 export class RunDir {
@@ -65,6 +143,8 @@ export class RunDir {
   private crashSeq = 0;
   private anrSeq = 0;
   private watchdogSeq = 0;
+  private writeQueue: Promise<void> = Promise.resolve();
+  private readonly writeErrors: unknown[] = [];
 
   private constructor(workspaceRoot: string, relative: string) {
     this.workspaceRoot = workspaceRoot;
@@ -80,15 +160,26 @@ export class RunDir {
 
   static resolveRoot(rawPath: string): string {
     if (!path.isAbsolute(rawPath)) {
-      throw new Error(`workspace_root must be an existing absolute directory: ${rawPath}`);
+      throw TeaError.failure(
+        "invalid_argument",
+        `workspace_root must be an existing absolute directory: ${rawPath}`,
+      );
     }
     try {
       if (!statSync(rawPath).isDirectory()) {
-        throw new Error(`workspace_root must be an existing absolute directory: ${rawPath}`);
+        throw TeaError.failure(
+          "invalid_argument",
+          `workspace_root must be an existing absolute directory: ${rawPath}`,
+        );
       }
       return realpathSync(rawPath);
-    } catch {
-      throw new Error(`workspace_root must be an existing absolute directory: ${rawPath}`);
+    } catch (err) {
+      if (err instanceof TeaError) throw err;
+      throw TeaError.failure(
+        "invalid_argument",
+        `workspace_root must be an existing absolute directory: ${rawPath}`,
+        { cause: err },
+      );
     }
   }
 
@@ -101,7 +192,7 @@ export class RunDir {
     const runsDir = path.join(resolvedRoot, "runs");
     mkdirSync(runsDir, { recursive: true });
     if (realpathSync(runsDir) !== runsDir) {
-      throw new Error("runs/ must be a directory in workspace_root");
+      throw TeaError.failure("invalid_argument", "runs/ must be a directory in workspace_root");
     }
 
     const dateStr = localDateString(date);
@@ -122,7 +213,7 @@ export class RunDir {
       }
     }
     if (!relative) {
-      throw new Error("Could not allocate unique run directory.");
+      throw TeaError.command("Could not allocate unique run directory.");
     }
 
     const run = new RunDir(resolvedRoot, relative);
@@ -134,10 +225,11 @@ export class RunDir {
       try {
         rmSync(run.absPath(), { recursive: true, force: true });
       } catch {
-        // Ignore rollback cleanup failure
+        // Best-effort rollback of freshly created run directory.
       }
-      throw new Error(
+      throw TeaError.command(
         `Cannot initialize ${run.relative} subdirectories: ${err instanceof Error ? err.message : String(err)}`,
+        { cause: err },
       );
     }
     return run;
@@ -190,17 +282,39 @@ export class RunDir {
     ].join("\n");
   }
 
+  private enqueueWrite(op: () => Promise<void>): void {
+    this.writeQueue = this.writeQueue.then(op).catch((err: unknown) => {
+      this.writeErrors.push(err);
+    });
+  }
+
+  /** Waits for all queued async file writes to settle without consuming/throwing unrelated errors. */
+  async waitForWrites(): Promise<void> {
+    let snapshot: Promise<void>;
+    do {
+      snapshot = this.writeQueue;
+      await snapshot;
+    } while (snapshot !== this.writeQueue);
+  }
+
+  /** Waits for all queued async file writes to settle and surfaces any write errors. */
+  async flush(): Promise<void> {
+    await this.waitForWrites();
+
+    if (this.writeErrors.length > 0) {
+      const errors = this.writeErrors.splice(0);
+      if (errors.length === 1) throw errors[0];
+      throw new AggregateError(errors, `Failed to flush ${errors.length} run directory write(s).`);
+    }
+  }
+
   saveShot(bytes: Uint8Array, format: string, tag: string): SavedRunFile {
     this.shotSeq += 1;
-    const safeTag =
-      tag
-        .replace(/[^A-Za-z0-9_-]+/g, "-")
-        .replace(/^-+|-+$/g, "") || "shot";
-    const ext = format.toLowerCase() === "png" ? "png" : "jpg";
+    const safeTag = sanitizeTag(tag, "shot");
+    const ext = resolveShotExtension(format);
     const fileName = `${String(this.shotSeq).padStart(4, "0")}-${safeTag}.${ext}`;
-    mkdirSync(this.shotsPath(), { recursive: true });
     const absPath = path.join(this.shotsPath(), fileName);
-    writeFileSync(absPath, bytes);
+    this.enqueueWrite(() => writeFile(absPath, bytes));
     return {
       absPath,
       relPath: path.posix.join(this.relative, "shots", fileName),
@@ -210,14 +324,10 @@ export class RunDir {
 
   saveTree(content: string, tag = "uitree"): SavedRunFile {
     this.treeSeq += 1;
-    const safeTag =
-      tag
-        .replace(/[^A-Za-z0-9_-]+/g, "-")
-        .replace(/^-+|-+$/g, "") || "uitree";
+    const safeTag = sanitizeTag(tag, "uitree");
     const fileName = `${String(this.treeSeq).padStart(4, "0")}-${safeTag}.txt`;
-    mkdirSync(this.treesPath(), { recursive: true });
     const absPath = path.join(this.treesPath(), fileName);
-    writeFileSync(absPath, content, "utf8");
+    this.enqueueWrite(() => writeFile(absPath, content, "utf8"));
     return {
       absPath,
       relPath: path.posix.join(this.relative, "trees", fileName),
@@ -226,7 +336,6 @@ export class RunDir {
   }
 
   private allocateLogFile(prefix: string, seq: number): SavedRunFile {
-    mkdirSync(this.logsPath(), { recursive: true });
     const fileName = `${prefix}-${String(seq).padStart(4, "0")}.log`;
     return {
       absPath: path.join(this.logsPath(), fileName),
@@ -238,35 +347,36 @@ export class RunDir {
   saveCrashLog(content: string): SavedRunFile {
     this.crashSeq += 1;
     const paths = this.allocateLogFile("crash", this.crashSeq);
-    writeFileSync(paths.absPath, content, "utf8");
+    this.enqueueWrite(() => writeFile(paths.absPath, content, "utf8"));
     return paths;
   }
 
   saveAnrLog(content: string): SavedRunFile {
     this.anrSeq += 1;
     const paths = this.allocateLogFile("anr", this.anrSeq);
-    writeFileSync(paths.absPath, content, "utf8");
+    this.enqueueWrite(() => writeFile(paths.absPath, content, "utf8"));
     return paths;
   }
 
   saveWatchdogLog(content: string): SavedRunFile {
     this.watchdogSeq += 1;
     const paths = this.allocateLogFile("watchdog", this.watchdogSeq);
-    writeFileSync(paths.absPath, content, "utf8");
+    this.enqueueWrite(() => writeFile(paths.absPath, content, "utf8"));
     return paths;
   }
 
   appendTrace(entry: RunTraceEntry): void {
-    this.traceSeq += 1;
+    const nextSeq = this.traceSeq + 1;
     const now = Date.now();
     const elapsedMs = Math.max(0, now - this.startedAtMs);
     const record = {
-      seq: this.traceSeq,
+      ...entry,
+      seq: nextSeq,
       ts: formatLocalIsoTimestamp(new Date(now), true),
       elapsed_ms: elapsedMs,
-      ...entry,
     };
-    mkdirSync(this.absPath(), { recursive: true });
-    appendFileSync(this.tracePath(), `${JSON.stringify(record)}\n`, "utf8");
+    const line = `${JSON.stringify(record)}\n`;
+    this.traceSeq = nextSeq;
+    this.enqueueWrite(() => appendFile(this.tracePath(), line, "utf8"));
   }
 }

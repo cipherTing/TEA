@@ -1,41 +1,15 @@
+import { createScopedTimeout } from "../abort.js";
 import { foregroundField } from "../device/types.js";
+import { normalizeFailureCode } from "../errors.js";
 import { describeCriteria, extractSelector } from "../params.js";
-import type { RunTraceEntry } from "../run-dir.js";
+import { getMethodSpec } from "../protocol/method-specs.js";
+import type { MethodTraceEntry } from "../run-dir.js";
 import type { Session } from "../session.js";
-import {
-  TimelineCallOp,
-  formatDurationSec,
-  mergeAndDedupe,
-} from "../timeline.js";
-import type { KernelRunScope } from "./scope.js";
-import {
-  TraceCallContext,
-  formatUiTreeThrottleDelay,
-  sanitizeTraceValue,
-  traceTypeForMethod,
-} from "./types.js";
+import { formatDurationSec, mergeAndDedupe } from "../timeline.js";
+import type { KernelRunScope, TraceCallContext } from "./scope.js";
+import { formatUiTreeThrottleDelay, sanitizeTraceValue } from "./types.js";
 
-export const TIMELINE_EXCLUDED_METHODS = new Set([
-  "getCapabilities",
-  "listApps",
-  "sleep",
-  "map.overview",
-  "map.inspect",
-  "map.route",
-]);
-
-export const ACTION_METHODS = new Set([
-  "openApp",
-  "closeApp",
-  "openUrl",
-  "click",
-  "typeText",
-  "setClipboard",
-  "scroll",
-  "swipe",
-  "drag",
-  "pressKey",
-]);
+const FINALIZE_TIMEOUT_MS = 5_000;
 
 const RAW_SELECTOR_LABELS: ReadonlyArray<readonly [string, string]> = [
   ["matchText", "text"],
@@ -86,7 +60,7 @@ function formatTargetFallback(target: unknown): string {
   return "?";
 }
 
-export function buildFallbackActionLabel(method: string, args: readonly unknown[]): string {
+function buildFallbackActionLabel(method: string, args: readonly unknown[]): string {
   const first = args[0];
   const second = args[1];
 
@@ -121,14 +95,13 @@ export function buildFallbackActionLabel(method: string, args: readonly unknown[
     return typeof first === "string" ? `${method}(${first})` : `${method}()`;
   }
   if (method === "pressKey") {
+    const countVal =
+      second && typeof second === "object" && !Array.isArray(second)
+        ? (second as Record<string, unknown>).count
+        : undefined;
     const count =
-      second &&
-      typeof second === "object" &&
-      !Array.isArray(second) &&
-      typeof (second as Record<string, unknown>).count === "number" &&
-      Number.isInteger((second as Record<string, unknown>).count) &&
-      ((second as Record<string, unknown>).count as number) > 1
-        ? `, count=${String((second as Record<string, unknown>).count)}`
+      typeof countVal === "number" && Number.isInteger(countVal) && countVal > 1
+        ? `, count=${String(countVal)}`
         : "";
     return typeof first === "string" ? `${method}(${first}${count})` : `${method}()`;
   }
@@ -159,13 +132,13 @@ export function buildFallbackActionLabel(method: string, args: readonly unknown[
   return `${method}()`;
 }
 
-export function appendMethodTrace(
+function appendMethodTrace(
   session: Session | null,
   scope: KernelRunScope | null,
-  entry: RunTraceEntry,
+  entry: MethodTraceEntry,
 ): void {
   if (!session || session.closed) return;
-  if (scope && scope.ended) return;
+  if (scope?.ended) return;
   const runCodeId = scope ? scope.runCodeId : session.activeRunCodeId;
   session.runDir.appendTrace({
     ...entry,
@@ -199,9 +172,12 @@ export function recordCallOutcome(opts: {
     errorCode,
     errorMsg,
   } = opts;
+  const spec = getMethodSpec(method);
+  const traceType = spec?.traceType ?? "action";
+
   if (boundSession && !boundSession.closed) {
     appendMethodTrace(boundSession, scope, {
-      type: traceTypeForMethod(method),
+      type: traceType,
       op: method,
       args:
         traceCtx.args !== undefined
@@ -225,41 +201,52 @@ export function recordCallOutcome(opts: {
       ...(!ok && errorMsg !== undefined ? { error_msg: errorMsg } : {}),
     });
   }
-  if (scope && !TIMELINE_EXCLUDED_METHODS.has(method)) {
-    if (ACTION_METHODS.has(method)) {
+
+  if (!scope || !spec || spec.category === "excluded") return;
+
+  if (spec.category === "action") {
+    const label = traceCtx.actionLabel ?? buildFallbackActionLabel(method, args);
+    if (ok) {
       scope.calls.push({
         kind: "action",
         hostEpochMs,
         orderSeq,
-        label: traceCtx.actionLabel ?? buildFallbackActionLabel(method, args),
-        ok,
-        ...(ok
-          ? traceCtx.actionWarning !== undefined
-            ? { warning: traceCtx.actionWarning }
-            : {}
-          : { errorCode: errorCode ?? "error" }),
+        label,
+        ok: true,
+        ...(traceCtx.actionWarning !== undefined ? { warning: traceCtx.actionWarning } : {}),
         durationMs,
       });
     } else {
-      const delaySuffix =
-        !ok && traceCtx.delayedMs && traceCtx.delayedMs > 0
-          ? ` (${formatUiTreeThrottleDelay(traceCtx.delayedMs)})`
-          : "";
       scope.calls.push({
-        kind: "call",
+        kind: "action",
         hostEpochMs,
         orderSeq,
-        op: method as TimelineCallOp,
-        detail: ok
-          ? (traceCtx.callSummary ?? "ok")
-          : `error ${errorCode ?? "error"} ${formatDurationSec(durationMs)}${delaySuffix}`,
+        label,
+        ok: false,
+        errorCode: normalizeFailureCode(errorCode ?? "command_failed"),
         durationMs,
-        ...(ok && traceCtx.readinessTiming !== undefined
-          ? { readinessTiming: traceCtx.readinessTiming }
-          : {}),
       });
     }
+    return;
   }
+
+  const delaySuffix =
+    !ok && traceCtx.delayedMs && traceCtx.delayedMs > 0
+      ? ` (${formatUiTreeThrottleDelay(traceCtx.delayedMs)})`
+      : "";
+  scope.calls.push({
+    kind: "call",
+    hostEpochMs,
+    orderSeq,
+    op: spec.name,
+    detail: ok
+      ? (traceCtx.callSummary ?? "ok")
+      : `error ${errorCode ?? "command_failed"} ${formatDurationSec(durationMs)}${delaySuffix}`,
+    durationMs,
+    ...(ok && traceCtx.readinessTiming !== undefined
+      ? { readinessTiming: traceCtx.readinessTiming }
+      : {}),
+  });
 }
 
 export function flushInFlightAsAborted(
@@ -290,12 +277,12 @@ export function flushInFlightAsAborted(
 
 export async function finalizeRun(
   scope: KernelRunScope,
-  opts?: { timedOut?: boolean; cancelled?: boolean },
+  opts?: { timedOut?: boolean; cancelled?: boolean; timeoutMs?: number },
 ): Promise<void> {
   const session = scope.session;
   if (!session || session.closed) return;
 
-  const collect = () => {
+  const collect = (): void => {
     const { events: rawSince } = session.timeline.since(scope.startCursor);
     const { events } = mergeAndDedupe(rawSince, session.currentPage, session.observedPages);
     scope.collectCriticalFrom(events);
@@ -315,12 +302,31 @@ export async function finalizeRun(
     return;
   }
 
+  // Bound finalizeRun with createScopedTimeout so a wedged device op or
+  // pollCrashes can NEVER deadlock ReplManager.runChain (P0-4).
+  const timeoutBudget = createScopedTimeout(
+    opts?.timeoutMs ?? FINALIZE_TIMEOUT_MS,
+    scope.externalCancelSignal,
+  );
   const skipUiSignals = Boolean(opts?.timedOut);
-  await session.serialize(async () => {
-    if (session.closed || scope.externalCancelSignal?.aborted) return;
-    await session
-      .pollDeviceEvents(session.currentPage, scope.runCodeId, { skipUiSignals })
-      .catch(() => {});
+  try {
+    await session.serialize(async () => {
+      if (session.closed || timeoutBudget.signal.aborted) return;
+      try {
+        await session.pollDeviceEvents(session.currentPage, scope.runCodeId, { skipUiSignals });
+      } catch (err) {
+        if (!timeoutBudget.signal.aborted && !session.closed) {
+          session.recordPollWarning("finalizeRun.pollDeviceEvents", err);
+        }
+      }
+      collect();
+    }, timeoutBudget.signal);
+  } catch (err) {
+    if (!timeoutBudget.signal.aborted && !session.closed) {
+      session.recordPollWarning("finalizeRun", err);
+    }
     collect();
-  }, scope.externalCancelSignal);
+  } finally {
+    timeoutBudget.dispose();
+  }
 }
