@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { combineAbortSignals } from "../../abort.js";
 import {
   type ExecFileFn,
@@ -14,6 +15,29 @@ import { DeviceError, redactHomePath } from "../types.js";
 export const DEFAULT_GITHUB_RELEASE_BASE_URL_PREFIX =
   "https://github.com/cipherTing/TEA/releases/download";
 export const SHA256SUMS_FILENAME = "SHA256SUMS.txt";
+export const BUNDLED_SIMULATOR_ZIP_FILENAME = "tea-ios-helper-simulator.zip";
+
+function mcpPackageRoot(): string {
+  return path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+}
+
+/**
+ * Locates the prebuilt iOS Simulator helper archive bundled inside the `tea-mcp`
+ * npm package (`mcp_server/ios-helper/tea-ios-helper-simulator.zip`), or returns
+ * `null` when running from an unstaged source checkout.
+ */
+export function resolveBundledSimulatorZip(opts?: {
+  packageDir?: string;
+  exists?: (filePath: string) => boolean;
+}): string | null {
+  const candidate = path.join(
+    opts?.packageDir ?? mcpPackageRoot(),
+    "ios-helper",
+    BUNDLED_SIMULATOR_ZIP_FILENAME,
+  );
+  const check = opts?.exists ?? existsSync;
+  return check(candidate) ? candidate : null;
+}
 
 const DEFAULT_CHECKSUM_TIMEOUT_MS = 30_000;
 const DEFAULT_ARCHIVE_TIMEOUT_MS = 5 * 60_000;
@@ -371,6 +395,92 @@ async function findExtractedXctestrun(rootDir: string): Promise<string | null> {
     if (st?.isFile()) return name;
   }
   return null;
+}
+
+export interface ExtractBundledSimulatorZipOptions {
+  zipPath: string;
+  homeDir?: string;
+  version?: string;
+  targetDir?: string;
+  execFile?: ExecFileFn;
+  platform?: NodeJS.Platform;
+  extractTimeoutMs?: number;
+  signal?: AbortSignal;
+  log?: (line: string) => void;
+}
+
+export interface ExtractedSimulatorArchive {
+  xctestrunPath: string;
+  cacheDir: string;
+  productsDir: string;
+  version: string;
+}
+
+/**
+ * Safely extracts a local bundled `tea-ios-helper-simulator.zip` into the target
+ * simulator cache directory with zero network access, enforcing ZIP path/symlink checks.
+ */
+export async function extractBundledSimulatorZip(
+  opts: ExtractBundledSimulatorZipOptions,
+): Promise<ExtractedSimulatorArchive> {
+  const homeDir = opts.homeDir ?? os.homedir();
+  const version = normalizeReleaseVersion(opts.version);
+  const execFileFn = opts.execFile ?? defaultExecFile;
+  const log = opts.log ?? (() => {});
+  const targetDir = opts.targetDir ?? resolvePrebuiltSimulatorReleaseDir(homeDir, version);
+  const parentDir = path.dirname(targetDir);
+  const redactedTarget = redactHomePath(targetDir, homeDir);
+  const redactedZip = redactHomePath(opts.zipPath, homeDir);
+
+  await fsp.mkdir(parentDir, { recursive: true });
+  const tmpExtractDir = path.join(parentDir, `.simulator.bundled-${randomUUID()}`);
+  let extractMovedToTarget = false;
+
+  try {
+    log(`Extracting bundled ${redactedZip} to ${redactedTarget}...`);
+    await fsp.mkdir(tmpExtractDir, { recursive: true });
+    await extractSimulatorZip(opts.zipPath, tmpExtractDir, homeDir, {
+      execFile: execFileFn,
+      platform: opts.platform,
+      signal: opts.signal,
+      timeoutMs: opts.extractTimeoutMs,
+    });
+
+    const productsRelDir = path.join(tmpExtractDir, "Build", "Products");
+    const xctestrunFileName = await findExtractedXctestrun(tmpExtractDir);
+    const releaseRunnerDir = path.join(productsRelDir, "Release-iphonesimulator", "TeaHelperUITests-Runner.app");
+    const debugRunnerDir = path.join(productsRelDir, "Debug-iphonesimulator", "TeaHelperUITests-Runner.app");
+    const hasRunnerApp =
+      Boolean(await fsp.stat(releaseRunnerDir).then((s) => s.isDirectory()).catch(() => false)) ||
+      Boolean(await fsp.stat(debugRunnerDir).then((s) => s.isDirectory()).catch(() => false));
+    if (!hasRunnerApp) {
+      throw DeviceError.command(
+        `Bundled archive ${redactedZip} is missing TeaHelperUITests-Runner.app after extraction.`,
+      );
+    }
+
+    try {
+      await fsp.rm(targetDir, { recursive: true, force: true });
+      await fsp.rename(tmpExtractDir, targetDir);
+      extractMovedToTarget = true;
+    } catch (err) {
+      throw DeviceError.command(
+        `Failed to install extracted simulator helper into ${redactedTarget}: ${redactInText(err instanceof Error ? err.message : String(err), homeDir)}`,
+      );
+    }
+
+    const productsDir = path.join(targetDir, "Build", "Products");
+    return {
+      xctestrunPath: xctestrunFileName ? path.join(productsDir, xctestrunFileName) : "",
+      cacheDir: targetDir,
+      productsDir,
+      version,
+    };
+  } finally {
+    if (!extractMovedToTarget) {
+      await fsp.rm(tmpExtractDir, { recursive: true, force: true }).catch(() => {});
+    }
+  }
 }
 
 export interface DownloadSimulatorReleaseOptions {

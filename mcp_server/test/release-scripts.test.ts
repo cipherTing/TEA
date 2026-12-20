@@ -261,6 +261,28 @@ describe("release-utils.mjs release invariants", () => {
         'src="docs/assets/banner-zh-light.svg"',
       );
 
+      // When iosSimulatorZipPath is passed, stageNpmPackageAssets bundles it under mcp_server/ios-helper/tea-ios-helper-simulator.zip
+      const resWithIos = stageNpmPackageAssets({
+        repoRoot: repoDir,
+        apkPath,
+        metadataPath,
+        iosSimulatorZipPath: iosZipPath,
+        expectedVersion: "0.1.0",
+        expectedVersionCode: 100,
+      });
+      expect(resWithIos.stagedIosSimulatorZip).toBe(
+        path.join(repoDir, "mcp_server", "ios-helper", "tea-ios-helper-simulator.zip"),
+      );
+      expect(fs.existsSync(resWithIos.stagedIosSimulatorZip!)).toBe(true);
+      const stagedWithIosFiles = collectFiles(path.join(repoDir, "mcp_server"));
+      expect(stagedWithIosFiles).toEqual([
+        "LICENSE",
+        "README.md",
+        "apks/app-release.apk",
+        "apks/output-metadata.json",
+        "ios-helper/tea-ios-helper-simulator.zip",
+      ]);
+
       // Rejects APK metadata version mismatch against target release version/versionCode
       expect(() =>
         stageNpmPackageAssets({

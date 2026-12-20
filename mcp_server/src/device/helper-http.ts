@@ -1,7 +1,7 @@
 import { combineAbortSignals, currentAbortSignal, isAbortLikeError } from "../abort.js";
 import { failureSummary } from "../failure.js";
 import { parseJsonObject } from "./process.js";
-import { DeviceError, DeviceOp, DisplayMetrics, Frame, TransientWaitResult, TreeCaptureOptions } from "./types.js";
+import { DeviceError, DeviceOp, Frame, TransientWaitResult, TreeCaptureOptions } from "./types.js";
 
 const BEST_EFFORT_LANDING_TIMEOUT_MS = 2_000;
 
@@ -33,10 +33,8 @@ export function buildTreeEndpoint(
 
 export function opPath(op: DeviceOp): string {
   switch (op) {
-    case "find_elements":
-      return "/find_elements";
-    case "resolve_ref":
-      return "/resolve_ref";
+    case "resolve_target":
+      return "/resolve_target";
     case "click_element":
       return "/click_element";
     case "click_screen":
@@ -56,21 +54,6 @@ export function opPath(op: DeviceOp): string {
   }
 }
 
-export function parsePositiveIntHeader(response: Response, name: string): number | null {
-  const raw = response.headers.get(name);
-  if (!raw) return null;
-  const trimmed = raw.trim();
-  if (!/^\d+$/.test(trimmed)) return null;
-  const n = Number.parseInt(trimmed, 10);
-  return Number.isFinite(n) && n > 0 ? n : null;
-}
-
-export function parseDisplayMetricsHeaders(response: Response): DisplayMetrics | null {
-  const width = parsePositiveIntHeader(response, "X-Tea-Width");
-  const height = parsePositiveIntHeader(response, "X-Tea-Height");
-  return width !== null && height !== null ? { width, height } : null;
-}
-
 export function computePerformBudgetMs(
   body: Record<string, unknown>,
   minBudgetMs = 6000,
@@ -87,7 +70,18 @@ export function computePerformBudgetMs(
         ? Math.max(0, body.duration)
         : 0;
   const duration = Math.min(rawDuration, 10_000);
-  return Math.max(wait + duration + 3000, minBudgetMs);
+  const rawHoldStart =
+    typeof body.hold_start_ms === "number" && Number.isFinite(body.hold_start_ms)
+      ? Math.max(0, body.hold_start_ms)
+      : 0;
+  const rawHoldEnd =
+    typeof body.hold_end_ms === "number" && Number.isFinite(body.hold_end_ms)
+      ? Math.max(0, body.hold_end_ms)
+      : body.hold_end === true
+        ? 250
+        : 0;
+  const hold = Math.min(rawHoldStart, 5_000) + Math.min(rawHoldEnd, 2_000);
+  return Math.max(wait + duration + hold + 3000, minBudgetMs);
 }
 
 export function parseScreenshotResponse(
@@ -119,6 +113,50 @@ export function parseScreenshotResponse(
   };
 }
 
+export function formatFetchErrorDetail(err: unknown): string {
+  if (!(err instanceof Error)) return String(err);
+  const baseMsg = err.message || err.name || "fetch failed";
+  const parts: string[] = [];
+  let cur: unknown = (err as Error & { cause?: unknown }).cause;
+  let depth = 0;
+  while (cur !== undefined && cur !== null && depth < 4) {
+    depth += 1;
+    if (cur instanceof AggregateError && Array.isArray(cur.errors) && cur.errors.length > 0 && !cur.message) {
+      cur = cur.errors[0];
+      continue;
+    }
+    if (cur instanceof Error) {
+      const code = typeof (cur as NodeJS.ErrnoException).code === "string"
+        ? (cur as NodeJS.ErrnoException).code!.trim()
+        : "";
+      const cmsg = cur.message?.trim() ?? "";
+      const entry = code && cmsg
+        ? cmsg.includes(code)
+          ? cmsg
+          : `${code}: ${cmsg}`
+        : code || cmsg;
+      if (entry && entry !== baseMsg && !parts.includes(entry)) {
+        parts.push(entry);
+      }
+      cur = (cur as Error & { cause?: unknown }).cause;
+    } else if (typeof cur === "object") {
+      const rec = cur as Record<string, unknown>;
+      const code = typeof rec.code === "string" ? rec.code.trim() : "";
+      const cmsg = typeof rec.message === "string" ? rec.message.trim() : "";
+      const entry = code && cmsg ? (cmsg.includes(code) ? cmsg : `${code}: ${cmsg}`) : code || cmsg;
+      if (entry && entry !== baseMsg && !parts.includes(entry)) {
+        parts.push(entry);
+      }
+      cur = rec.cause;
+    } else {
+      const s = String(cur).trim();
+      if (s && s !== baseMsg && !parts.includes(s)) parts.push(s);
+      break;
+    }
+  }
+  return parts.length > 0 ? `${baseMsg} [${parts.join(" -> ")}]` : baseMsg;
+}
+
 export function requestError(
   err: unknown,
   endpointPath: string,
@@ -136,7 +174,7 @@ export function requestError(
       `Request ${endpointPath} timed out after ${budgetMs} ms; the device session is retained.`,
     );
   }
-  const msg = err instanceof Error ? err.message : String(err);
+  const msg = formatFetchErrorDetail(err);
   const suffix = extraDetail?.trim() ? ` (${extraDetail.trim()})` : "";
   return DeviceError.unreachable(`Request ${endpointPath} failed: ${msg}${suffix}`);
 }

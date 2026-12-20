@@ -1292,12 +1292,11 @@ describe("IosDeviceProvider", () => {
     }
   });
 
-  it("supports displayMetrics() via GET /ping, provider-owned markActionBoundary on launch() only, and findElements() headers + fallback", async () => {
+  it("supports displayMetrics() via GET /ping, provider-owned markActionBoundary on launch() only, and POST /resolve_target", async () => {
     const h = createHarness();
     const timeline: string[] = [];
     let pingCount = 0;
     let boundaryStatus = 200;
-    let findMode: "headers_match" | "headers_empty" | "fallback_match" = "headers_match";
 
     const origFetch = h.provider["adapter"]["fetchImpl"];
     const customFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
@@ -1338,35 +1337,15 @@ describe("IosDeviceProvider", () => {
       ) {
         timeline.push(`http:POST:${parsed.pathname}`);
       }
-      if (parsed.pathname === "/find_elements") {
-        if (findMode === "headers_match") {
-          return new Response(
-            '[2556x1179 rotation=90]\n- Button label="Buy" [60,600][1119,720]',
-            {
-              status: 200,
-              headers: {
-                "Content-Type": "text/plain; charset=utf-8",
-                "X-Tea-Active-App": "com.example.shop",
-                "X-Tea-Width": "2556",
-                "X-Tea-Height": "1179",
-              },
-            },
-          );
-        }
-        if (findMode === "headers_empty") {
-          return new Response("", {
-            status: 200,
-            headers: {
-              "Content-Type": "text/plain; charset=utf-8",
-              "X-Tea-Active-App": "com.example.shop",
-              "X-Tea-Width": "1179",
-              "X-Tea-Height": "2556",
-            },
-          });
-        }
+      if (parsed.pathname === "/resolve_target") {
+        timeline.push("http:POST:/resolve_target");
         return new Response(
-          '[1179x2556 rotation=0]\n- Button label="Buy" [60,600][1119,720]',
-          { status: 200 },
+          JSON.stringify({
+            ok: true,
+            bounds: { left: 60, top: 600, right: 1119, bottom: 720 },
+            detail: "resolved Buy",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
         );
       }
       return origFetch(input, init);
@@ -1451,27 +1430,15 @@ describe("IosDeviceProvider", () => {
       ).rejects.toMatchObject({ kind: "timeout" });
       expect(timeline).toEqual([]);
 
-      // 3. findElements() headers + 0-match empty body + fallback
-      expect(await provider.findElements(connection, { selector: { label: "Buy" } })).toEqual({
-        matches: '[2556x1179 rotation=90]\n- Button label="Buy" [60,600][1119,720]',
-        page: "com.example.shop",
-        geometry: { width: 2556, height: 1179 },
+      // 3. POST /resolve_target round-trip
+      const resolved = await provider.perform(connection, "resolve_target", {
+        selector: { label: "Buy" },
       });
-
-      findMode = "headers_empty";
-      expect(await provider.findElements(connection, { selector: { label: "Missing" } })).toEqual({
-        matches: "",
-        page: "com.example.shop",
-        geometry: { width: 1179, height: 2556 },
+      expect(JSON.parse(resolved)).toEqual({
+        ok: true,
+        bounds: { left: 60, top: 600, right: 1119, bottom: 720 },
+        detail: "resolved Buy",
       });
-
-      findMode = "fallback_match";
-      const fallback = await provider.findElements(connection, { selector: { label: "Buy" } });
-      expect(fallback).toEqual({
-        matches: '[1179x2556 rotation=0]\n- Button label="Buy" [60,600][1119,720]',
-        geometry: { width: 1179, height: 2556 },
-      });
-      expect("page" in fallback).toBe(false);
     } finally {
       await provider.dispose(connection);
     }

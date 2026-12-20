@@ -19,7 +19,6 @@ internal struct SnapshotContext {
     let activeBundleId: String
     let windows: [IosWindowSnapshot]
     let keyboardVisible: Bool?
-    let truncation: TreeTruncationInfo?
     let axElementsByUid: [String: AnyObject]
 }
 
@@ -264,10 +263,10 @@ internal final class AppAndAlertObserver {
             allWindows.append(contentsOf: appWindows)
         } else {
             let sbPartition: SpringBoardPartition?
-            if let existing = initialSbPartition, sbState.truncation == nil {
+            if let existing = initialSbPartition, !sbState.timedOut {
                 sbPartition = existing
             } else if let sbSnapshot {
-                sbState.truncation = nil
+                sbState.timedOut = false
                 let homeNode = snapshotEngine.convertSnapshot(
                     sbSnapshot,
                     depth: 0,
@@ -308,12 +307,15 @@ internal final class AppAndAlertObserver {
         allWindows.append(contentsOf: systemChromeWindows)
         allWindows = WindowPartitioner.applyWindowFilter(allWindows, filter: windowFilter)
 
-        let truncation = appState.truncation ?? sbState.truncation
-        // C7 guard: never return HTTP 200 empty or all-filtered tree when app conversion timed out without producing any expanded window.
-        // Only treat an all-filtered tree as timed out when the active app conversion itself timed out (not a background SpringBoard chrome timeout).
-        let appTimedOut = appState.truncation?.reason == "timeout"
-        if allWindows.isEmpty || (appTimedOut && allWindows.allSatisfy(\.isFiltered)) {
-            let timedOut = allWindows.isEmpty ? (truncation?.reason == "timeout") : appTimedOut
+        // Never return a partial/half-converted tree or empty response when snapshot conversion times out.
+        if effectiveActive.bundleId != SnapshotPolicy.springboardBundleId && appState.timedOut {
+            throw HelperCommandError(
+                code: .timeout,
+                message: "Timed out converting UI hierarchy snapshot for '\(effectiveActive.bundleId)'."
+            )
+        }
+        if allWindows.isEmpty || (appState.timedOut && allWindows.allSatisfy(\.isFiltered)) {
+            let timedOut = allWindows.isEmpty ? (appState.timedOut || sbState.timedOut) : appState.timedOut
             throw HelperCommandError(
                 code: timedOut ? .timeout : .internalError,
                 message: timedOut
@@ -351,7 +353,6 @@ internal final class AppAndAlertObserver {
             activeBundleId: effectiveActive.bundleId,
             windows: allWindows,
             keyboardVisible: sampledKeyboardVisible,
-            truncation: truncation,
             axElementsByUid: axElements
         )
     }
@@ -532,14 +533,10 @@ internal final class AppAndAlertObserver {
                 continue
             }
 
-            // Respect global node and conversion budgets before issuing another per-window AX IPC,
+            // Respect conversion budget before issuing another per-window AX IPC,
             // while using `continue` so subsequent non-matching windows still emit filtered placeholders.
-            if appState.nodeCount >= SnapshotPolicy.maxTreeNodes {
-                appState.recordTruncation(reason: "nodes")
-                continue
-            }
             if remainingConversionBudgetSec <= 0 {
-                appState.recordTruncation(reason: "timeout")
+                appState.timedOut = true
                 continue
             }
 
@@ -601,7 +598,7 @@ internal final class AppAndAlertObserver {
         }
 
         if results.isEmpty {
-            if appState.truncation?.reason == "timeout" {
+            if appState.timedOut {
                 return []
             }
             var fallbackState = SnapshotEngine.ConversionState()

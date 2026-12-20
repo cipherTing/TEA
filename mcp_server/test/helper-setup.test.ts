@@ -21,6 +21,7 @@ import {
   setupIosDeviceHelper,
   setupIosSimulatorHelper,
 } from "../src/device/setup.js";
+import { defaultExecFile } from "../src/device/process.js";
 import { buildStoreZip } from "./helpers/zip-fixture.js";
 
 const tempDirs: string[] = [];
@@ -300,7 +301,10 @@ describe("Unified 3-platform helper setup engine (Scheme A)", () => {
         homeDir: () => homeDir,
         cwd: () => path.join(tmp, "empty-cwd"),
         arch: () => "arm64",
-        execFile: async (file, args) => {
+        execFile: async (file, args, opts) => {
+          if (file === "ditto" || file === "unzip") {
+            return defaultExecFile(file, args, opts);
+          }
           if (file === "xcrun" && args[0] === "simctl" && args[1] === "list") {
             return { success: true, stdout: bootedJson, stderr: "" };
           }
@@ -374,6 +378,7 @@ describe("Unified 3-platform helper setup engine (Scheme A)", () => {
           ...baseDeps,
           homeDir: () => zeroHome,
           env: () => ({}),
+          resolveBundledSimulatorZip: () => null,
           stat: async (p) => {
             if (p.endsWith("build-simulator.sh")) {
               const err = new Error(`ENOENT: ${p}`) as NodeJS.ErrnoException;
@@ -402,6 +407,39 @@ describe("Unified 3-platform helper setup engine (Scheme A)", () => {
       );
       expect(mockDownload).not.toHaveBeenCalled();
       expect(streamingCalls.map((c) => c.cmd)).toEqual(["xcrun"]);
+
+      // 6. Bundled tea-ios-helper-simulator.zip inside tea-mcp extracts offline with zero GitHub download
+      const bundledHome = path.join(tmp, "bundled-home");
+      const bundledZipPath = path.join(tmp, "tea-ios-helper-simulator.zip");
+      fs.writeFileSync(bundledZipPath, zipBytes);
+      mockDownload.mockClear();
+      streamingCalls.length = 0;
+      const bundledLogs: string[] = [];
+      const bundledRes = await setupIosSimulatorHelper(
+        { log: (l) => bundledLogs.push(l) },
+        {
+          ...baseDeps,
+          homeDir: () => bundledHome,
+          env: () => ({}),
+          resolveBundledSimulatorZip: () => bundledZipPath,
+          stat: async (p) => {
+            if (p.endsWith("build-simulator.sh")) {
+              const err = new Error(`ENOENT: ${p}`) as NodeJS.ErrnoException;
+              err.code = "ENOENT";
+              throw err;
+            }
+            return fs.promises.stat(p);
+          },
+          downloadSimulatorRelease: mockDownload,
+        },
+      );
+      expect(bundledRes.device).toBe("SIM-REL-1");
+      expect(mockDownload).not.toHaveBeenCalled();
+      expect(streamingCalls.map((c) => c.cmd)).toEqual(["xcrun"]);
+      expect(streamingCalls[0]!.args[3]).toContain(
+        path.join("Release-iphonesimulator", "TeaHelperUITests-Runner.app"),
+      );
+      expect(bundledLogs.some((l) => l.includes("Extracting bundled "))).toBe(true);
     } finally {
       await new Promise<void>((resolve) => srv.close(() => resolve()));
     }

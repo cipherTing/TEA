@@ -30,10 +30,10 @@ PY
       return 0
     fi
   fi
-  /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${RUNNER_PLIST}" 2>/dev/null || echo "0.1.3"
+  /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${RUNNER_PLIST}" 2>/dev/null || echo "0.1.4"
 }
 
-HELPER_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${RUNNER_PLIST}" 2>/dev/null || echo "0.1.3")"
+HELPER_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${RUNNER_PLIST}" 2>/dev/null || echo "0.1.4")"
 HOST_ARCH="$(uname -m)"
 XCODE_RAW="$(xcodebuild -version | awk 'NR==1{ver=$2} NR==2{bld=$NF} END{printf "%s-%s", ver, bld}')"
 XCODE_TAG="$(printf '%s' "${XCODE_RAW}" | tr -cs 'A-Za-z0-9._-' '-' | sed 's/^-//; s/-$//')"

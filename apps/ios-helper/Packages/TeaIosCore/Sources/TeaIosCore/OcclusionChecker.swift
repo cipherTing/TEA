@@ -1,7 +1,7 @@
 import Foundation
 
 /// Single-element live attribute probe returned by Apple AX `attributesForElement:`
-/// (`[VisiblePoint, IsVisible, WindowContextId, Frame, IsValid]`, 3–19 ms).
+/// (`[VisiblePoint, IsVisible, WindowContextId, Frame, IsValid, ElementType, Label, Identifier]`).
 public struct ElementProbeResult: Equatable, Sendable {
     public let isValid: Bool
     public let isVisible: Bool?
@@ -9,6 +9,9 @@ public struct ElementProbeResult: Equatable, Sendable {
     public let framePt: IosRectPt
     public let pid: Int32
     public let windowContextID: Int64
+    public let normalizedType: String?
+    public let label: String?
+    public let identifier: String?
 
     public init(
         isValid: Bool,
@@ -16,7 +19,10 @@ public struct ElementProbeResult: Equatable, Sendable {
         visiblePointPt: IosPointPt?,
         framePt: IosRectPt,
         pid: Int32 = 0,
-        windowContextID: Int64 = 0
+        windowContextID: Int64 = 0,
+        normalizedType: String? = nil,
+        label: String? = nil,
+        identifier: String? = nil
     ) {
         self.isValid = isValid
         self.isVisible = isVisible
@@ -24,6 +30,9 @@ public struct ElementProbeResult: Equatable, Sendable {
         self.framePt = framePt
         self.pid = pid
         self.windowContextID = windowContextID
+        self.normalizedType = normalizedType
+        self.label = label
+        self.identifier = identifier
     }
 }
 

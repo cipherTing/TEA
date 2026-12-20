@@ -7,7 +7,6 @@ import {
 import { type ApkVersionInfo, apkVersionInfo, resolveAdb, resolveApk } from "./android-config.js";
 import { type PressKey, validateOpenUrl } from "../params.js";
 import { AppInfo } from "../reply.js";
-import { parseCompactTreeDimensions } from "../text.js";
 import { TimelineEvent, simpleTimelineEvent } from "../timeline.js";
 import {
   AndroidUserInputMonitor,
@@ -32,7 +31,6 @@ import {
   buildTreeEndpoint,
   computePerformBudgetMs,
   opPath,
-  parseDisplayMetricsHeaders,
   parseScreenshotResponse,
   parseTransientWaitResult,
   requestError,
@@ -52,7 +50,6 @@ import {
   DeviceProvider,
   DisplayMetrics,
   EnvBaseline,
-  FindElementsCaptureResult,
   Frame,
   PlatformCapabilities,
   PrepareResult,
@@ -319,7 +316,7 @@ export class AndroidProvider implements DeviceProvider {
       supportedKeys: ["home", "enter", "backspace", "paste", "back", "recents", "notifications"],
       supportsAppEntry: true,
       supportsInputAppend: true,
-      supportsElementRef: false,
+      supportsElementRef: true,
     };
   }
 
@@ -389,6 +386,16 @@ export class AndroidProvider implements DeviceProvider {
     return parseAndroidPingMetrics(raw);
   }
 
+  async isHelperReachable(c: Connection, timeoutMs = 1500): Promise<boolean> {
+    try {
+      const raw = await this.requestText(c, "/ping", null, timeoutMs);
+      const parsed = JSON.parse(raw) as { ok?: unknown } | null;
+      return Boolean(parsed && typeof parsed === "object" && parsed.ok === true);
+    } catch {
+      return false;
+    }
+  }
+
   async markActionBoundary(c: Connection): Promise<void> {
     try {
       await this.requestText(c, "/action_boundary", {}, 1500);
@@ -396,29 +403,6 @@ export class AndroidProvider implements DeviceProvider {
       if (currentAbortSignal()?.aborted) throw err;
       // Best-effort: never block host-dispatched adb actions if helper lacks route or blips
     }
-  }
-
-  async findElements(
-    c: Connection,
-    body: Record<string, unknown>,
-  ): Promise<FindElementsCaptureResult> {
-    const budgetMs = computePerformBudgetMs(body);
-    const { text, response } = await this.requestTextWithResponse(
-      c,
-      opPath("find_elements"),
-      body,
-      budgetMs,
-    );
-    const geometry =
-      parseDisplayMetricsHeaders(response) ??
-      (() => {
-        const fallback = parseCompactTreeDimensions(text);
-        return fallback ? { width: fallback.width, height: fallback.height } : null;
-      })();
-    return {
-      matches: text,
-      geometry,
-    };
   }
 
   async tree(
@@ -523,9 +507,6 @@ export class AndroidProvider implements DeviceProvider {
     op: DeviceOp,
     body: Record<string, unknown>,
   ): Promise<string> {
-    if (op === "resolve_ref") {
-      throw DeviceError.failure("invalid_argument", "ref targeting is only supported on iOS platforms.");
-    }
     const budgetMs = computePerformBudgetMs(body);
     const raw = await this.requestText(c, opPath(op), body, budgetMs);
     if (op === "landing") {

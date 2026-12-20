@@ -27,10 +27,7 @@ final class TeaHelperUITests: FBFailureProofTestCase {
     override func setUpWithError() throws {
         try super.setUpWithError()
         continueAfterFailure = true
-        TEAWDABridge.configure(
-            withSnapshotMaxDepth: SnapshotPolicy.maxTreeDepth,
-            snapshotMaxChildren: SnapshotPolicy.maxSnapshotChildren
-        )
+        TEAWDABridge.configure(withSnapshotMaxDepth: SnapshotPolicy.wdaCycleGuardMaxDepth)
     }
 
     /// Parent `FBFailureProofTestCase` funnels `recordIssue:`, `_recordIssue:`,

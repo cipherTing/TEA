@@ -290,31 +290,8 @@ export async function executeRunCode(
   );
 }
 
-export async function executeReset(
-  server: TeaServer,
-  signal?: AbortSignal,
-): Promise<ToolCallResult> {
-  if (signal?.aborted) {
-    return errorReply(errorDetail(DeviceError.timeout("tea_reset cancelled."), "tea_reset"));
-  }
-  const { hadActiveWorker } = await server.repl.reset(signal);
-  const active = server.sessions.getActive();
-  const activeSession = active !== null;
-  if (active && !active.closed) {
-    active.runDir.appendTrace({
-      type: "tool",
-      op: "tea_reset",
-      ok: true,
-      detail: { had_active_worker: hadActiveWorker },
-    });
-  }
-  return okReply(
-    `status: reset\nactive_session_preserved: ${activeSession}\nhad_active_worker: ${hadActiveWorker}`,
-  );
-}
-
 /**
- * Registers all 5 TEA tools on an official MCP SDK v2 `McpServer` in canonical
+ * Registers all 4 TEA tools on an official MCP SDK v2 `McpServer` in canonical
  * order using Zod v4 Standard Schemas and pure `content[]` results (no
  * `outputSchema` / `structuredContent`).
  */
@@ -364,7 +341,7 @@ export function registerTeaTools(
     {
       title: "Get TEA Runtime API Reference",
       description:
-        "Return the complete `tea.*` runtime API reference for `tea_run_code`: signatures, return types, parameter bounds, runtime invariants (timing and wait rules, `waitTransient`, `parseTree`, visual localization, `inspect`), idiomatic orchestration patterns, and error-code recovery rules for the active session's platform (or the requested `platform`). `tea.map.*` queries do not require calling this first; call `tea_get_api_reference({})` after `preflight` before your first device-driving `tea_run_code` program, after switching platforms, and whenever it is no longer in context.",
+        "Return the complete `tea.*` runtime API reference for `tea_run_code`: signatures, return types, parameter bounds, runtime invariants (timing and wait rules, `waitTransient`, queryable `uiTree()` snapshots, visual localization, `inspect`), and orchestration principles for the active session's platform (or the requested `platform`). `tea.map.*` queries do not require calling this first; call `tea_get_api_reference({})` after `preflight` before your first device-driving `tea_run_code` program, after switching platforms, and whenever it is no longer in context.",
       inputSchema: toPortableMcpSchema(TeaGetApiReferenceParamsSchema),
       annotations: {
         title: "Get TEA Runtime API Reference",
@@ -382,7 +359,7 @@ export function registerTeaTools(
     {
       title: "Run TEA Orchestration Code",
       description:
-        "Execute persistent async TS/JS using pre-injected `tea.*`, sync `parseTree(...)`, `setTimeout`, and `inspect(...values)` (for selected text/images). Top-level bindings persist across calls. `tea.map.*` and `tea.getCapabilities()` work before `preflight` without calling `tea_get_api_reference` first; call `tea_get_api_reference({})` after `preflight` (and on platform switch) before device-driving code for exact signatures, return types, and runtime rules.",
+        "Execute persistent async TS/JS using pre-injected `tea.*` (where `tea.uiTree()` returns a queryable snapshot directly) and `inspect(...values)` (for selected text/images). Top-level bindings persist across calls. `tea.map.*` and `tea.getCapabilities()` work before `preflight` without calling `tea_get_api_reference` first; call `tea_get_api_reference({})` after `preflight` (and on platform switch) before device-driving code for exact signatures, return types, and runtime rules.",
       inputSchema: toPortableMcpSchema(TeaRunCodeParamsSchema),
       annotations: {
         title: "Run TEA Orchestration Code",
@@ -396,22 +373,5 @@ export function registerTeaTools(
       await beforeRunCode?.(ctx);
       return executeRunCode(server, args, ctx.mcpReq.signal);
     },
-  );
-
-  mcpServer.registerTool(
-    "tea_reset",
-    {
-      title: "Reset TEA REPL Runtime",
-      description:
-        "Abort any running script, terminate the persistent REPL worker, drain pending device operations, and clear all REPL variables while keeping any active device session open.",
-      annotations: {
-        title: "Reset TEA REPL Runtime",
-        readOnlyHint: false,
-        destructiveHint: true,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
-    },
-    async (ctx) => executeReset(server, ctx.mcpReq.signal),
   );
 }

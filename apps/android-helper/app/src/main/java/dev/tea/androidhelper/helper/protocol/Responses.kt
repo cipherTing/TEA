@@ -27,11 +27,9 @@ data class SimpleResponse(
     val warning: String? = null,
 ) : CommandResult
 
-/** Plain-text payload (accessibility tree dump or selector matches), with optional display geometry headers. */
+/** Plain-text payload (accessibility tree dump). */
 data class TreeText(
     val text: String,
-    val width: Int? = null,
-    val height: Int? = null,
 ) : CommandResult
 
 /** Binary payload (JPEG screenshot) plus pixel geometry. */
@@ -85,6 +83,23 @@ data class StateResponse(
     @SerialName("now_epoch_ms") val nowEpochMs: Long = 0L,
     @SerialName("keyboard_visible") val keyboardVisible: Boolean,
     val events: List<HelperEventDto> = emptyList(),
+) : CommandResult
+
+/** `/resolve_target` result: live clipped pixel bounds of a component ref or selector. */
+@Serializable
+data class BoundsDto(
+    val left: Int,
+    val top: Int,
+    val right: Int,
+    val bottom: Int,
+)
+
+@Serializable
+data class ResolveTargetResponse(
+    val ok: Boolean = true,
+    val bounds: BoundsDto,
+    val detail: String,
+    val warning: String? = null,
 ) : CommandResult
 
 /** `/wait_transient` result: event-driven transient wait outcome with explicit timeout flag. */

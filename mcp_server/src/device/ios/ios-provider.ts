@@ -6,13 +6,11 @@ import {
 } from "../../abort.js";
 import { type PressKey, validateOpenUrl } from "../../params.js";
 import type { AppInfo } from "../../reply.js";
-import { parseCompactTreeDimensions } from "../../text.js";
 import type { TimelineEvent } from "../../timeline.js";
 import {
   buildTreeEndpoint,
   computePerformBudgetMs,
   opPath,
-  parseDisplayMetricsHeaders,
   parseScreenshotResponse,
   parseTransientWaitResult,
   requestError,
@@ -32,9 +30,9 @@ import {
   DeviceProvider,
   DisplayMetrics,
   EnvBaseline,
-  FindElementsCaptureResult,
   Frame,
   PlatformCapabilities,
+  PrepareOptions,
   PrepareResult,
   ProviderRuntimeInfo,
   TransientWaitResult,
@@ -62,8 +60,7 @@ const IOS_TEXT_TYPING_CHARS_PER_SEC = 30;
 const IOS_TEXT_MIN_BUDGET_MS = 10_000;
 const IOS_TEXT_BUDGET_OVERHEAD_MS = 8_000;
 const IOS_SELECTOR_OR_GESTURE_OPS = new Set<DeviceOp>([
-  "find_elements",
-  "resolve_ref",
+  "resolve_target",
   "click_element",
   "long_press",
   "swipe",
@@ -243,6 +240,10 @@ export class IosProvider<TConn extends IosHostConnection = IosHostConnection>
     return `http://127.0.0.1:${conn.port}`;
   }
 
+  private getConnectionFailureDetail(conn: IosHostConnection): string | null {
+    return conn.helperFailureDetail?.() ?? conn.runnerExitDetail?.() ?? null;
+  }
+
   private requestTextWithResponse(
     c: Connection,
     endpointPath: string,
@@ -256,7 +257,7 @@ export class IosProvider<TConn extends IosHostConnection = IosHostConnection>
       body,
       budgetMs,
       fetchImpl: this.adapter.fetchImpl,
-      getFailureDetail: conn.runnerExitDetail,
+      getFailureDetail: () => this.getConnectionFailureDetail(conn),
     });
   }
 
@@ -311,8 +312,35 @@ export class IosProvider<TConn extends IosHostConnection = IosHostConnection>
     );
   }
 
-  prepare(requested?: string | null): Promise<PrepareResult & { connection: TConn }> {
-    return this.adapter.prepareHost(requested, (port, opts) => this.waitForPing(port, opts));
+  prepare(
+    requested?: string | null,
+    opts?: PrepareOptions,
+  ): Promise<PrepareResult & { connection: TConn }> {
+    return this.adapter.prepareHost(requested, (port, waitOpts) => this.waitForPing(port, waitOpts), opts);
+  }
+
+  async isHelperReachable(c: Connection, timeoutMs = 1500): Promise<boolean> {
+    let conn: IosHostConnection;
+    try {
+      conn = this.requireConnection(c);
+    } catch {
+      return false;
+    }
+    const extSignal = currentAbortSignal();
+    try {
+      const res = await this.adapter.fetchImpl(`${this.baseUrl(conn)}/ping`, {
+        method: "GET",
+        signal: combineAbortSignals(AbortSignal.timeout(timeoutMs), extSignal),
+      });
+      if (!res.ok) {
+        await res.body?.cancel?.().catch(() => {});
+        return false;
+      }
+      const parsed = parsePingPayload(await res.text());
+      return parsed !== null;
+    } catch {
+      return false;
+    }
   }
 
   async dispose(c: Connection): Promise<void> {
@@ -455,29 +483,6 @@ export class IosProvider<TConn extends IosHostConnection = IosHostConnection>
       : { tree: text };
   }
 
-  async findElements(
-    c: Connection,
-    body: Record<string, unknown>,
-  ): Promise<FindElementsCaptureResult> {
-    const { text, response } = await this.requestTextWithResponse(
-      c,
-      opPath("find_elements"),
-      body,
-      computePerformBudgetMs(body, IOS_SELECTOR_MIN_BUDGET_MS),
-    );
-    const rawActiveApp = response.headers.get("X-Tea-Active-App");
-    let geometry = parseDisplayMetricsHeaders(response);
-    if (!geometry) {
-      const fallback = parseCompactTreeDimensions(text);
-      if (fallback) geometry = { width: fallback.width, height: fallback.height };
-    }
-    return {
-      matches: text,
-      ...(rawActiveApp !== null ? { page: rawActiveApp.trim() || null } : {}),
-      geometry,
-    };
-  }
-
   async shot(c: Connection, opts?: { quality?: number }): Promise<Frame> {
     const conn = this.requireConnection(c);
     const extSignal = currentAbortSignal();
@@ -491,14 +496,14 @@ export class IosProvider<TConn extends IosHostConnection = IosHostConnection>
       body: null,
       budgetMs,
       fetchImpl: this.adapter.fetchImpl,
-      getFailureDetail: conn.runnerExitDetail,
+      getFailureDetail: () => this.getConnectionFailureDetail(conn),
     });
     if (!res.ok) {
       let text = "";
       try {
         text = await res.text();
       } catch (err) {
-        throw requestError(err, endpointPath, budgetMs, extSignal, conn.runnerExitDetail?.());
+        throw requestError(err, endpointPath, budgetMs, extSignal, this.getConnectionFailureDetail(conn));
       }
       throw (
         responseError(res.status, text) ??
@@ -510,7 +515,7 @@ export class IosProvider<TConn extends IosHostConnection = IosHostConnection>
     try {
       bytes = Buffer.from(await res.arrayBuffer());
     } catch (err) {
-      throw requestError(err, endpointPath, budgetMs, extSignal, conn.runnerExitDetail?.());
+      throw requestError(err, endpointPath, budgetMs, extSignal, this.getConnectionFailureDetail(conn));
     }
     return parseScreenshotResponse(res, bytes, { requireDimensions: true });
   }

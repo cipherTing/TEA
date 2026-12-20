@@ -50,9 +50,9 @@
       <circle cx="24" cy="84" r="3" fill="#B86E11"/>
       <text x="36" y="88.5" fill="#23201D">macOS + Xcode 模拟器（完整测试链路与多步编排已可用）</text>
       <circle cx="24" cy="109" r="3" fill="#B86E11"/>
-      <text x="36" y="113.5" fill="#635C54">首次测试自动拉取预编译 Helper，免本地源码编译</text>
+      <text x="36" y="113.5" fill="#635C54">npm 主包内置预编译 Helper，免本地源码编译与外网拉取</text>
       <circle cx="24" cy="134" r="3" fill="#B86E11"/>
-      <text x="36" y="138.5" fill="#635C54">支持 @eN 短引用、多窗口遮挡识别与崩溃日志捕获</text>
+      <text x="36" y="138.5" fill="#635C54">支持 6 位组件短引用、多窗口遮挡识别与崩溃日志捕获</text>
     </g>
 
     <rect x="18" y="150" width="458" height="24" rx="6" fill="#FFFBEB" stroke="#F59E0B" stroke-width="1.2"/>

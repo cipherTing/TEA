@@ -11,6 +11,7 @@ import dev.tea.androidhelper.helper.protocol.HelperCommandException
 import dev.tea.androidhelper.helper.protocol.HelperJson
 import dev.tea.androidhelper.helper.protocol.ImageBytes
 import dev.tea.androidhelper.helper.protocol.PingResponse
+import dev.tea.androidhelper.helper.protocol.ResolveTargetResponse
 import dev.tea.androidhelper.helper.protocol.SimpleResponse
 import dev.tea.androidhelper.helper.protocol.StateResponse
 import dev.tea.androidhelper.helper.protocol.TransientWaitResponse
@@ -154,8 +155,8 @@ class CommandServer(
  *   POST /action_boundary          -> mark host-dispatched action boundary for wait_transient
  *   POST /click_element            -> fresh selector lookup + tap
  *   POST /click_screen             -> explicit screen-coordinate tap or long-press
- *   POST /long_press_element       -> fresh selector lookup + long-press
- *   POST /find_elements            -> compact tree snippets for selector matches
+ *   POST /long_press_element       -> fresh selector or ref lookup + long-press
+ *   POST /resolve_target           -> resolve ref or selector to live clipped pixel bounds
  *   POST /swipe                    -> two-point swipe (hold_end=false) or zero-inertia scroll (hold_end=true) in pixels
  *   POST /text                     -> set or append text on the focused editable field
  *   POST /clipboard                -> stage plain text onto the device clipboard
@@ -174,7 +175,8 @@ fun Application.helperApi(
     install(StatusPages) {
         exception<HelperCommandException> { call, cause ->
             val status = when (cause.code) {
-                ErrorCode.BAD_REQUEST -> HttpStatusCode.BadRequest
+                ErrorCode.BAD_REQUEST, ErrorCode.INVALID_ARGUMENT -> HttpStatusCode.BadRequest
+                ErrorCode.STALE_ELEMENT -> HttpStatusCode.Conflict
                 ErrorCode.SCREENSHOT_FAILED -> HttpStatusCode.InternalServerError
                 ErrorCode.SCREENSHOT_UNSUPPORTED -> HttpStatusCode.NotImplemented
                 ErrorCode.NO_TOKEN_SET, ErrorCode.UNAUTHORIZED -> HttpStatusCode.Unauthorized
@@ -273,8 +275,8 @@ fun Application.helperApi(
             call.authed(onHostActivity) { call.respondResult(executor.execute(call.receive<HelperCommand.LongPressElement>())) }
         }
 
-        post("/find_elements") {
-            call.authed(onHostActivity) { call.respondResult(executor.execute(call.receive<HelperCommand.FindElements>())) }
+        post("/resolve_target") {
+            call.authed(onHostActivity) { call.respondResult(executor.execute(call.receive<HelperCommand.ResolveTarget>())) }
         }
 
         post("/swipe") {
@@ -331,15 +333,8 @@ private suspend fun ApplicationCall.respondResult(result: CommandResult) {
         is AppsResponse -> respond(result)
         is StateResponse -> respond(result)
         is TransientWaitResponse -> respond(result)
-        is TreeText -> {
-            val width = result.width
-            val height = result.height
-            if (width != null && height != null && width > 0 && height > 0) {
-                response.header("X-Tea-Width", width.toString())
-                response.header("X-Tea-Height", height.toString())
-            }
-            respondText(result.text, ContentType.Text.Plain)
-        }
+        is ResolveTargetResponse -> respond(result)
+        is TreeText -> respondText(result.text, ContentType.Text.Plain)
         is ImageBytes -> {
             response.header("X-Tea-Width", result.width.toString())
             response.header("X-Tea-Height", result.height.toString())

@@ -137,14 +137,18 @@ export interface CompactBounds {
 export function parseCompactTreeDimensions(
   tree: string,
 ): { width: number; height: number; rotation?: number } | null {
-  const firstLine = tree.split(/\r?\n/, 1)[0]?.trim() ?? "";
-  const m = /^\[(\d+)x(\d+)(?:\s+rotation=(-?\d+))?\]$/.exec(firstLine);
-  if (!m) return null;
-  const width = Number.parseInt(m[1]!, 10);
-  const height = Number.parseInt(m[2]!, 10);
-  if (!(width > 0 && height > 0)) return null;
-  if (m[3] !== undefined) {
-    return { width, height, rotation: Number.parseInt(m[3], 10) };
+  const lines = tree.split(/\r?\n/, 4);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    const m = /^\[(\d+)x(\d+)(?:\s+rotation=(-?\d+))?\]$/.exec(line);
+    if (!m) continue;
+    const width = Number.parseInt(m[1]!, 10);
+    const height = Number.parseInt(m[2]!, 10);
+    if (!(width > 0 && height > 0)) return null;
+    if (m[3] !== undefined) {
+      return { width, height, rotation: Number.parseInt(m[3], 10) };
+    }
+    return { width, height };
   }
-  return { width, height };
+  return null;
 }

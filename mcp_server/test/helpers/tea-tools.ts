@@ -12,7 +12,6 @@ import {
   executeGetApiReference,
   executeLanding,
   executePreflight,
-  executeReset,
   executeRunCode,
 } from "../../src/tools.js";
 
@@ -41,7 +40,6 @@ export function createDirectToolHandlers(server: TeaServer): Map<string, DirectT
       "tea_run_code",
       (args, signal) => executeRunCode(server, args as TeaRunCodeParams, signal),
     ],
-    ["tea_reset", (_args, signal) => executeReset(server, signal)],
   ]);
 }
 

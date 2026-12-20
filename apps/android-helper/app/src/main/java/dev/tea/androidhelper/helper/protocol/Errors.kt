@@ -9,6 +9,12 @@ enum class ErrorCode {
     @SerialName("bad_request")
     BAD_REQUEST,
 
+    @SerialName("invalid_argument")
+    INVALID_ARGUMENT,
+
+    @SerialName("stale_element")
+    STALE_ELEMENT,
+
     @SerialName("no_focus")
     NO_FOCUS,
 

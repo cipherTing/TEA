@@ -87,7 +87,7 @@ public enum MatchMode: String, Codable, Equatable, Sendable {
     case regex
 }
 
-/// Platform-neutral selector sent to helper routes (`/click_element`, `/find_elements`, etc.).
+/// Platform-neutral selector sent to helper routes (`/click_element`, `/resolve_target`, etc.).
 public struct ElementSelector: Codable, Equatable, Sendable {
     public var text: String?
     public var label: String?
@@ -184,77 +184,69 @@ public struct ElementActionRequest: Codable, Equatable, Sendable {
                 message: "offset_y must be a finite number."
             )
         }
-        if let ref {
-            if ref.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                throw HelperCommandError(
-                    code: .invalidArgument,
-                    message: "ref must be a non-empty string."
-                )
-            }
-            if selector != nil {
-                throw HelperCommandError(
-                    code: .invalidArgument,
-                    message: "ref is mutually exclusive with selector fields."
-                )
-            }
-            if include_system_ui != nil {
-                throw HelperCommandError(
-                    code: .invalidArgument,
-                    message: "include_system_ui is not supported with ref clicks; ref uses the window scope of the latest uiTree snapshot."
-                )
-            }
-            return
-        }
-        guard selector != nil else {
+        try validateTargetSpec(
+            ref: ref,
+            selector: selector,
+            includeSystemUi: include_system_ui
+        )
+    }
+}
+
+private func validateTargetSpec(
+    ref: String?,
+    selector: ElementSelector?,
+    includeSystemUi: Bool?
+) throws {
+    if let ref {
+        if ref.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             throw HelperCommandError(
                 code: .invalidArgument,
-                message: "Provide either 'selector' or 'ref'."
+                message: "ref must be a non-empty string."
             )
         }
+        if selector != nil {
+            throw HelperCommandError(
+                code: .invalidArgument,
+                message: "ref is mutually exclusive with selector fields."
+            )
+        }
+        if includeSystemUi != nil {
+            throw HelperCommandError(
+                code: .invalidArgument,
+                message: "include_system_ui is not supported with ref targets; ref uses the window scope of the latest uiTree snapshot."
+            )
+        }
+        return
+    }
+    guard selector != nil else {
+        throw HelperCommandError(
+            code: .invalidArgument,
+            message: "Provide either 'selector' or 'ref'."
+        )
     }
 }
 
-public struct FindElementsRequest: Codable, Equatable, Sendable {
-    public var selector: ElementSelector
-    private var _include_system_ui: Bool?
-    public var limit: Int?
-    public var visible_only: Bool?
-
-    public var include_system_ui: Bool {
-        get { _include_system_ui ?? false }
-        set { _include_system_ui = newValue }
-    }
+public struct ResolveTargetRequest: Codable, Equatable, Sendable {
+    public var ref: String?
+    public var selector: ElementSelector?
+    public var include_system_ui: Bool?
 
     public init(
-        selector: ElementSelector,
-        include_system_ui: Bool = false,
-        limit: Int? = nil,
-        visible_only: Bool? = nil
+        ref: String? = nil,
+        selector: ElementSelector? = nil,
+        include_system_ui: Bool? = nil
     ) {
-        self.selector = selector
-        self._include_system_ui = include_system_ui
-        self.limit = limit
-        self.visible_only = visible_only
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case selector, limit, visible_only
-        case _include_system_ui = "include_system_ui"
-    }
-
-    public static func == (lhs: FindElementsRequest, rhs: FindElementsRequest) -> Bool {
-        lhs.selector == rhs.selector &&
-            lhs.include_system_ui == rhs.include_system_ui &&
-            lhs.limit == rhs.limit &&
-            lhs.visible_only == rhs.visible_only
-    }
-}
-
-public struct ResolveRefRequest: Codable, Equatable, Sendable {
-    public var ref: String
-
-    public init(ref: String) {
         self.ref = ref
+        self.selector = selector
+        self.include_system_ui = include_system_ui
+    }
+
+    public func validateTarget() throws {
+        try validateTargetSpec(
+            ref: ref,
+            selector: selector,
+            includeSystemUi: include_system_ui
+        )
     }
 }
 
@@ -293,14 +285,27 @@ public struct SwipeRequest: Codable, Equatable, Sendable {
     public var y2: Double
     public var duration: Int?
     public var hold_end: Bool?
+    public var hold_start_ms: Int?
+    public var hold_end_ms: Int?
 
-    public init(x1: Double, y1: Double, x2: Double, y2: Double, duration: Int? = nil, hold_end: Bool? = nil) {
+    public init(
+        x1: Double,
+        y1: Double,
+        x2: Double,
+        y2: Double,
+        duration: Int? = nil,
+        hold_end: Bool? = nil,
+        hold_start_ms: Int? = nil,
+        hold_end_ms: Int? = nil
+    ) {
         self.x1 = x1
         self.y1 = y1
         self.x2 = x2
         self.y2 = y2
         self.duration = duration
         self.hold_end = hold_end
+        self.hold_start_ms = hold_start_ms
+        self.hold_end_ms = hold_end_ms
     }
 }
 
@@ -497,22 +502,22 @@ public struct TransientWaitResponse: Codable, Equatable, Sendable {
     }
 }
 
-public struct ResolveRefResponse: Codable, Equatable, Sendable {
+public struct ResolveTargetResponse: Codable, Equatable, Sendable {
     public var ok: Bool
-    public var ref: String
     public var bounds: PixelBounds
     public var detail: String?
+    public var warning: String?
 
     public init(
         ok: Bool = true,
-        ref: String,
         bounds: PixelBounds,
-        detail: String? = nil
+        detail: String? = nil,
+        warning: String? = nil
     ) {
         self.ok = ok
-        self.ref = ref
         self.bounds = bounds
         self.detail = detail
+        self.warning = warning
     }
 }
 
@@ -566,7 +571,7 @@ public struct IosRectPt: Equatable, Sendable {
     public var isEmpty: Bool { !isFinite || width <= 0 || height <= 0 }
 }
 
-/// Axis-aligned rectangle in physical screen pixels (`px`), also serialized directly by `ResolveRefResponse`.
+/// Axis-aligned rectangle in physical screen pixels (`px`), also serialized directly by `ResolveTargetResponse`.
 public struct PixelBounds: Codable, Equatable, Sendable {
     public var left: Int
     public var top: Int
@@ -691,16 +696,6 @@ public struct IosUiNode: Equatable, Sendable {
         self.windowContextID = windowContextID
         self.isMainWindow = isMainWindow
         self.children = children
-    }
-}
-
-public struct TreeTruncationInfo: Equatable, Sendable {
-    public let reason: String
-    public let nodeCount: Int
-
-    public init(reason: String, nodeCount: Int) {
-        self.reason = reason
-        self.nodeCount = nodeCount
     }
 }
 

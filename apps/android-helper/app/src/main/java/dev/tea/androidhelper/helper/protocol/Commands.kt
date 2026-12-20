@@ -33,10 +33,12 @@ sealed interface HelperCommand {
 
     data object Landing : HelperCommand
 
-    /** Resolve a selector in the live accessibility hierarchy, then tap its center (plus optional pixel offset). */
+    /** Resolve a selector or component ref in the live accessibility hierarchy, then tap its center. */
     @Serializable
     data class ClickElement(
-        val selector: ElementSelector,
+        val selector: ElementSelector? = null,
+        val ref: String? = null,
+        @SerialName("include_system_ui") val includeSystemUi: Boolean? = null,
         @SerialName("timeout_ms") val timeoutMs: Long? = null,
         @SerialName("offset_x") val offsetX: Float? = null,
         @SerialName("offset_y") val offsetY: Float? = null,
@@ -54,26 +56,27 @@ sealed interface HelperCommand {
         @SerialName("expected_height") val expectedHeight: Int? = null,
     ) : HelperCommand
 
-    /** Selector-based long press using a fresh hierarchy lookup. */
+    /** Selector- or ref-based long press. */
     @Serializable
     data class LongPressElement(
-        val selector: ElementSelector,
+        val selector: ElementSelector? = null,
+        val ref: String? = null,
+        @SerialName("include_system_ui") val includeSystemUi: Boolean? = null,
         @SerialName("duration_ms") val durationMs: Long? = null,
         @SerialName("timeout_ms") val timeoutMs: Long? = null,
         @SerialName("offset_x") val offsetX: Float? = null,
         @SerialName("offset_y") val offsetY: Float? = null,
     ) : HelperCommand
 
-    /** Read-only selector query, returning compact tree snippets without handles. */
+    /** Resolve a component ref or selector into live clipped physical pixel bounds. */
     @Serializable
-    data class FindElements(
-        val selector: ElementSelector,
-        @SerialName("include_system_ui") val includeSystemUi: Boolean = false,
-        val limit: Int? = null,
-        @SerialName("visible_only") val visibleOnly: Boolean = false,
+    data class ResolveTarget(
+        val ref: String? = null,
+        val selector: ElementSelector? = null,
+        @SerialName("include_system_ui") val includeSystemUi: Boolean? = null,
     ) : HelperCommand
 
-    /** Explicit two-point swipe or scroll (when [holdEnd] is true) in physical screen pixels. */
+    /** Explicit two-point swipe, zero-inertia scroll (`hold_end=true`), or hold-and-drag (`hold_start_ms > 0`) in physical pixels. */
     @Serializable
     data class Swipe(
         val x1: Float,
@@ -82,6 +85,8 @@ sealed interface HelperCommand {
         val y2: Float,
         val duration: Long? = null,
         @SerialName("hold_end") val holdEnd: Boolean = false,
+        @SerialName("hold_start_ms") val holdStartMs: Long? = null,
+        @SerialName("hold_end_ms") val holdEndMs: Long? = null,
     ) : HelperCommand
 
     /** Set (or append) text on the currently focused editable field. */

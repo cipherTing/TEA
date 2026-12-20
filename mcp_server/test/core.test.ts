@@ -13,14 +13,16 @@ import { SERVER_INSTRUCTIONS, buildApiReference } from "../src/guidance.js";
 import { formatDelaySec } from "../src/kernel.js";
 import { TeaServer } from "../src/server.js";
 import {
-  OpenUrlParamsSchema,
-  PressKeyParamsSchema,
   SELECTOR_KEYS,
-  SetClipboardParamsSchema,
   assertAllowedKeys,
   extractSelector,
   wireCriteria,
 } from "../src/params.js";
+import {
+  OpenUrlArgsSchema,
+  PressKeyArgsSchema,
+  SetClipboardArgsSchema,
+} from "../src/protocol/index.js";
 import { RunDir } from "../src/run-dir.js";
 import { AndroidProvider } from "../src/device/android.js";
 import { IosDeviceProvider, IosSimulatorProvider } from "../src/device/ios/index.js";
@@ -100,7 +102,7 @@ describe("core stateless utilities", () => {
       expect(wd.runRelPath).toBe("logs/watchdog-0001.log");
 
       run.appendTrace({ type: "session_start", session_id: "s-1", goal: "verify" });
-      run.appendTrace({ type: "tool", op: "tea_reset", ok: true });
+      run.appendTrace({ type: "tool", op: "tea_get_api_reference", ok: true });
       const lines = fs
         .readFileSync(run.tracePath(), "utf8")
         .trim()
@@ -111,7 +113,7 @@ describe("core stateless utilities", () => {
       expect(run.startedAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/);
       expect(lines[0]?.ts).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}$/);
       expect(typeof lines[0]?.elapsed_ms).toBe("number");
-      expect(lines[1]).toMatchObject({ seq: 2, type: "tool", op: "tea_reset", ok: true });
+      expect(lines[1]).toMatchObject({ seq: 2, type: "tool", op: "tea_get_api_reference", ok: true });
 
       // Collision handling preserves earlier directory
       let idx = 0;
@@ -231,14 +233,14 @@ describe("core stateless utilities", () => {
     // Platform-neutral wording for text entry & screenshot errors
     const noFocus = errorDetail({ code: "no_focus", message: "" }, "typeText");
     expect(noFocus).toContain("tea.click(...)");
-    expect(noFocus).toContain(">= 200ms");
+    expect(noFocus).toContain("tea.sleep(200)");
     expect(noFocus).toContain("tea.typeText(...)");
     expect(noFocus).not.toContain("inputText");
 
     const notEditable = errorDetail({ code: "not_editable", message: "" }, "typeText");
     expect(notEditable).toContain("direct text entry");
     expect(notEditable).toContain("tea.click(...)");
-    expect(notEditable).toContain(">= 200ms");
+    expect(notEditable).toContain("tea.sleep(200)");
     expect(notEditable).toContain("tea.typeText(...)");
     expect(notEditable.toLowerCase()).not.toContain("accessibility");
 
@@ -257,7 +259,7 @@ describe("core stateless utilities", () => {
     const setTextFailed = errorDetail({ code: "set_text_failed", message: "" }, "typeText");
     expect(setTextFailed).toContain("Text entry could not be delivered");
     expect(setTextFailed).toContain("tea.click(...)");
-    expect(setTextFailed).toContain(">= 200ms");
+    expect(setTextFailed).toContain("tea.sleep(200)");
     expect(setTextFailed).toContain("tea.typeText(...)");
     expect(setTextFailed).toContain("tea.setClipboard(text)");
     expect(setTextFailed).not.toContain("inputText");
@@ -268,9 +270,9 @@ describe("core stateless utilities", () => {
     expect(appNotReady).toContain("accessibility service is not ready yet");
     expect(appNotReady).toContain("tea.isAccessibilityReady(appId?)");
 
-    const staleDefault = errorDetail({ code: "stale_element", message: "" }, "click", "@e9");
+    const staleDefault = errorDetail({ code: "stale_element", message: "" }, "click", "@7k2mpq");
     expect(staleDefault).toContain(
-      "The referenced element is no longer present, visible, or of the same type in the current UI.",
+      "The referenced element is no longer present, visible, or of the same identity in the current UI.",
     );
     expect(staleDefault).not.toContain("unchanged");
 
@@ -539,7 +541,7 @@ describe("core stateless utilities", () => {
 
     const unified: RunTimelineEntry[] = sortRunTimelineEntries([
       { kind: "device", epochMs: events[0]!.epochMs, orderSeq: 100, event: events[0]! },
-      { kind: "call", epochMs: anchor, orderSeq: 1, op: "findElements", detail: '(text="Login") -> 1 match', durationMs: 240 },
+      { kind: "call", epochMs: anchor, orderSeq: 1, op: "waitTransient", detail: 'matched toast "Saved"', durationMs: 240 },
       { kind: "call", epochMs: anchor + 50, orderSeq: 2, op: "uiTree", detail: "runs/r1/trees/0001-uitree.txt (42 lines)", durationMs: 1240 },
       { kind: "call", epochMs: anchor + 80, orderSeq: 3, op: "screenshot", detail: "runs/r1/shots/0001-screenshot.jpg (1080x2400)" },
       { kind: "action", epochMs: anchor + 200, orderSeq: 4, label: 'click(text="Login")', ok: true, durationMs: 200 },
@@ -551,7 +553,7 @@ describe("core stateless utilities", () => {
       .join("\n");
     expect(rendered).toContain("-0.2s  notification");
     expect(rendered).toContain("(heads_up)");
-    expect(rendered).toContain('+0.0s  findElements          (text="Login") -> 1 match  0.2s');
+    expect(rendered).toContain('+0.0s  waitTransient         matched toast "Saved"  0.2s');
     expect(rendered).toContain("+0.1s  uiTree                runs/r1/trees/0001-uitree.txt (42 lines)  1.2s");
     expect(rendered).toContain("+0.1s  screenshot            runs/r1/shots/0001-screenshot.jpg (1080x2400)\n");
     expect(rendered).toContain('+0.2s  >>> click(text="Login")  ok 0.2s');
@@ -734,23 +736,21 @@ describe("core stateless utilities", () => {
     expect(session.eventBaselinePage).toBe("com.demo/.PageB");
   });
 
-  it("validates OpenUrlParamsSchema, SetClipboardParamsSchema, and PressKeyParamsSchema", () => {
-    expect(OpenUrlParamsSchema.parse({ url: "https://example.com" })).toEqual({
-      url: "https://example.com",
-    });
-    expect(OpenUrlParamsSchema.safeParse({ url: "" }).success).toBe(false);
+  it("validates OpenUrlArgsSchema, SetClipboardArgsSchema, and PressKeyArgsSchema", () => {
+    expect(OpenUrlArgsSchema.parse(["https://example.com"])).toEqual(["https://example.com"]);
+    expect(OpenUrlArgsSchema.safeParse([""]).success).toBe(false);
 
-    expect(SetClipboardParamsSchema.parse({ text: "hello" })).toEqual({ text: "hello" });
-    expect(SetClipboardParamsSchema.safeParse({ text: "" }).success).toBe(false);
+    expect(SetClipboardArgsSchema.parse(["hello"])).toEqual(["hello"]);
+    expect(SetClipboardArgsSchema.safeParse([""]).success).toBe(false);
 
-    expect(PressKeyParamsSchema.parse({ key: "home" })).toEqual({ key: "home" });
-    expect(PressKeyParamsSchema.parse({ key: "paste" })).toEqual({ key: "paste" });
-    expect(PressKeyParamsSchema.parse({ key: "backspace", count: 3 })).toEqual({
-      key: "backspace",
-      count: 3,
-    });
-    expect(PressKeyParamsSchema.safeParse({ key: "backspace", count: 0 }).success).toBe(false);
-    expect(PressKeyParamsSchema.safeParse({ key: "backspace", count: 201 }).success).toBe(false);
+    expect(PressKeyArgsSchema.parse(["home"])).toEqual(["home"]);
+    expect(PressKeyArgsSchema.parse(["paste"])).toEqual(["paste"]);
+    expect(PressKeyArgsSchema.parse(["backspace", { count: 3 }])).toEqual([
+      "backspace",
+      { count: 3 },
+    ]);
+    expect(PressKeyArgsSchema.safeParse(["backspace", { count: 0 }]).success).toBe(false);
+    expect(PressKeyArgsSchema.safeParse(["backspace", { count: 201 }]).success).toBe(false);
   });
 
   it("SessionManager routes via providerFactory(platform) and collects prepare() warnings without calling ensureAppListPermission", async () => {
@@ -892,16 +892,14 @@ describe("core stateless utilities", () => {
     expect(iosRef).toContain('"home" | "enter" | "backspace"');
     expect(iosRef).toContain("tea.setClipboard(");
     expect(iosRef).toContain("Paste");
-    expect(iosRef).toContain("Allow Paste");
-    expect(iosRef).toContain("app_changed");
     expect(iosRef).toContain("currentApp");
-    expect(iosRef).toContain("value");
-    expect(iosRef).toContain("SpringBoard");
-    expect(iosRef).toContain("target_occluded");
+    expect(iosRef).toContain(".value");
     expect(iosRef).toContain("bundleId");
     expect(iosRef).toContain(".ips");
     expect(iosRef).toContain("Watchdog");
-    expect(iosRef).toContain("truncated");
+    expect(iosRef).not.toContain("truncated");
+    expect(iosRef).toContain("tea.drag(");
+    expect(iosRef).toContain("tea.sleep(");
     for (const forbidden of [
       "tea.paste(",
       "ACTION_SET_TEXT",
@@ -940,7 +938,6 @@ describe("core stateless utilities", () => {
     expect(androidWithMismatch).toContain("clickable");
     expect(androidWithMismatch).toContain("tea.setClipboard(");
     expect(androidWithMismatch).toContain('tea.pressKey("paste")');
-    expect(androidWithMismatch).toContain("page_changed");
     expect(androidWithMismatch).not.toContain("tea.paste(");
   });
 
@@ -1292,13 +1289,13 @@ describe("core stateless utilities", () => {
       409,
       JSON.stringify({
         ok: false,
-        error: { code: "stale_element", message: "Element '@e9' is stale." },
+        error: { code: "stale_element", message: "Element '@7k2mpq' is stale." },
       }),
     );
     expect(staleErr?.code).toBe("stale_element");
-    const staleDetail = errorDetail(staleErr!, "click", "@e9");
-    expect(staleDetail).toContain("[stale_element] op=click | target=@e9");
-    expect(staleDetail).toContain("Re-run `tea.uiTree()` to inspect the current UI and obtain fresh `@eN` refs before retrying.");
+    const staleDetail = errorDetail(staleErr!, "click", "@7k2mpq");
+    expect(staleDetail).toContain("[stale_element] op=click | target=@7k2mpq");
+    expect(staleDetail).toContain("Re-run `tea.uiTree()` to inspect the current UI and obtain fresh `@<ref>` handles before retrying.");
 
     const setupErr = helperSetupRequiredError("ios-simulator", "Helper is not installed.", "SIM-1");
     expect(setupErr.code).toBe("helper_setup_required");

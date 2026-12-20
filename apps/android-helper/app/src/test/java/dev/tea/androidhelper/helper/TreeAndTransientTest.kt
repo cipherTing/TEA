@@ -895,45 +895,6 @@ class TreeAndTransientTest {
     }
 
     @Test
-    fun `formatMatches emits flat single-line matches without descendants and keeps off-screen bounds explicit`() {
-        val visibleContainer = node(
-            fullClass = "android.widget.LinearLayout",
-            id = "com.example.app:id/card",
-            clickable = true,
-            windowMeta = WindowMeta("app", 1, BoundsBox(0, 0, 1080, 2400), focused = true),
-            bounds = BoundsBox(20, 200, 1060, 420),
-            children = listOf(
-                node(
-                    fullClass = "com.custom.LinearLayout",
-                    text = "Nested child that must not be emitted",
-                    bounds = BoundsBox(40, 220, 600, 300),
-                ),
-            ),
-        )
-        val offscreenMatch = node(
-            fullClass = "android.widget.TextView",
-            text = "退出登录",
-            clickable = true,
-            bounds = BoundsBox.EMPTY,
-            offscreenDirection = "below",
-        )
-        val rendered = TreeDumper.formatMatches(
-            width = 1080,
-            height = 2400,
-            rotation = 90,
-            matches = listOf(visibleContainer, offscreenMatch),
-        )
-        assertEquals(
-            listOf(
-                "[1080x2400 rotation=90]",
-                """d0 LinearLayout app-id="com.example.app" id="com.example.app:id/card" clickable [20,200][1060,420]""",
-                """d0 TextView app-id="com.example.app" text="退出登录" clickable offscreen=below [0,0][0,0]""",
-            ).joinToString("\n"),
-            rendered,
-        )
-    }
-
-    @Test
     fun `compact tree preserves overlapping anonymous ImageView siblings with identical bounds`() {
         val shared = BoundsBox(40, 40, 120, 120)
         val root = node(

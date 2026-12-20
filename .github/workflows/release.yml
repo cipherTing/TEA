@@ -254,11 +254,12 @@ jobs:
             "package/dist/jev/providers.js" \
             "package/apks/app-release.apk" \
             "package/apks/output-metadata.json" \
+            "package/ios-helper/tea-ios-helper-simulator.zip" \
             "package/README.md" \
             "package/LICENSE"; do
             echo "$ENTRIES" | grep -Fx "$required" >/dev/null || { echo "Missing required tarball entry: $required" >&2; exit 1; }
           done
-          if echo "$ENTRIES" | grep -Eq '^package/(src|test)/|\.(jks|keystore|p12|ipa|zip)$'; then
+          if echo "$ENTRIES" | grep -Fxv "package/ios-helper/tea-ios-helper-simulator.zip" | grep -Eq '^package/(src|test)/|\.(jks|keystore|p12|ipa|zip)$'; then
             echo "Forbidden file detected in npm tarball!" >&2
             exit 1
           fi

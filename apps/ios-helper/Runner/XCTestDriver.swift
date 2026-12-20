@@ -98,65 +98,28 @@ internal final class XCTestDriver {
                     scale: ctx.metrics.scale,
                     rotation: ctx.metrics.rotation,
                     includeInvisible: includeInvisible,
-                    truncation: ctx.truncation
+                    existingUidToRef: self.refRegistry.existingUidToRef,
+                    occupiedRefToUid: self.refRegistry.occupiedRefToUid
                 )
-                self.refRegistry.replace(with: formatted.refs, includeSystem: systemFlag)
-                var retainedHandles: [String: AnyObject] = [:]
-                retainedHandles.reserveCapacity(formatted.refs.count)
-                for entry in formatted.refs.values {
+                let evictedUids = self.refRegistry.upsert(formatted.refs, includeSystem: systemFlag)
+                for uid in evictedUids {
+                    self.liveAxElements.removeValue(forKey: uid)
+                }
+                let retainedUids = self.refRegistry.activeUids
+                for entry in formatted.refs.values where retainedUids.contains(entry.uid) {
                     if let axEl = ctx.axElementsByUid[entry.uid] {
-                        retainedHandles[entry.uid] = axEl
+                        self.liveAxElements[entry.uid] = axEl
                     }
                 }
-                self.liveAxElements = retainedHandles
                 return (formatted.tree, ctx.activeBundleId)
             }
             return .plainText(text, extraHeaders: SnapshotPolicy.treeHeaders(activeApp: activeApp))
         }
 
-        registerMain(on: server, "POST", "/find_elements") { req in
-            let body = try self.decodeBody(FindElementsRequest.self, from: req.body)
-            var selector = body.selector
-            selector.include_system_ui = body.include_system_ui || body.selector.include_system_ui
-            let limit = min(100, max(1, body.limit ?? 20))
-            let visibleOnly = body.visible_only ?? false
-            let (text, activeApp, widthPx, heightPx) = try self.withIssueCapture("find_elements") {
-                let ctx = try self.observer.captureSnapshotContext(includeSystem: selector.include_system_ui)
-                self.recordObservations(from: ctx)
-                let outcome = SelectorMatcher.match(
-                    selector: selector,
-                    windows: ctx.windows,
-                    scale: ctx.metrics.scale,
-                    screenWidthPx: ctx.metrics.widthPx,
-                    screenHeightPx: ctx.metrics.heightPx,
-                    visibleOnly: visibleOnly
-                )
-                let matches: [MatchedNode]
-                switch outcome {
-                case .matched(let single): matches = [single]
-                case .ambiguous(let all): matches = Array(all.prefix(limit))
-                case .indexOutOfRange(_, _, _, let msg): throw HelperCommandError(code: .elementIndexOutOfRange, message: msg)
-                case .notFound: return ("", ctx.activeBundleId, ctx.metrics.widthPx, ctx.metrics.heightPx)
-                case .invalidSelector(let msg): throw HelperCommandError(code: .invalidSelector, message: msg)
-                }
-                let formatted = CompactTreeFormatter.formatMatches(
-                    matches,
-                    screenWidthPx: ctx.metrics.widthPx,
-                    screenHeightPx: ctx.metrics.heightPx,
-                    rotation: ctx.metrics.rotation
-                )
-                return (formatted, ctx.activeBundleId, ctx.metrics.widthPx, ctx.metrics.heightPx)
-            }
-            return .plainText(
-                text,
-                extraHeaders: SnapshotPolicy.findElementsHeaders(activeApp: activeApp, widthPx: widthPx, heightPx: heightPx)
-            )
-        }
-
-        registerMain(on: server, "POST", "/resolve_ref") { req in
-            let body = try self.decodeBody(ResolveRefRequest.self, from: req.body)
-            return try .json(self.withIssueCapture("resolve_ref") {
-                try self.resolveRefBounds(ref: body.ref)
+        registerMain(on: server, "POST", "/resolve_target") { req in
+            let body = try self.decodeBody(ResolveTargetRequest.self, from: req.body)
+            return try .json(self.withIssueCapture("resolve_target") {
+                try self.resolveTargetBounds(body)
             })
         }
 
@@ -427,47 +390,95 @@ internal final class XCTestDriver {
             visiblePointPt: visiblePointPt,
             framePt: framePt,
             pid: raw.pid,
-            windowContextID: raw.windowContextID
+            windowContextID: raw.windowContextID,
+            normalizedType: raw.elementTypeName.map { CompactTreeFormatter.normalizeElementType($0) },
+            label: raw.label,
+            identifier: raw.identifier
         )
     }
 
-    private func resolveRefBounds(ref: String) throws -> ResolveRefResponse {
-        let entry = try refRegistry.requireEntry(for: ref)
-        try observer.ensureDeviceUnlocked()
-        guard let axElement = liveAxElements[entry.uid] else {
-            throw HelperCommandError(
-                code: .staleElement,
-                message: "Element ref '\(ref)' handle is no longer available in the latest uiTree snapshot."
-            )
+    private func verifyRefIdentity(ref: String, entry: RefEntry, probe: ElementProbeResult) throws {
+        guard entry.hasMutatedIdentity(
+            liveType: probe.normalizedType,
+            liveLabel: probe.label,
+            liveIdentifier: probe.identifier
+        ) else {
+            return
         }
-        let metrics = try observer.readScreenMetrics(activePid: entry.ownerPid ?? 0)
-        let probe = try probeLiveElement(axElement, description: "\(ref) \(entry.summary)")
-        guard probe.isValid else {
-            throw HelperCommandError(
-                code: .staleElement,
-                message: "Element '\(ref)' (\(entry.summary)) is no longer present in the current UI."
-            )
-        }
-        let boundsPx = OcclusionChecker.liveClippedBoundsPx(
-            framePt: probe.framePt,
-            screenWidthPt: metrics.widthPt,
-            screenHeightPt: metrics.heightPt,
-            screenWidthPx: metrics.widthPx,
-            screenHeightPx: metrics.heightPx,
-            scale: metrics.scale,
-            rotation: metrics.rotation
+        let nowSummary = entry.liveIdentitySummary(
+            liveType: probe.normalizedType,
+            liveLabel: probe.label,
+            liveIdentifier: probe.identifier
         )
-        guard !boundsPx.isEmpty else {
-            throw HelperCommandError(
-                code: .staleElement,
-                message: "Element '\(ref)' (\(entry.summary)) has no visible area in the current UI."
+        throw HelperCommandError(
+            code: .staleElement,
+            message: "Element '\(ref)' identity changed in place (was: \(entry.summary); now: \(nowSummary))."
+        )
+    }
+
+    private func resolveTargetBounds(_ req: ResolveTargetRequest) throws -> ResolveTargetResponse {
+        try req.validateTarget()
+        if let ref = req.ref {
+            let entry = try refRegistry.requireEntry(for: ref)
+            try observer.ensureDeviceUnlocked()
+            guard let axElement = liveAxElements[entry.uid] else {
+                throw HelperCommandError(
+                    code: .staleElement,
+                    message: "Element ref '\(ref)' handle is no longer available in the latest uiTree snapshot."
+                )
+            }
+            let metrics = try observer.readScreenMetrics(activePid: entry.ownerPid ?? 0)
+            let probe = try probeLiveElement(axElement, description: "\(ref) \(entry.summary)")
+            guard probe.isValid else {
+                refRegistry.remove(ref: ref)
+                liveAxElements.removeValue(forKey: entry.uid)
+                throw HelperCommandError(
+                    code: .staleElement,
+                    message: "Element '\(ref)' (\(entry.summary)) is no longer present in the current UI."
+                )
+            }
+            do {
+                try verifyRefIdentity(ref: ref, entry: entry, probe: probe)
+            } catch let err as HelperCommandError where err.code == .staleElement {
+                refRegistry.remove(ref: ref)
+                liveAxElements.removeValue(forKey: entry.uid)
+                throw err
+            }
+            let boundsPx = OcclusionChecker.liveClippedBoundsPx(
+                framePt: probe.framePt,
+                screenWidthPt: metrics.widthPt,
+                screenHeightPt: metrics.heightPt,
+                screenWidthPx: metrics.widthPx,
+                screenHeightPx: metrics.heightPx,
+                scale: metrics.scale,
+                rotation: metrics.rotation
+            )
+            guard !boundsPx.isEmpty else {
+                throw HelperCommandError(
+                    code: .staleElement,
+                    message: "Element '\(ref)' (\(entry.summary)) has no visible area in the current UI."
+                )
+            }
+            return ResolveTargetResponse(
+                ok: true,
+                bounds: boundsPx,
+                detail: "resolved \(ref) \(entry.summary)"
             )
         }
-        return ResolveRefResponse(
+
+        guard var effectiveSelector = req.selector else {
+            throw HelperCommandError(code: .invalidArgument, message: "Provide either 'selector' or 'ref'.")
+        }
+        if let includeSystemUi = req.include_system_ui {
+            effectiveSelector.include_system_ui = includeSystemUi || effectiveSelector.include_system_ui
+        }
+        let (match, ctx, ambiguityWarning) = try awaitMatch(selector: effectiveSelector, timeoutMs: 0)
+        recordObservations(from: ctx)
+        return ResolveTargetResponse(
             ok: true,
-            ref: ref,
-            bounds: boundsPx,
-            detail: "resolved \(ref) \(entry.summary)"
+            bounds: match.boundsPx,
+            detail: "resolved \(match.description)",
+            warning: ambiguityWarning
         )
     }
 
@@ -476,7 +487,7 @@ internal final class XCTestDriver {
         let offsetPxX = req.offset_x ?? 0
         let offsetPxY = req.offset_y ?? 0
 
-        // Fast single-element path for `@eN` refs (~3–19 ms probe instead of ~3.15s full tree re-capture).
+        // Fast single-element path for `@<ref>` short-hash refs (~3–19 ms probe instead of ~3.15s full tree re-capture).
         if let ref = req.ref {
             let entry = try refRegistry.requireEntry(for: ref)
             try observer.ensureDeviceUnlocked()
@@ -492,6 +503,9 @@ internal final class XCTestDriver {
                 let metrics = try observer.readScreenMetrics(activePid: entry.ownerPid ?? 0)
                 let probe = try probeLiveElement(axElement, description: "\(ref) \(entry.summary)")
                 do {
+                    if probe.isValid {
+                        try verifyRefIdentity(ref: ref, entry: entry, probe: probe)
+                    }
                     let tapPoint = try resolveTapPointWithOccluder(
                         probe: probe,
                         targetDescription: "\(ref) \(entry.summary)",
@@ -509,8 +523,14 @@ internal final class XCTestDriver {
                         warning: nil,
                         targetLabel: "\(ref) \(entry.summary)"
                     )
-                } catch let err as HelperCommandError where err.code == .staleElement && Date() < deadline {
-                    runMainLoopPollInterval(min(0.1, max(0.0, deadline.timeIntervalSinceNow)))
+                } catch let err as HelperCommandError where err.code == .staleElement {
+                    if Date() < deadline {
+                        runMainLoopPollInterval(min(0.1, max(0.0, deadline.timeIntervalSinceNow)))
+                    } else {
+                        refRegistry.remove(ref: ref)
+                        liveAxElements.removeValue(forKey: entry.uid)
+                        throw err
+                    }
                 }
             }
         }
@@ -705,8 +725,9 @@ internal final class XCTestDriver {
             rotation: metrics.rotation
         )
         eventBuffer.markActionBoundary(nowUptime: currentUptime())
-        let gestureName = planned.holdEnd ? "TEA Scroll" : "TEA Swipe"
-        let verb = planned.holdEnd ? "scroll" : "swipe"
+        let isDrag = planned.holdStartMs > 0
+        let gestureName = isDrag ? "TEA Drag" : (planned.holdEnd ? "TEA Scroll" : "TEA Swipe")
+        let verb = isDrag ? "drag" : (planned.holdEnd ? "scroll" : "swipe")
         try synthesizePointerGesture(planned.plan, name: gestureName)
         return SimpleResponse(ok: true, detail: "\(verb) \(planned.x1),\(planned.y1) -> \(planned.x2),\(planned.y2)")
     }
@@ -885,8 +906,7 @@ internal final class XCTestDriver {
                 windows: ctx.windows,
                 scale: ctx.metrics.scale,
                 screenWidthPx: ctx.metrics.widthPx,
-                screenHeightPx: ctx.metrics.heightPx,
-                visibleOnly: true
+                screenHeightPx: ctx.metrics.heightPx
             )
             switch SelectorMatcher.selectForAction(outcome: outcome, selector: selector) {
             case .invalidSelector(let msg): throw HelperCommandError(code: .invalidSelector, message: msg)
@@ -908,6 +928,7 @@ internal final class XCTestDriver {
                 withStart: CGPoint(x: plan.startPt.x, y: plan.startPt.y),
                 hasEndPoint: plan.endPt != nil && plan.moveOffsetSec != nil,
                 end: plan.endPt.map { CGPoint(x: $0.x, y: $0.y) } ?? .zero,
+                holdStartOffsetSec: plan.holdStartOffsetSec,
                 moveOffsetSec: plan.moveOffsetSec ?? 0.0,
                 liftOffsetSec: plan.liftOffsetSec,
                 name: name

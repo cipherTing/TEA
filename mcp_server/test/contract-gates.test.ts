@@ -1,0 +1,407 @@
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { Client } from "@modelcontextprotocol/client";
+import { InMemoryTransport } from "@modelcontextprotocol/server";
+import { requestError } from "../src/device/helper-http.js";
+import type { DeviceProvider } from "../src/device/types.js";
+import { buildApiReference, SERVER_INSTRUCTIONS } from "../src/guidance.js";
+import { diffCompactTrees, parseCompactTree } from "../src/tree-parser.js";
+import { createTeaMcpServer } from "../src/mcp.js";
+import {
+  ActionTargetSchema,
+  formatZodError,
+  TEA_ALL_METHOD_NAMES,
+  TEA_METHOD_NAMES,
+  TEA_RPC_SCHEMAS,
+  TEA_WORKER_MAP_METHODS,
+  TEA_WORKER_TOP_METHODS,
+} from "../src/protocol/index.js";
+import { WORKER_SOURCE } from "../src/repl/worker-source.js";
+import { TeaServer } from "../src/server.js";
+import { SessionManager } from "../src/session.js";
+
+const MCP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+const PTC_DISALLOWED_KEYWORDS = new Set([
+  "$schema",
+  "$ref",
+  "$defs",
+  "definitions",
+  "anyOf",
+  "allOf",
+  "not",
+  "if",
+  "then",
+  "else",
+  "dependentSchemas",
+  "dependentRequired",
+  "patternProperties",
+  "propertyNames",
+  "minLength",
+  "maxLength",
+  "pattern",
+  "format",
+  "minimum",
+  "maximum",
+  "exclusiveMinimum",
+  "exclusiveMaximum",
+  "multipleOf",
+  "minItems",
+  "maxItems",
+  "uniqueItems",
+  "prefixItems",
+]);
+
+function collectDisallowedSchemaKeywords(node: unknown, curPath = ""): string[] {
+  const hits: string[] = [];
+  if (!node || typeof node !== "object") return hits;
+  if (Array.isArray(node)) {
+    node.forEach((item, idx) => {
+      hits.push(...collectDisallowedSchemaKeywords(item, `${curPath}[${idx}]`));
+    });
+    return hits;
+  }
+  for (const [key, val] of Object.entries(node as Record<string, unknown>)) {
+    const nextPath = curPath ? `${curPath}.${key}` : key;
+    if (PTC_DISALLOWED_KEYWORDS.has(key)) {
+      hits.push(nextPath);
+    }
+    hits.push(...collectDisallowedSchemaKeywords(val, nextPath));
+  }
+  return hits;
+}
+
+describe("v0.1.4 Automated Contract Gates", () => {
+  it("Gate 1: enforces prompt byte budgets and forbids Error-Code Recovery Quick Table regression", () => {
+    expect(Buffer.byteLength(SERVER_INSTRUCTIONS, "utf8")).toBeLessThanOrEqual(600);
+
+    const server = new TeaServer();
+    const androidRef = buildApiReference(server, "android");
+    const iosSimRef = buildApiReference(server, "ios-simulator");
+    const iosDevRef = buildApiReference(server, "ios-device");
+
+    // Verify >= 30% reduction from v0.1.3 baselines (~18.9KB Android, ~22.2KB iOS)
+    expect(Buffer.byteLength(androidRef, "utf8")).toBeLessThanOrEqual(12_500);
+    expect(Buffer.byteLength(iosSimRef, "utf8")).toBeLessThanOrEqual(13_000);
+    expect(Buffer.byteLength(iosDevRef, "utf8")).toBeLessThanOrEqual(13_000);
+
+    for (const ref of [androidRef, iosSimRef, iosDevRef]) {
+      expect(ref).not.toContain("Error-Code Recovery Quick Table");
+      expect(ref).not.toContain("@eN");
+      expect(ref).not.toContain("@e9");
+      expect(ref).not.toContain("diff?: boolean");
+      expect(ref).not.toContain("cur.tree.includes");
+      expect(ref).toContain("tea.drag(");
+      expect(ref).toContain("tea.sleep(");
+      expect(ref).toContain("diff(base");
+      expect(ref).toContain("type UiWindow");
+      expect(ref).toContain("finger movement");
+    }
+  });
+
+  it("Gate 2: Client.listTools() returns 5 portable schemas with zero PTC disallowed keywords and platform-neutral wording", async () => {
+    const { server: mcpServer, tea: teaServer } = createTeaMcpServer();
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "contract-gate-client", version: "0.1.4" });
+
+    await Promise.all([mcpServer.connect(serverTransport), client.connect(clientTransport)]);
+    try {
+      const { tools } = await client.listTools();
+      expect(tools.map((t) => t.name)).toEqual([
+        "preflight",
+        "landing",
+        "tea_get_api_reference",
+        "tea_run_code",
+      ]);
+
+      const platformLeakRe =
+        /\b(adb|uiautomator|xctest|xcuitest|webdriveragent|simctl|devicectl|logcat|bundleId|activity|UIWindow|SpringBoard)\b/i;
+
+      for (const tool of tools) {
+        const disallowed = collectDisallowedSchemaKeywords(tool.inputSchema, tool.name);
+        expect(disallowed).toEqual([]);
+        expect(tool.description ?? "").not.toMatch(platformLeakRe);
+        const schemaText = JSON.stringify(tool.inputSchema);
+        expect(schemaText).not.toMatch(platformLeakRe);
+      }
+    } finally {
+      await client.close();
+      await mcpServer.close();
+      await teaServer.dispose();
+    }
+  });
+
+  it("Gate 3: enforces single source of truth across TEA_METHOD_NAMES, protocol/schemas, worker-source, and guidance", () => {
+    const workerMethods = [
+      ...TEA_WORKER_TOP_METHODS,
+      ...TEA_WORKER_MAP_METHODS.map((m) => `map.${m}`),
+    ];
+    expect(new Set(workerMethods)).toEqual(new Set(TEA_ALL_METHOD_NAMES));
+    expect(new Set(Object.keys(TEA_RPC_SCHEMAS))).toEqual(new Set(TEA_ALL_METHOD_NAMES));
+
+    for (const top of TEA_WORKER_TOP_METHODS) {
+      expect(WORKER_SOURCE).toContain(`"${top}"`);
+    }
+    for (const m of TEA_WORKER_MAP_METHODS) {
+      expect(WORKER_SOURCE).toContain(`"${m}"`);
+    }
+
+    const server = new TeaServer();
+    const androidRef = buildApiReference(server, "android");
+    const iosRef = buildApiReference(server, "ios-simulator");
+    for (const method of TEA_METHOD_NAMES) {
+      expect(androidRef).toContain(`tea.${method}`);
+      expect(iosRef).toContain(`tea.${method}`);
+    }
+    expect(iosRef).toContain("tea.isAccessibilityReady(");
+    expect(androidRef).not.toContain("tea.isAccessibilityReady(");
+  });
+
+  it("Gate 4: enforces core module max-line guard (src/kernel/*.ts <= 550, src/repl/*.ts <= 500)", () => {
+    const kernelDir = path.join(MCP_ROOT, "src", "kernel");
+    for (const file of readdirSync(kernelDir).filter((f) => f.endsWith(".ts"))) {
+      const lines = readFileSync(path.join(kernelDir, file), "utf8").split(/\r?\n/).length;
+      expect(lines, `src/kernel/${file} exceeded 550 lines (${lines})`).toBeLessThanOrEqual(550);
+    }
+
+    const replDir = path.join(MCP_ROOT, "src", "repl");
+    for (const file of readdirSync(replDir).filter((f) => f.endsWith(".ts"))) {
+      const lines = readFileSync(path.join(replDir, file), "utf8").split(/\r?\n/).length;
+      expect(lines, `src/repl/${file} exceeded 500 lines (${lines})`).toBeLessThanOrEqual(500);
+    }
+  });
+});
+
+describe("Zod v4 Runtime-Type-Aware Union Error Folding", () => {
+  it("reports exact NaN error on [NaN, 100] without swallowing invalid_type", () => {
+    const bad = [Number.NaN, 100];
+    const parsed = ActionTargetSchema.safeParse(bad);
+    expect(parsed.success).toBe(false);
+    if (!parsed.success) {
+      const formatted = formatZodError(bad, parsed.error, "click");
+      expect(formatted).toContain("[0]");
+      expect(formatted).toMatch(/NaN|number/i);
+    }
+  });
+
+  it("selects string branch for malformed ref '@e1' and object branch for '{ matchText: 123 }'", () => {
+    const badRef = ActionTargetSchema.safeParse("@e1");
+    expect(badRef.success).toBe(false);
+    if (!badRef.success) {
+      const msg = formatZodError("@e1", badRef.error, "click");
+      expect(msg).toContain("base36");
+    }
+
+    const badObj = { matchText: 123 };
+    const badSel = ActionTargetSchema.safeParse(badObj);
+    expect(badSel.success).toBe(false);
+    if (!badSel.success) {
+      const msg = formatZodError(badObj, badSel.error, "click");
+      expect(msg).toContain("matchText");
+      expect(msg).toContain("string");
+    }
+  });
+});
+
+describe("Pure Stateless snap.diff(base) & Multi-Window Context Fallback", () => {
+  const baseTree = [
+    "[1179x2556 rotation=0]",
+    "[window id=w100 type=app layer=1 bounds=[0,0][1179,2556] focused]",
+    'd0 Window [0,0][1179,2556]',
+    'd1 @7k2mpq Button text="Mic" [40,2100][200,2220]',
+    'd1 @9a8b7c Button text="Gift" [220,2100][380,2220]',
+    'd1 @1z2y3x StaticText text="Room 101" [40,120][400,180]',
+    'd1 @4m5n6p StaticText text="Timer 01:20" [40,200][300,260]',
+    'd1 @8q9w0e Button text="Chat" [400,2100][560,2220]',
+    'd1 @2r3t4y Button text="Exit" [980,120][1140,180]',
+  ].join("\n");
+
+  const updatedTree = baseTree.replace('text="Timer 01:20"', 'text="Timer 01:19"');
+
+  it("computes compact diff on small dynamic updates, unchanged marker on identical trees, and arbitrary-baseline diff", () => {
+    const s1 = { app: "com.demo.room", tree: baseTree };
+    const s2 = { app: "com.demo.room", tree: updatedTree };
+
+    const diff = diffCompactTrees(s1, s2);
+    expect(diff).toContain("[diff +1 -1 saved=");
+    expect(diff).toContain("[window id=w100 type=app layer=1 bounds=[0,0][1179,2556] focused]");
+    expect(diff).toContain('- d1 @4m5n6p StaticText text="Timer 01:20"');
+    expect(diff).toContain('+ d1 @4m5n6p StaticText text="Timer 01:19"');
+    expect(diff).not.toContain("@7k2mpq");
+
+    // Identical tree -> unchanged marker
+    expect(diffCompactTrees(s2, s2)).toBe("[diff unchanged]");
+    // Arbitrary raw string base works seamlessly
+    expect(diffCompactTrees(baseTree, s1)).toBe("[diff unchanged]");
+    // ParsedUiTree.prototype.diff works identically
+    expect(parseCompactTree(s2).diff(parseCompactTree(s1))).toBe(diff);
+  });
+
+  it("falls back to full tree on app/window context change or >65% diff and rejects invalid input", () => {
+    const s1 = { app: "com.demo.room", tree: baseTree };
+    const otherApp = { app: "com.demo.other", tree: baseTree };
+    const ctxFallback = diffCompactTrees(s1, otherApp);
+    expect(ctxFallback).toBe(`[diff fallback=context_changed]\n${baseTree}`);
+
+    const extraWindowTree = [
+      "[1179x2556 rotation=0]",
+      "[window id=w200 type=system layer=100 bounds=[40,400][1139,900] focused]",
+      'd0 Alert text="Allow?" [40,400][1139,900]',
+      "[window id=w100 type=app layer=1 bounds=[0,0][1179,2556]]",
+      'd0 Window [0,0][1179,2556]',
+    ].join("\n");
+    const winFallback = diffCompactTrees(s1, { app: "com.demo.room", tree: extraWindowTree });
+    expect(winFallback).toBe(`[diff fallback=context_changed]\n${extraWindowTree}`);
+
+    const completelyNewTree = [
+      "[1179x2556 rotation=0]",
+      "[window id=w100 type=app layer=1 bounds=[0,0][1179,2556] focused]",
+      'd0 Window [0,0][1179,2556]',
+      'd1 @aaaaaa StaticText text="Leaderboard Rank 1" [0,100][1179,200]',
+      'd1 @bbbbbb StaticText text="Leaderboard Rank 2" [0,200][1179,300]',
+      'd1 @cccccc StaticText text="Leaderboard Rank 3" [0,300][1179,400]',
+      'd1 @dddddd StaticText text="Leaderboard Rank 4" [0,400][1179,500]',
+      'd1 @eeeeee StaticText text="Leaderboard Rank 5" [0,500][1179,600]',
+    ].join("\n");
+    const largeFallback = diffCompactTrees(s1, { app: "com.demo.room", tree: completelyNewTree });
+    expect(largeFallback).toBe(`[diff fallback=diff_too_large]\n${completelyNewTree}`);
+
+    expect(() => diffCompactTrees(null as unknown as string, s1)).toThrow(TypeError);
+    expect(() => diffCompactTrees(s1, 123 as unknown as string)).toThrow(TypeError);
+  });
+});
+
+describe("v0.1.4 Runtime Hardening (REPL Reset Gate & Fetch Cause Diagnostics)", () => {
+  it("requestError surfaces nested err.cause code and message instead of bare 'fetch failed'", () => {
+    const connRefused = Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:50123"), {
+      code: "ECONNREFUSED",
+    });
+    const fetchErr = new TypeError("fetch failed", { cause: connRefused });
+    const devErr = requestError(fetchErr, "/tree", 5000, undefined, "ios-helper.log tail: crashed");
+    expect(devErr.code).toBe("device_unreachable");
+    expect(devErr.message).toContain("ECONNREFUSED");
+    expect(devErr.message).toContain("ios-helper.log tail: crashed");
+  });
+
+  it("ReplManager blocks concurrent runCode() until an in-flight reset() finishes completely", async () => {
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "tea-reset-gate-"));
+    const events: string[] = [];
+    let releaseSlowOp!: () => void;
+    const slowGate = new Promise<void>((res) => {
+      releaseSlowOp = res;
+    });
+
+    const stubProvider: DeviceProvider = {
+      platform: "android",
+      capabilities: () => ({
+        platform: "android",
+        supportedKeys: ["home", "back"],
+        supportsAppEntry: true,
+        supportsInputAppend: true,
+        supportsElementRef: true,
+      }),
+      async prepare() {
+        return { connection: { serial: "stub-1" }, warnings: [] };
+      },
+      async deviceEpochMs() {
+        return Date.now();
+      },
+      async page() {
+        return "com.demo/.Main";
+      },
+      async tree() {
+        events.push("slow_tree_start");
+        await slowGate;
+        events.push("slow_tree_end");
+        return { tree: "[1080x2400 rotation=0]\nd0 @7k2mpq View [0,0][1080,2400]" };
+      },
+      async shot() {
+        return { bytes: Buffer.from([1]), meta: { width: 1080, height: 2400, format: "png" } };
+      },
+      async apps() {
+        return [];
+      },
+      async launch(_c, appId) {
+        return appId;
+      },
+      async stop() {},
+      async openUrl(_c, u) {
+        return u;
+      },
+      async setClipboard(_c, t) {
+        return t;
+      },
+      async pressKey(_c, k) {
+        return k;
+      },
+      async perform() {
+        return '{"ok":true}';
+      },
+      async waitTransient() {
+        return { matched: false, timedOut: true, elapsedMs: 10 };
+      },
+      async uiSignals() {
+        return { nowEpochMs: Date.now(), keyboardVisible: false, events: [] };
+      },
+      async pollCrashes() {
+        return { reports: [], maxEpochMs: null };
+      },
+      async pollSystemEvents(_c, _s, _p, _l, env) {
+        return { events: [], anrs: [], maxEpochMs: null, updatedEnv: env, discoveredPackages: [] };
+      },
+    };
+
+    const server = new TeaServer({ sessions: new SessionManager(() => stubProvider) });
+    try {
+      await server.sessions.start({
+        platform: "android",
+        goal: "test reset race",
+        workspace_root: tmpDir,
+      });
+
+      const firstRun = server.repl.runCode({
+        code: "await tea.uiTree();",
+        description: "slow first run",
+      });
+
+      // Wait until first run enters provider.tree() inside session.serialize()
+      const deadline = Date.now() + 5000;
+      while (!events.includes("slow_tree_start") && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      expect(events).toContain("slow_tree_start");
+
+      let resetFinished = false;
+      const resetPromise = server.repl.reset().then((res) => {
+        resetFinished = true;
+        events.push("reset_done");
+        return res;
+      });
+
+      // Immediately launch a second runCode concurrently while reset() is blocked draining session queue
+      let slippedBeforeResetFinished = false;
+      const secondRun = server.repl.runCode({
+        code: 'inspect("second-ran");',
+        description: "concurrent second run",
+      }).then((res) => {
+        if (!resetFinished) slippedBeforeResetFinished = true;
+        events.push("second_done");
+        return res;
+      });
+
+      // Keep reset blocked for 80ms so any unlocked secondRun would race ahead
+      await new Promise((r) => setTimeout(r, 80));
+      releaseSlowOp();
+
+      await Promise.all([firstRun, resetPromise, secondRun]);
+      expect(slippedBeforeResetFinished).toBe(false);
+      expect(events.indexOf("reset_done")).toBeLessThan(events.indexOf("second_done"));
+    } finally {
+      await server.dispose();
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});

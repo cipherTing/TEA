@@ -9,6 +9,7 @@ import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import dev.tea.androidhelper.helper.protocol.AppEntry
 import dev.tea.androidhelper.helper.protocol.AppsResponse
+import dev.tea.androidhelper.helper.protocol.BoundsDto
 import dev.tea.androidhelper.helper.protocol.CommandResult
 import dev.tea.androidhelper.helper.protocol.ElementSelector
 import dev.tea.androidhelper.helper.protocol.ErrorCode
@@ -17,6 +18,7 @@ import dev.tea.androidhelper.helper.protocol.HelperCommandException
 import dev.tea.androidhelper.helper.protocol.HelperEventDto
 import dev.tea.androidhelper.helper.protocol.KeyName
 import dev.tea.androidhelper.helper.protocol.MatchMode
+import dev.tea.androidhelper.helper.protocol.ResolveTargetResponse
 import dev.tea.androidhelper.helper.protocol.SimpleResponse
 import dev.tea.androidhelper.helper.protocol.TransientWaitResponse
 import dev.tea.androidhelper.helper.protocol.TreeText
@@ -34,7 +36,7 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
         is HelperCommand.ClickElement -> clickElement(command)
         is HelperCommand.ClickScreen -> clickScreen(command)
         is HelperCommand.LongPressElement -> longPressElement(command)
-        is HelperCommand.FindElements -> findElements(command)
+        is HelperCommand.ResolveTarget -> resolveTarget(command)
         is HelperCommand.Swipe -> swipe(command)
         is HelperCommand.SetText -> setText(command)
         is HelperCommand.SetClipboard -> setClipboard(command)
@@ -45,6 +47,7 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
                 includeSystem = command.includeSystem,
                 includeInvisible = command.includeInvisible,
                 windowFilter = command.windowFilter,
+                refRegistry = service.refRegistry,
             ),
         )
         is HelperCommand.Screenshot -> screenshot(command)
@@ -64,11 +67,35 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
             nowMs = SystemClock::uptimeMillis,
         )
 
+    private suspend fun resolveActionTarget(
+        ref: String?,
+        selector: ElementSelector?,
+        includeSystemUi: Boolean?,
+        timeoutMs: Long?,
+    ): Pair<SelectedElement, String> {
+        validateElementActionTarget(ref, selector, includeSystemUi)
+        return if (ref != null) {
+            AccessibilityActions.resolveRefForActionWithTimeout(
+                service = service,
+                refRegistry = service.refRegistry,
+                ref = ref,
+                timeoutMs = resolveClickTimeoutMs(timeoutMs),
+            )
+        } else {
+            val sel = selector!!.let { s ->
+                if (includeSystemUi != null) s.copy(includeSystemUi = includeSystemUi || s.includeSystemUi) else s
+            }
+            val picked = AccessibilityActions.awaitOne(service, sel, resolveClickTimeoutMs(timeoutMs))
+            picked to AccessibilityActions.describe(picked.match)
+        }
+    }
+
     private suspend fun clickElement(command: HelperCommand.ClickElement): CommandResult {
-        val selected = AccessibilityActions.awaitOne(
-            service,
-            command.selector,
-            resolveClickTimeoutMs(command.timeoutMs),
+        val (selected, targetDesc) = resolveActionTarget(
+            ref = command.ref,
+            selector = command.selector,
+            includeSystemUi = command.includeSystemUi,
+            timeoutMs = command.timeoutMs,
         )
         return try {
             val (x, y) = AccessibilityActions.click(
@@ -79,7 +106,7 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
                 onBeforeDispatch = { service.markActionBoundary() },
             )
             SimpleResponse(
-                detail = "clicked ${AccessibilityActions.describe(selected.match)} at ${x.toInt()},${y.toInt()}",
+                detail = "clicked $targetDesc at ${x.toInt()},${y.toInt()}",
                 warning = selected.warning,
             )
         } finally {
@@ -103,10 +130,11 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
     }
 
     private suspend fun longPressElement(command: HelperCommand.LongPressElement): CommandResult {
-        val selected = AccessibilityActions.awaitOne(
-            service,
-            command.selector,
-            resolveClickTimeoutMs(command.timeoutMs),
+        val (selected, targetDesc) = resolveActionTarget(
+            ref = command.ref,
+            selector = command.selector,
+            includeSystemUi = command.includeSystemUi,
+            timeoutMs = command.timeoutMs,
         )
         val duration = (command.durationMs ?: 700L).coerceIn(200L, 10_000L)
         return try {
@@ -119,7 +147,7 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
                 onBeforeDispatch = { service.markActionBoundary() },
             )
             SimpleResponse(
-                detail = "long-pressed ${AccessibilityActions.describe(selected.match)} at ${x.toInt()},${y.toInt()} for ${duration}ms",
+                detail = "long-pressed $targetDesc at ${x.toInt()},${y.toInt()} for ${duration}ms",
                 warning = selected.warning,
             )
         } finally {
@@ -127,37 +155,38 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
         }
     }
 
-    private fun findElements(command: HelperCommand.FindElements): CommandResult {
-        val selector = resolveFindSelector(command)
-        val outcome = AccessibilityActions.findOutcome(
-            service = service,
-            selector = selector,
-            visibleOnly = command.visibleOnly,
+    private suspend fun resolveTarget(command: HelperCommand.ResolveTarget): CommandResult {
+        val (selected, targetDesc) = resolveActionTarget(
+            ref = command.ref,
+            selector = command.selector,
+            includeSystemUi = command.includeSystemUi,
+            timeoutMs = 0L,
         )
-        val matches = outcome.matches
-        val limit = (command.limit ?: 20).coerceIn(1, 100)
         return try {
-            val selected = selectFindMatches(matches, selector, limit) {
-                AccessibilityActions.candidateSuffix(service, selector)
-            }
-            if (selected.isEmpty()) {
-                TreeText("", width = outcome.width, height = outcome.height)
-            } else {
-                TreeText(
-                    text = TreeDumper.dumpMatches(service, selected, outcome.width, outcome.height),
-                    width = outcome.width,
-                    height = outcome.height,
-                )
-            }
+            val b = selected.match.bounds
+            ResolveTargetResponse(
+                ok = true,
+                bounds = BoundsDto(left = b.left, top = b.top, right = b.right, bottom = b.bottom),
+                detail = "resolved $targetDesc",
+                warning = selected.warning,
+            )
         } finally {
-            matches.forEach { it.dispose() }
+            selected.dispose()
         }
     }
 
     private suspend fun swipe(command: HelperCommand.Swipe): CommandResult {
         validateSwipeCoordinates(command.x1, command.y1, command.x2, command.y2)
-        val duration = resolveDragDurationMs(command.duration, command.holdEnd)
-        val verb = if (command.holdEnd) "scroll" else "swipe"
+        val holdStartMs = validateOptionalHoldMs(command.holdStartMs, MAX_HOLD_START_MS, "hold_start_ms")
+        val explicitHoldEndMs = command.holdEndMs?.let { validateOptionalHoldMs(it, MAX_HOLD_END_MS, "hold_end_ms") }
+        val effectiveHoldEndMs = explicitHoldEndMs ?: if (command.holdEnd) SCROLL_END_HOLD_MS else 0L
+        val isDrag = holdStartMs > 0L || explicitHoldEndMs != null
+        val duration = resolveDragDurationMs(command.duration, holdEnd = command.holdEnd || effectiveHoldEndMs > 0L, isDrag = isDrag)
+        val verb = when {
+            holdStartMs > 0L -> "drag"
+            effectiveHoldEndMs > 0L -> "scroll"
+            else -> "swipe"
+        }
         val label = "$verb ${command.x1.toInt()},${command.y1.toInt()} -> ${command.x2.toInt()},${command.y2.toInt()}"
         service.markActionBoundary()
         val segmentHoldEnd = computeScrollHoldEndPoint(command.x1, command.y1, command.x2, command.y2)
@@ -167,29 +196,47 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
                 lineTo(command.x2, command.y2)
             }
         }
-        val holdEnd = if (command.holdEnd) segmentHoldEnd else null
-        if (holdEnd == null) {
-            val gesture = GestureDescription.Builder()
-                .addStroke(GestureDescription.StrokeDescription(movePath, 0L, duration, false))
-                .build()
-            AccessibilityActions.dispatchGestureAndAwait(service, gesture, duration, label)
-        } else {
-            val moveStroke = GestureDescription.StrokeDescription(movePath, 0L, duration, true)
-            val moveGesture = GestureDescription.Builder()
-                .addStroke(moveStroke)
-                .build()
-            AccessibilityActions.dispatchGestureAndAwait(service, moveGesture, duration, label)
+        val holdEndPt = if (effectiveHoldEndMs > 0L) segmentHoldEnd else null
 
-            val (holdX, holdY) = holdEnd
+        var activeStroke: GestureDescription.StrokeDescription? = null
+        if (holdStartMs > 0L) {
+            val startHoldPath = Path().apply { moveTo(command.x1, command.y1) }
+            val startStroke = GestureDescription.StrokeDescription(startHoldPath, 0L, holdStartMs, true)
+            AccessibilityActions.dispatchGestureAndAwait(
+                service,
+                GestureDescription.Builder().addStroke(startStroke).build(),
+                holdStartMs,
+                "$label (hold-start)",
+            )
+            activeStroke = startStroke
+        }
+
+        val moveWillContinue = holdEndPt != null
+        val moveStroke = if (activeStroke != null) {
+            activeStroke.continueStroke(movePath, 0L, duration, moveWillContinue)
+        } else {
+            GestureDescription.StrokeDescription(movePath, 0L, duration, moveWillContinue)
+        }
+        AccessibilityActions.dispatchGestureAndAwait(
+            service,
+            GestureDescription.Builder().addStroke(moveStroke).build(),
+            duration,
+            label,
+        )
+
+        if (holdEndPt != null) {
+            val (holdX, holdY) = holdEndPt
             val holdPath = Path().apply {
                 moveTo(command.x2, command.y2)
                 lineTo(holdX, holdY)
             }
-            val holdStroke = moveStroke.continueStroke(holdPath, 0L, SCROLL_END_HOLD_MS, false)
-            val holdGesture = GestureDescription.Builder()
-                .addStroke(holdStroke)
-                .build()
-            AccessibilityActions.dispatchGestureAndAwait(service, holdGesture, SCROLL_END_HOLD_MS, "$label (hold)")
+            val holdStroke = moveStroke.continueStroke(holdPath, 0L, effectiveHoldEndMs, false)
+            AccessibilityActions.dispatchGestureAndAwait(
+                service,
+                GestureDescription.Builder().addStroke(holdStroke).build(),
+                effectiveHoldEndMs,
+                "$label (hold-end)",
+            )
         }
         return SimpleResponse(detail = label)
     }
@@ -293,12 +340,48 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
         internal const val MAX_SWIPE_DURATION_MS = 1_000L
         internal const val DEFAULT_SWIPE_DURATION_MS = 250L
         internal const val MAX_SCROLL_DURATION_MS = 2_000L
+        internal const val MAX_DRAG_DURATION_MS = 3_000L
         internal const val DEFAULT_SCROLL_DURATION_MS = 400L
         internal const val SCROLL_END_HOLD_MS = 250L
+        internal const val MAX_HOLD_START_MS = 5_000L
+        internal const val MAX_HOLD_END_MS = 2_000L
         internal const val SCROLL_END_HOLD_EPSILON_PX = 1f
         internal const val DEFAULT_WAIT_TRANSIENT_TIMEOUT_MS = 3_000L
         internal const val MIN_WAIT_TRANSIENT_TIMEOUT_MS = 100L
         internal const val MAX_WAIT_TRANSIENT_TIMEOUT_MS = 5_000L
+
+        internal fun validateElementActionTarget(
+            ref: String?,
+            selector: ElementSelector?,
+            includeSystemUi: Boolean?,
+        ) {
+            if (ref != null) {
+                if (ref.isBlank()) {
+                    throw HelperCommandException(ErrorCode.INVALID_ARGUMENT, "ref must be a non-empty string.")
+                }
+                if (selector != null) {
+                    throw HelperCommandException(ErrorCode.INVALID_ARGUMENT, "ref is mutually exclusive with selector.")
+                }
+                if (includeSystemUi != null) {
+                    throw HelperCommandException(
+                        ErrorCode.INVALID_ARGUMENT,
+                        "include_system_ui is not supported with ref targets.",
+                    )
+                }
+                return
+            }
+            if (selector == null) {
+                throw HelperCommandException(ErrorCode.INVALID_ARGUMENT, "Provide either 'selector' or 'ref'.")
+            }
+        }
+
+        internal fun validateOptionalHoldMs(raw: Long?, maxMs: Long, fieldName: String): Long {
+            val value = raw ?: return 0L
+            if (value < 0L || value > maxMs) {
+                throw HelperCommandException(ErrorCode.BAD_REQUEST, "$fieldName must be between 0 and $maxMs.")
+            }
+            return value
+        }
 
         internal fun validateSwipeCoordinates(x1: Float, y1: Float, x2: Float, y2: Float) {
             if (!x1.isFinite() || !y1.isFinite() || !x2.isFinite() || !y2.isFinite()) {
@@ -315,9 +398,17 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
             }
         }
 
-        internal fun resolveDragDurationMs(rawDuration: Long?, holdEnd: Boolean): Long {
-            val defaultMs = if (holdEnd) DEFAULT_SCROLL_DURATION_MS else DEFAULT_SWIPE_DURATION_MS
-            val maxMs = if (holdEnd) MAX_SCROLL_DURATION_MS else MAX_SWIPE_DURATION_MS
+        internal fun resolveDragDurationMs(
+            rawDuration: Long?,
+            holdEnd: Boolean,
+            isDrag: Boolean = false,
+        ): Long {
+            val defaultMs = if (holdEnd || isDrag) DEFAULT_SCROLL_DURATION_MS else DEFAULT_SWIPE_DURATION_MS
+            val maxMs = when {
+                isDrag -> MAX_DRAG_DURATION_MS
+                holdEnd -> MAX_SCROLL_DURATION_MS
+                else -> MAX_SWIPE_DURATION_MS
+            }
             return (rawDuration ?: defaultMs).coerceIn(MIN_DRAG_DURATION_MS, maxMs)
         }
 
@@ -350,9 +441,6 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
 
         internal fun findFocusedInput(service: AccessibilityService): AccessibilityNodeInfo? =
             service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-
-        internal fun resolveFindSelector(command: HelperCommand.FindElements): ElementSelector =
-            command.selector.copy(includeSystemUi = command.includeSystemUi || command.selector.includeSystemUi)
 
         internal suspend fun executeWaitTransient(
             command: HelperCommand.WaitTransient,
@@ -436,26 +524,6 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
                 )
             }
             return SimpleResponse(detail = "${if (append) "appended" else "set"} (${text.length} chars)")
-        }
-
-        internal fun <T> selectFindMatches(
-            matches: List<T>,
-            selector: ElementSelector,
-            limit: Int,
-            candidateSuffix: () -> String = { "" },
-        ): List<T> {
-            if (matches.isEmpty()) return emptyList()
-            val selected = selector.index?.let { index ->
-                if (index >= matches.size) {
-                    throw HelperCommandException(
-                        ErrorCode.ELEMENT_INDEX_OUT_OF_RANGE,
-                        "index $index is out of range: ${matches.size} element(s) match " +
-                            "${selector.describe()}${candidateSuffix()}",
-                    )
-                }
-                listOf(matches[index])
-            } ?: matches
-            return selected.take(limit)
         }
     }
 }

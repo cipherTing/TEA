@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { rmSync } from "node:fs";
 import {
   combineAbortSignals,
   currentAbortSignal,
@@ -72,7 +73,6 @@ export class Session {
   private readonly closeController = new AbortController();
   private readonly issuedShots = new Map<string, IssuedShotMeta>();
   private readonly readinessWaitStartedAt = new Map<string, ReadinessWaitTracker>();
-  private readonly remindedMultiWindowSets = new Set<string>();
   private chain: Promise<unknown> = Promise.resolve();
   private disposePromise: Promise<void> | null = null;
 
@@ -110,14 +110,6 @@ export class Session {
 
   clearGeometry(): void {
     this.geometry = null;
-  }
-
-  markMultiWindowReminded(windowSetKey: string): boolean {
-    if (this.closed || this.remindedMultiWindowSets.has(windowSetKey)) {
-      return false;
-    }
-    this.remindedMultiWindowSets.add(windowSetKey);
-    return true;
   }
 
   toDeviceEpochMs(hostEpochMs: number): number {
@@ -214,7 +206,6 @@ export class Session {
     this.closed = true;
     this.issuedShots.clear();
     this.readinessWaitStartedAt.clear();
-    this.remindedMultiWindowSets.clear();
     this.closeController.abort(new Error("Session closed"));
     try {
       const p = runWithoutAbortSignal(() =>
@@ -573,7 +564,24 @@ export class SessionManager {
       }
 
       return runWithAbortSignal(signal, async () => {
-        const prepareResult = await provider.prepare(params.device ?? null);
+        const runDir = RunDir.create(params.workspace_root);
+        const rollbackRunDir = () => {
+          try {
+            rmSync(runDir.absPath(), { recursive: true, force: true });
+          } catch {
+            // Best-effort cleanup of unused run directory
+          }
+        };
+
+        let prepareResult: Awaited<ReturnType<DeviceProvider["prepare"]>>;
+        try {
+          prepareResult = await provider.prepare(params.device ?? null, {
+            logsDir: runDir.logsPath(),
+          });
+        } catch (err) {
+          rollbackRunDir();
+          throw err;
+        }
         const connection = prepareResult.connection;
         const disposePrepared = async () => {
           try {
@@ -583,6 +591,7 @@ export class SessionManager {
           } catch {
             // Best-effort cleanup
           }
+          rollbackRunDir();
         };
 
         if (signal?.aborted) {
@@ -602,13 +611,6 @@ export class SessionManager {
         if (signal?.aborted) {
           await disposePrepared();
           throw DeviceError.timeout("Preflight cancelled.");
-        }
-        let runDir: RunDir;
-        try {
-          runDir = RunDir.create(params.workspace_root);
-        } catch (err) {
-          await disposePrepared();
-          throw err;
         }
         const session = new Session({
           id: randomUUID(),

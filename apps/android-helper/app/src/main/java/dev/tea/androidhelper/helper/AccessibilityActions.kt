@@ -14,6 +14,7 @@ import dev.tea.androidhelper.helper.protocol.HelperCommandException
 import dev.tea.androidhelper.helper.protocol.MatchMode
 import java.util.regex.PatternSyntaxException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal data class ElementMatch(
@@ -96,7 +97,6 @@ internal object AccessibilityActions {
     internal fun findOutcome(
         service: AccessibilityService,
         selector: ElementSelector,
-        visibleOnly: Boolean = false,
         captureWindowSnapshots: Boolean = false,
     ): FindOutcome {
         validate(selector)
@@ -128,7 +128,6 @@ internal object AccessibilityActions {
                         node = root,
                         clip = clip,
                         matcher = matcher,
-                        visibleOnly = visibleOnly,
                         windowId = win?.id,
                         windowLayer = win?.layer,
                         windowIsInputMethod = win?.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD,
@@ -154,7 +153,6 @@ internal object AccessibilityActions {
                         clip = clip,
                         matcher = matcher,
                         anchorMatcher = anchorMatcher,
-                        visibleOnly = visibleOnly,
                         windowId = win?.id,
                         windowLayer = win?.layer,
                         windowIsInputMethod = win?.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD,
@@ -398,7 +396,6 @@ internal object AccessibilityActions {
                 val outcome = findOutcome(
                     service,
                     selector,
-                    visibleOnly = true,
                     captureWindowSnapshots = true,
                 )
                 latestSnapshots = outcome.windowSnapshots
@@ -419,6 +416,138 @@ internal object AccessibilityActions {
             screenWidth = latestWidth,
             screenHeight = latestHeight,
         )
+    }
+
+    /**
+     * Single-element O(1) live probe for a component short ref (`@<6-char base36>`):
+     * refreshes the cached `AccessibilityNodeInfo`, verifies visibility and RecyclerView
+     * anti-reuse semantic identity, and clips bounds against live display + window geometry.
+     */
+    internal suspend fun resolveRefForActionWithTimeout(
+        service: AccessibilityService,
+        refRegistry: ElementRefRegistry<AccessibilityNodeInfo>,
+        ref: String,
+        timeoutMs: Long,
+    ): Pair<SelectedElement, String> {
+        val budgetMs = timeoutMs.coerceAtLeast(0L)
+        if (budgetMs == 0L) {
+            return resolveRefForAction(service, refRegistry, ref, evictOnTransientMiss = true)
+        }
+        val deadlineNs = System.nanoTime() + budgetMs * 1_000_000L
+        while (true) {
+            try {
+                return resolveRefForAction(
+                    service = service,
+                    refRegistry = refRegistry,
+                    ref = ref,
+                    evictOnTransientMiss = false,
+                )
+            } catch (err: HelperCommandException) {
+                val msg = err.message.orEmpty()
+                val isTransient = err.code == ErrorCode.STALE_ELEMENT &&
+                    (msg.contains("no longer present or visible") || msg.contains("no visible on-screen area"))
+                if (!isTransient || System.nanoTime() >= deadlineNs) {
+                    if (isTransient) refRegistry.remove(ref)
+                    throw err
+                }
+                delay(100L)
+            }
+        }
+    }
+
+    internal fun resolveRefForAction(
+        service: AccessibilityService,
+        refRegistry: ElementRefRegistry<AccessibilityNodeInfo>,
+        ref: String,
+        evictOnTransientMiss: Boolean = true,
+    ): Pair<SelectedElement, String> {
+        val entry = refRegistry.checkout(ref) { node ->
+            @Suppress("DEPRECATION")
+            AccessibilityNodeInfo.obtain(node)
+        }
+        val privateCopy = entry.handle
+        var transferred = false
+        try {
+            val refreshed = runCatching { privateCopy.refresh() }.getOrDefault(false)
+            if (!refreshed || !privateCopy.isVisibleToUser) {
+                if (evictOnTransientMiss) refRegistry.remove(ref)
+                throw HelperCommandException(
+                    ErrorCode.STALE_ELEMENT,
+                    "Element '$ref' (${entry.fingerprint.summary}) is no longer present or visible in the current UI.",
+                )
+            }
+            val currentFp = NodeSemanticFingerprint(
+                className = privateCopy.className?.toString().orEmpty().ifBlank { "android.view.View" },
+                resourceId = privateCopy.viewIdResourceName,
+                text = TreeDumper.textValue(privateCopy),
+                label = privateCopy.contentDescription?.toString()?.takeIf { it.isNotEmpty() },
+                editable = privateCopy.isEditable,
+            )
+            if (NodeSemanticFingerprint.hasMutatedIdentity(entry.fingerprint, currentFp)) {
+                refRegistry.remove(ref)
+                throw HelperCommandException(
+                    ErrorCode.STALE_ELEMENT,
+                    "Element '$ref' (${entry.fingerprint.summary}) changed identity to ${currentFp.summary} (recycled or replaced).",
+                )
+            }
+
+            val size = TreeDumper.physicalDisplaySize(service)
+            val screen = Rect(0, 0, size.x, size.y)
+            val windows = runCatching { service.windows }.getOrDefault(emptyList())
+            val snapshots: List<WindowSnapshot>
+            var targetWindowClip = screen
+            var targetWindowLayer: Int? = null
+            var targetWindowIsIme = false
+            val targetWindowId = entry.windowId?.takeIf { it >= 0 } ?: privateCopy.windowId.takeIf { it >= 0 }
+            try {
+                snapshots = if (windows.isNotEmpty()) snapshotWindows(windows, emptyMap()) else emptyList()
+                if (targetWindowId != null) {
+                    val matchedWin = windows.firstOrNull { it.id == targetWindowId }
+                    if (matchedWin != null) {
+                        val winRect = Rect()
+                        matchedWin.getBoundsInScreen(winRect)
+                        if (!winRect.isEmpty) {
+                            val intersected = Rect(winRect)
+                            if (intersected.intersect(screen)) {
+                                targetWindowClip = intersected
+                            }
+                        }
+                        targetWindowLayer = matchedWin.layer
+                        targetWindowIsIme = matchedWin.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD
+                    }
+                }
+            } finally {
+                windows.forEach(AccessibilityWindowInfo::recycleCompat)
+            }
+
+            val viewport = NodeViewport(privateCopy, targetWindowClip)
+            if (viewport.offscreen || viewport.bounds.isEmpty) {
+                if (evictOnTransientMiss) refRegistry.remove(ref)
+                throw HelperCommandException(
+                    ErrorCode.STALE_ELEMENT,
+                    "Element '$ref' (${entry.fingerprint.summary}) has no visible on-screen area.",
+                )
+            }
+            val selected = SelectedElement(
+                match = ElementMatch(
+                    node = privateCopy,
+                    viewport = viewport,
+                    windowId = targetWindowId,
+                    windowLayer = targetWindowLayer,
+                    windowIsInputMethod = targetWindowIsIme,
+                ),
+                warning = null,
+                windowSnapshots = snapshots,
+                screenWidth = size.x,
+                screenHeight = size.y,
+            )
+            transferred = true
+            return selected to "$ref ${currentFp.summary}"
+        } finally {
+            if (!transferred) {
+                privateCopy.recycleCompat()
+            }
+        }
     }
 
     suspend fun click(
@@ -590,7 +719,6 @@ internal object AccessibilityActions {
         node: AccessibilityNodeInfo,
         clip: Rect,
         matcher: SelectorMatcher,
-        visibleOnly: Boolean,
         windowId: Int?,
         windowLayer: Int?,
         windowIsInputMethod: Boolean,
@@ -599,7 +727,7 @@ internal object AccessibilityActions {
         inheritedOffscreenDirection: String? = null,
     ) {
         val viewport = NodeViewport(node, clip, inheritedOffscreen, inheritedOffscreenDirection)
-        if (node.isVisibleToUser && viewport.hasMatchableGeometry(visibleOnly) && matcher.matches(node)) {
+        if (node.isVisibleToUser && viewport.hasMatchableGeometry() && matcher.matches(node)) {
             out += ElementMatch(
                 node = node.copyCompat(),
                 viewport = viewport,
@@ -608,13 +736,12 @@ internal object AccessibilityActions {
                 windowIsInputMethod = windowIsInputMethod,
             )
         }
-        if (visibleOnly && viewport.childInheritedOffscreen) return
+        if (viewport.childInheritedOffscreen) return
         node.forEachVisibleChild { child ->
             visit(
                 node = child,
                 clip = viewport.childClip,
                 matcher = matcher,
-                visibleOnly = visibleOnly,
                 windowId = windowId,
                 windowLayer = windowLayer,
                 windowIsInputMethod = windowIsInputMethod,
@@ -631,7 +758,6 @@ internal object AccessibilityActions {
         clip: Rect,
         matcher: SelectorMatcher,
         anchorMatcher: FieldMatcher,
-        visibleOnly: Boolean,
         windowId: Int?,
         windowLayer: Int?,
         windowIsInputMethod: Boolean,
@@ -641,7 +767,7 @@ internal object AccessibilityActions {
     ) {
         val viewport = NodeViewport(node, clip, inheritedOffscreen, inheritedOffscreenDirection)
         val idx = out.size
-        val visible = node.isVisibleToUser && viewport.hasMatchableGeometry(visibleOnly)
+        val visible = node.isVisibleToUser && viewport.hasMatchableGeometry()
         val isAnchor = visible && (anchorMatcher.matches(TreeDumper.textValue(node)) || anchorMatcher.matches(node.contentDescription))
         val isTarget = visible && matcher.matches(node)
         val containerRect = if (viewport.bounds.isEmpty) viewport.rawBounds else viewport.bounds
@@ -669,7 +795,7 @@ internal object AccessibilityActions {
                 ),
             ),
         )
-        if (visibleOnly && viewport.childInheritedOffscreen) return
+        if (viewport.childInheritedOffscreen) return
         node.forEachVisibleChild { child ->
             collectForAnchor(
                 node = child,
@@ -677,7 +803,6 @@ internal object AccessibilityActions {
                 clip = viewport.childClip,
                 matcher = matcher,
                 anchorMatcher = anchorMatcher,
-                visibleOnly = visibleOnly,
                 windowId = windowId,
                 windowLayer = windowLayer,
                 windowIsInputMethod = windowIsInputMethod,

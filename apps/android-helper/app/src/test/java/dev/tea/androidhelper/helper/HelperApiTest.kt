@@ -1,6 +1,7 @@
 package dev.tea.androidhelper.helper
 
 import android.os.Build
+import dev.tea.androidhelper.helper.protocol.BoundsDto
 import dev.tea.androidhelper.helper.protocol.CommandResult
 import dev.tea.androidhelper.helper.protocol.ElementSelector
 import dev.tea.androidhelper.helper.protocol.ErrorCode
@@ -9,6 +10,7 @@ import dev.tea.androidhelper.helper.protocol.HelperCommandException
 import dev.tea.androidhelper.helper.protocol.HelperEventDto
 import dev.tea.androidhelper.helper.protocol.ImageBytes
 import dev.tea.androidhelper.helper.protocol.MatchMode
+import dev.tea.androidhelper.helper.protocol.ResolveTargetResponse
 import dev.tea.androidhelper.helper.protocol.SimpleResponse
 import dev.tea.androidhelper.helper.protocol.StateResponse
 import dev.tea.androidhelper.helper.protocol.TransientWaitResponse
@@ -154,55 +156,6 @@ class HelperApiTest {
         assertEquals(
             listOf(HelperCommand.MarkActionBoundary, HelperCommand.MarkActionBoundary),
             okExecutor.seen,
-        )
-    }
-
-    @Test
-    fun `find_elements forwards visible_only and emits geometry headers on both empty and matched responses`() = testApplication {
-        TokenStore.set("t0")
-        val executor = FakeExecutor { command ->
-            val find = command as HelperCommand.FindElements
-            if (find.selector.text == "Missing") {
-                TreeText("", width = 1080, height = 2400)
-            } else {
-                TreeText(
-                    text = "[2400x1080 rotation=90]\n- TextView text=\"Feed\" [0,100][2400,900]",
-                    width = 2400,
-                    height = 1080,
-                )
-            }
-        }
-        application { helperApi(executor) }
-
-        val emptyRes = client.post("/find_elements") {
-            header("X-Tea-Token", "t0")
-            contentType(ContentType.Application.Json)
-            setBody("""{"selector":{"text":"Missing"}}""")
-        }
-        assertEquals(HttpStatusCode.OK, emptyRes.status)
-        assertEquals("", emptyRes.bodyAsText())
-        assertEquals("1080", emptyRes.headers["X-Tea-Width"])
-        assertEquals("2400", emptyRes.headers["X-Tea-Height"])
-
-        val visibleRes = client.post("/find_elements") {
-            header("X-Tea-Token", "t0")
-            contentType(ContentType.Application.Json)
-            setBody("""{"selector":{"text":"Feed"},"visible_only":true,"limit":1}""")
-        }
-        assertEquals(HttpStatusCode.OK, visibleRes.status)
-        assertEquals(
-            "[2400x1080 rotation=90]\n- TextView text=\"Feed\" [0,100][2400,900]",
-            visibleRes.bodyAsText(),
-        )
-        assertEquals("2400", visibleRes.headers["X-Tea-Width"])
-        assertEquals("1080", visibleRes.headers["X-Tea-Height"])
-
-        assertEquals(
-            listOf(
-                HelperCommand.FindElements(selector = ElementSelector(text = "Missing"), visibleOnly = false),
-                HelperCommand.FindElements(selector = ElementSelector(text = "Feed"), limit = 1, visibleOnly = true),
-            ),
-            executor.seen,
         )
     }
 
@@ -692,7 +645,7 @@ class HelperApiTest {
             "/click_element" to """{"selector":{"text":"Save"}}""",
             "/click_screen" to """{"x":1,"y":2,"description":"Save"}""",
             "/long_press_element" to """{"selector":{"text":"Save"}}""",
-            "/find_elements" to """{"selector":{"text":"Save"}}""",
+            "/resolve_target" to """{"selector":{"text":"Save"}}""",
             "/swipe" to """{"x1":1,"y1":2,"x2":3,"y2":4}""",
             "/text" to """{"text":"hi"}""",
             "/key" to """{"key":"back","count":2}""",
@@ -806,5 +759,109 @@ class HelperApiTest {
             assertEquals("POST $endpoint", HttpStatusCode.BadRequest, res.status)
             assertTrue(res.bodyAsText().contains("\"bad_request\""))
         }
+    }
+
+    @Test
+    fun `resolve_target, ref targeting on click and long_press, and 3-segment swipe options round trip`() = testApplication {
+        TokenStore.set("t0")
+        val seen = mutableListOf<HelperCommand>()
+        val executor = CommandExecutor { command ->
+            seen += command
+            when (command) {
+                is HelperCommand.ResolveTarget -> {
+                    if (command.ref == "@stale0") {
+                        throw HelperCommandException(ErrorCode.STALE_ELEMENT, "Element ref '@stale0' is stale.")
+                    }
+                    if (command.selector != null) {
+                        ResolveTargetResponse(
+                            bounds = BoundsDto(left = 0, top = 100, right = 1080, bottom = 2200),
+                            detail = "resolved RecyclerView",
+                            warning = "ambiguous: matched 2 elements",
+                        )
+                    } else {
+                        ResolveTargetResponse(
+                            bounds = BoundsDto(left = 10, top = 20, right = 110, bottom = 80),
+                            detail = "resolved ${command.ref}",
+                        )
+                    }
+                }
+                else -> SimpleResponse(detail = "ok")
+            }
+        }
+        application { helperApi(executor) }
+
+        val resolved = client.post("/resolve_target") {
+            header("X-Tea-Token", "t0")
+            contentType(ContentType.Application.Json)
+            setBody("""{"ref":"@7k2mpq"}""")
+        }
+        assertEquals(HttpStatusCode.OK, resolved.status)
+        assertEquals(
+            """{"ok":true,"bounds":{"left":10,"top":20,"right":110,"bottom":80},"detail":"resolved @7k2mpq"}""",
+            resolved.bodyAsText(),
+        )
+
+        val resolvedSelector = client.post("/resolve_target") {
+            header("X-Tea-Token", "t0")
+            contentType(ContentType.Application.Json)
+            setBody("""{"selector":{"element_type":"RecyclerView"},"include_system_ui":true}""")
+        }
+        assertEquals(HttpStatusCode.OK, resolvedSelector.status)
+        assertEquals(
+            """{"ok":true,"bounds":{"left":0,"top":100,"right":1080,"bottom":2200},"detail":"resolved RecyclerView","warning":"ambiguous: matched 2 elements"}""",
+            resolvedSelector.bodyAsText(),
+        )
+
+        val stale = client.post("/resolve_target") {
+            header("X-Tea-Token", "t0")
+            contentType(ContentType.Application.Json)
+            setBody("""{"ref":"@stale0"}""")
+        }
+        assertEquals(HttpStatusCode.Conflict, stale.status)
+        assertTrue(stale.bodyAsText().contains("\"stale_element\""))
+
+        val clickRef = client.post("/click_element") {
+            header("X-Tea-Token", "t0")
+            contentType(ContentType.Application.Json)
+            setBody("""{"ref":"@7k2mpq","offset_x":4,"offset_y":-6}""")
+        }
+        assertEquals(HttpStatusCode.OK, clickRef.status)
+
+        val longPressRef = client.post("/long_press_element") {
+            header("X-Tea-Token", "t0")
+            contentType(ContentType.Application.Json)
+            setBody("""{"ref":"@7k2mpq","duration_ms":650}""")
+        }
+        assertEquals(HttpStatusCode.OK, longPressRef.status)
+
+        val dragSwipe = client.post("/swipe") {
+            header("X-Tea-Token", "t0")
+            contentType(ContentType.Application.Json)
+            setBody("""{"x1":200,"y1":800,"x2":200,"y2":300,"duration":420,"hold_start_ms":550,"hold_end_ms":120}""")
+        }
+        assertEquals(HttpStatusCode.OK, dragSwipe.status)
+
+        assertEquals(
+            listOf(
+                HelperCommand.ResolveTarget(ref = "@7k2mpq"),
+                HelperCommand.ResolveTarget(
+                    selector = ElementSelector(elementType = "RecyclerView"),
+                    includeSystemUi = true,
+                ),
+                HelperCommand.ResolveTarget(ref = "@stale0"),
+                HelperCommand.ClickElement(ref = "@7k2mpq", offsetX = 4f, offsetY = -6f),
+                HelperCommand.LongPressElement(ref = "@7k2mpq", durationMs = 650L),
+                HelperCommand.Swipe(
+                    x1 = 200f,
+                    y1 = 800f,
+                    x2 = 200f,
+                    y2 = 300f,
+                    duration = 420L,
+                    holdStartMs = 550L,
+                    holdEndMs = 120L,
+                ),
+            ),
+            seen,
+        )
     }
 }

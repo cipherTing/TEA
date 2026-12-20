@@ -27,54 +27,6 @@ final class SnapshotPolicyTests: XCTestCase {
         )
     }
 
-    func testFindElementsHeadersIncludeActiveAppAndPositiveDimensions() {
-        XCTAssertEqual(
-            SnapshotPolicy.findElementsHeaders(
-                activeApp: "com.example.shop",
-                widthPx: 1179,
-                heightPx: 2556
-            ),
-            [
-                "X-Tea-Active-App": "com.example.shop",
-                "X-Tea-Width": "1179",
-                "X-Tea-Height": "2556",
-            ]
-        )
-        XCTAssertEqual(
-            SnapshotPolicy.findElementsHeaders(
-                activeApp: "  com.example.game\r\n",
-                widthPx: 2556,
-                heightPx: 1179
-            ),
-            [
-                "X-Tea-Active-App": "com.example.game",
-                "X-Tea-Width": "2556",
-                "X-Tea-Height": "1179",
-            ]
-        )
-        XCTAssertEqual(
-            SnapshotPolicy.findElementsHeaders(
-                activeApp: "   ",
-                widthPx: 1179,
-                heightPx: 2556
-            ),
-            [
-                "X-Tea-Width": "1179",
-                "X-Tea-Height": "2556",
-            ]
-        )
-        XCTAssertEqual(
-            SnapshotPolicy.findElementsHeaders(
-                activeApp: "com.example.shop",
-                widthPx: 0,
-                heightPx: 2556
-            ),
-            [
-                "X-Tea-Active-App": "com.example.shop",
-            ]
-        )
-    }
-
     func testClassifySnapshotErrorDistinguishesServerNotFoundTimeoutAndGenericErrors() {
         XCTAssertEqual(
             SnapshotPolicy.classifySnapshotError(

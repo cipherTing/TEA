@@ -380,61 +380,6 @@ class HelperCommandExecutorTest {
     }
 
     @Test
-    fun `resolveFindSelector merges command and selector includeSystemUi flags`() {
-        val base = ElementSelector(text = "确定", anchorText = "设置", matchMode = MatchMode.EXACT, index = 1)
-        assertEquals(
-            base.copy(includeSystemUi = false),
-            HelperCommandExecutor.resolveFindSelector(
-                HelperCommand.FindElements(selector = base.copy(includeSystemUi = false), includeSystemUi = false),
-            ),
-        )
-        assertEquals(
-            base.copy(includeSystemUi = true),
-            HelperCommandExecutor.resolveFindSelector(
-                HelperCommand.FindElements(selector = base.copy(includeSystemUi = false), includeSystemUi = true),
-            ),
-        )
-        assertEquals(
-            base.copy(includeSystemUi = true),
-            HelperCommandExecutor.resolveFindSelector(
-                HelperCommand.FindElements(selector = base.copy(includeSystemUi = true), includeSystemUi = false),
-            ),
-        )
-        assertEquals(
-            base.copy(includeSystemUi = true),
-            HelperCommandExecutor.resolveFindSelector(
-                HelperCommand.FindElements(selector = base.copy(includeSystemUi = true), includeSystemUi = true),
-            ),
-        )
-    }
-
-    @Test
-    fun `selectFindMatches returns empty list on zero matches and enforces index and limit`() {
-        val plain = ElementSelector(text = "Missing")
-        assertEquals(emptyList<String>(), HelperCommandExecutor.selectFindMatches(emptyList<String>(), plain, limit = 20))
-
-        val indexedOnEmpty = ElementSelector(text = "Missing", index = 0)
-        assertEquals(emptyList<String>(), HelperCommandExecutor.selectFindMatches(emptyList<String>(), indexedOnEmpty, limit = 20))
-
-        assertEquals(
-            listOf("a", "b"),
-            HelperCommandExecutor.selectFindMatches(listOf("a", "b", "c"), plain, limit = 2),
-        )
-        assertEquals(
-            listOf("b"),
-            HelperCommandExecutor.selectFindMatches(listOf("a", "b", "c"), ElementSelector(text = "Item", index = 1), limit = 20),
-        )
-
-        expectError(ErrorCode.ELEMENT_INDEX_OUT_OF_RANGE) {
-            HelperCommandExecutor.selectFindMatches(
-                listOf("a", "b"),
-                ElementSelector(text = "Item", index = 2),
-                limit = 20,
-            )
-        }
-    }
-
-    @Test
     fun `scroll end-hold and drag duration bounds distinguish scroll from swipe`() {
         assertEquals(250L, HelperCommandExecutor.SCROLL_END_HOLD_MS)
         assertEquals(250L, HelperCommandExecutor.resolveDragDurationMs(null, holdEnd = false))

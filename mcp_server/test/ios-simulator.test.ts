@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { runWithAbortSignal } from "../src/abort.js";
+import { currentAbortSignal, runWithAbortSignal } from "../src/abort.js";
 import {
   IosHelperConnection,
   IosSimDeps,
@@ -13,6 +13,7 @@ import {
   isTeaHelperAppId,
   parseBootedSimulators,
   parseIpsDiagnosticReport,
+  parseMatchingRunnerPids,
   parsePingPayload,
   parseSimctlAppsPlistJson,
   resolveHardwareKeyboardConnected,
@@ -172,16 +173,35 @@ function makeIpsCrashFixture(opts: {
 function createFakeRunnerProcess(): IosSpawnedProcess & {
   killSignals: string[];
   emitExit: (code: number | null) => void;
+  emitStdout: (chunk: string) => void;
+  emitStderr: (chunk: string) => void;
 } {
   const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
+  const stdoutListeners: Array<(chunk: Buffer) => void> = [];
+  const stderrListeners: Array<(chunk: Buffer) => void> = [];
   const proc: IosSpawnedProcess & {
     killSignals: string[];
     emitExit: (code: number | null) => void;
+    emitStdout: (chunk: string) => void;
+    emitStderr: (chunk: string) => void;
   } = {
     pid: 4242,
     killed: false,
     exitCode: null,
+    signalCode: null,
     killSignals: [],
+    stdout: {
+      on(event: string, listener: (chunk: Buffer) => void) {
+        if (event === "data") stdoutListeners.push(listener);
+        return this;
+      },
+    } as unknown as NodeJS.ReadableStream,
+    stderr: {
+      on(event: string, listener: (chunk: Buffer) => void) {
+        if (event === "data") stderrListeners.push(listener);
+        return this;
+      },
+    } as unknown as NodeJS.ReadableStream,
     kill(signal = "SIGTERM") {
       this.killSignals.push(String(signal));
       this.killed = true;
@@ -211,6 +231,14 @@ function createFakeRunnerProcess(): IosSpawnedProcess & {
         fn(code, null);
       }
     },
+    emitStdout(chunk) {
+      const buf = Buffer.from(chunk, "utf8");
+      for (const fn of stdoutListeners) fn(buf);
+    },
+    emitStderr(chunk) {
+      const buf = Buffer.from(chunk, "utf8");
+      for (const fn of stderrListeners) fn(buf);
+    },
   };
   return proc;
 }
@@ -219,6 +247,11 @@ function createMockSimHarness(opts?: {
   bootedJson?: string;
   cachedXctestrun?: boolean;
   runnerInstalled?: boolean;
+  installedVersion?: string | null;
+  xcodeSelectPath?: string;
+  launchPid?: number;
+  launchFail?: { stderr?: string; stdout?: string };
+  logTail?: string | (() => string);
   pingSequence?: Array<Record<string, unknown> | Error>;
   appsPlistJson?: string;
   jpegBytes?: Buffer;
@@ -230,6 +263,7 @@ function createMockSimHarness(opts?: {
     file: string;
     args: string[];
     input?: string | Buffer;
+    env?: NodeJS.ProcessEnv;
   }> = [];
   const spawnCalls: Array<{
     command: string;
@@ -244,6 +278,9 @@ function createMockSimHarness(opts?: {
   }> = [];
 
   const runnerProcess = createFakeRunnerProcess();
+  const launchPid = opts?.launchPid ?? 4242;
+  const installedVersion =
+    opts && "installedVersion" in opts ? opts.installedVersion : getTeaPackageVersion();
   let pingIdx = 0;
   const pingSequence = opts?.pingSequence ?? [
     {
@@ -311,6 +348,8 @@ function createMockSimHarness(opts?: {
     arch: () => "arm64",
     env: () => ({}),
     helperRootDir: () => "/repo/apps/ios-helper",
+    expectedVersion: () => getTeaPackageVersion(),
+    readLogTail: () => (typeof opts?.logTail === "function" ? opts.logTail() : (opts?.logTail ?? "")),
     sleep: async () => {},
     nowMs: () => 1_765_000_000_123,
     allocatePort: async () => 19123,
@@ -339,7 +378,10 @@ function createMockSimHarness(opts?: {
     },
     readFile: async (filePath) => {
       if (filePath.endsWith("Runner/Info.plist")) {
-        return `<?xml version="1.0"?><plist><dict><key>CFBundleShortVersionString</key><string>0.1.0</string></dict></plist>`;
+        return `<?xml version="1.0"?><plist><dict><key>CFBundleShortVersionString</key><string>${getTeaPackageVersion()}</string></dict></plist>`;
+      }
+      if (filePath.endsWith("Runner.app/Info.plist") && installedVersion !== null) {
+        return `<?xml version="1.0"?><plist><dict><key>CFBundleShortVersionString</key><string>${installedVersion}</string></dict></plist>`;
       }
       const base = path.basename(filePath);
       if (filePath.startsWith(diagDir) && ipsFiles[base]) {
@@ -350,7 +392,14 @@ function createMockSimHarness(opts?: {
       throw err;
     },
     execFile: async (file, args, execOpts) => {
-      execCalls.push({ file, args: [...args], input: execOpts?.input });
+      execCalls.push({ file, args: [...args], input: execOpts?.input, env: execOpts?.env });
+      if (file === "xcode-select" && args[0] === "-p") {
+        return {
+          success: true,
+          stdout: `${opts?.xcodeSelectPath ?? "/Applications/Xcode.app/Contents/Developer"}\n`,
+          stderr: "",
+        };
+      }
       if (file === "xcodebuild" && args[0] === "-version") {
         return { success: true, stdout: "Xcode 26.0\nBuild version 17A324\n", stderr: "" };
       }
@@ -367,6 +416,12 @@ function createMockSimHarness(opts?: {
       if (file === "plutil" && args[0] === "-convert" && args[1] === "json") {
         return { success: true, stdout: opts?.appsPlistJson ?? defaultAppsJson, stderr: "" };
       }
+      if (file === "plutil" && args[0] === "-extract" && args[1] === "CFBundleShortVersionString") {
+        if (installedVersion === null) {
+          return { success: false, stdout: "", stderr: "CFBundleShortVersionString not found" };
+        }
+        return { success: true, stdout: `${installedVersion}\n`, stderr: "" };
+      }
       if (file === "xcrun" && args[0] === "simctl" && args[1] === "get_app_container") {
         if (opts?.runnerInstalled === false) {
           return { success: false, stdout: "", stderr: "No such file or directory" };
@@ -377,6 +432,26 @@ function createMockSimHarness(opts?: {
           stderr: "",
         };
       }
+      if (file === "xcrun" && args[0] === "simctl" && args[1] === "launch") {
+        if (args.includes("dev.tea.helper.uitests.xctrunner")) {
+          if (opts?.launchFail) {
+            return {
+              success: false,
+              stdout: opts.launchFail.stdout ?? "",
+              stderr: opts.launchFail.stderr ?? "launch failed",
+            };
+          }
+          return {
+            success: true,
+            stdout: `dev.tea.helper.uitests.xctrunner: ${launchPid}\n`,
+            stderr: "",
+          };
+        }
+        return { success: true, stdout: "", stderr: "" };
+      }
+      if (file === "xcrun" && args[0] === "simctl" && args[1] === "terminate") {
+        return { success: true, stdout: "", stderr: "" };
+      }
       if (file === "xcrun" && args[0] === "simctl") {
         return { success: true, stdout: "", stderr: "" };
       }
@@ -384,6 +459,9 @@ function createMockSimHarness(opts?: {
     },
     spawn: (command, args, spawnOpts) => {
       spawnCalls.push({ command, args: [...args], env: spawnOpts?.env });
+      runnerProcess.killed = false;
+      runnerProcess.exitCode = null;
+      runnerProcess.signalCode = null;
       return runnerProcess;
     },
     fetch: (async (input: string | URL | Request, init?: RequestInit) => {
@@ -473,6 +551,9 @@ function createMockSimHarness(opts?: {
     spawnCalls,
     fetchCalls,
     runnerProcess,
+    killRunner: () => {
+      runnerProcess.emitExit(1);
+    },
     statePayload,
     ipsFiles,
     cacheProductsDir,
@@ -558,22 +639,23 @@ describe("IosSimulatorProvider helpers and provider", () => {
       /UDID-AAA[\s\S]*UDID-BBB/,
     );
 
-    // Explicit UDID selects exact simulator; cache miss -> helper_setup_required (never compiles inside preflight)
-    const missHarness = createMockSimHarness({
+    // Installed runner version mismatch -> helper_setup_required (never compiles inside preflight)
+    const mismatchHarness = createMockSimHarness({
       bootedJson: twoBootedJson,
-      cachedXctestrun: false,
+      installedVersion: "0.1.3",
     });
-    const missProvider = new IosSimulatorProvider(missHarness.deps);
-    await expect(missProvider.prepare("UDID-BBB")).rejects.toMatchObject({
+    const mismatchProvider = new IosSimulatorProvider(mismatchHarness.deps);
+    await expect(mismatchProvider.prepare("UDID-BBB")).rejects.toMatchObject({
       code: "helper_setup_required",
-      message: expect.stringMatching(/setup-helper\.mjs --platform ios-simulator --device UDID-BBB/),
+      message: expect.stringMatching(
+        /version mismatch[\s\S]*0\.1\.3[\s\S]*setup-helper\.mjs --platform ios-simulator --device UDID-BBB/,
+      ),
     });
-    expect(missHarness.execCalls.some((c) => c.file === "bash" && c.args[0]?.endsWith("build-simulator.sh"))).toBe(false);
+    expect(mismatchHarness.execCalls.some((c) => c.file === "bash" && c.args[0]?.endsWith("build-simulator.sh"))).toBe(false);
 
-    // Cached build present but runner not installed on target simulator -> helper_setup_required
+    // Runner not installed on target simulator -> helper_setup_required
     const uninstalledHarness = createMockSimHarness({
       bootedJson: twoBootedJson,
-      cachedXctestrun: true,
       runnerInstalled: false,
     });
     const uninstalledProvider = new IosSimulatorProvider(uninstalledHarness.deps);
@@ -582,51 +664,79 @@ describe("IosSimulatorProvider helpers and provider", () => {
       message: expect.stringMatching(/not installed[\s\S]*setup-helper\.mjs --platform ios-simulator --device UDID-BBB/),
     });
 
-    // Cached build + installed runner -> cleans stale runner, spawns xcodebuild test-without-building without token, and waits for /ping
-    const readyHarness = createMockSimHarness({
-      bootedJson: twoBootedJson,
-      cachedXctestrun: true,
-      pingSequence: [
-        new Error("ECONNREFUSED"),
-        { ok: false, service: "tea-helper" },
-        { ok: true, service: "tea-helper", width_pt: 393, height_pt: 852, scale: 3, rotation: 0 },
-      ],
-    });
-    const readyProvider = new IosSimulatorProvider(readyHarness.deps);
-    const prep = await readyProvider.prepare("UDID-BBB");
-    expect(prep.connection.serial).toBe("UDID-BBB");
-    expect(prep.connection.token).toBeUndefined();
-    const conn = prep.connection as IosSimulatorConnection;
-    expect(conn.port).toBe(19123);
-    expect(conn.scale).toBe(3);
-    expect(conn.widthPx).toBe(1179);
-    expect(conn.heightPx).toBe(2556);
-    expect("safeArea" in conn).toBe(false);
-    expect(readyHarness.execCalls.some((c) => c.file === "bash" && c.args[0]?.endsWith("build-simulator.sh"))).toBe(false);
-    expect(
-      readyHarness.execCalls.some(
+    // Installed matching runner -> cleans stale runner, launches directly via simctl spawn (zero xcodebuild/reinstall/foreground activation), and waits for /ping
+    const tmpLogsDir = fs.mkdtempSync(path.join(os.tmpdir(), "tea-sim-logs-"));
+    try {
+      const readyHarness = createMockSimHarness({
+        bootedJson: twoBootedJson,
+        pingSequence: [
+          new Error("ECONNREFUSED"),
+          { ok: false, service: "tea-helper" },
+          { ok: true, service: "tea-helper", width_pt: 393, height_pt: 852, scale: 3, rotation: 0 },
+        ],
+      });
+      const readyProvider = new IosSimulatorProvider(readyHarness.deps);
+      const prep = await readyProvider.prepare("UDID-BBB", { logsDir: tmpLogsDir });
+      expect(prep.connection.serial).toBe("UDID-BBB");
+      expect(prep.connection.token).toBeUndefined();
+      const conn = prep.connection as IosSimulatorConnection;
+      expect(conn.port).toBe(19123);
+      expect(conn.scale).toBe(3);
+      expect(conn.widthPx).toBe(1179);
+      expect(conn.heightPx).toBe(2556);
+      expect(conn.runnerProcess).toBe(readyHarness.runnerProcess);
+      expect(conn.helperLogPath).toBe(path.join(tmpLogsDir, "ios-helper.log"));
+      expect("safeArea" in conn).toBe(false);
+      expect(readyHarness.execCalls.some((c) => c.file === "bash" && c.args[0]?.endsWith("build-simulator.sh"))).toBe(false);
+      expect(readyHarness.execCalls.some((c) => c.file === "xcodebuild")).toBe(false);
+      expect(
+        readyHarness.execCalls.some(
+          (c) =>
+            c.file === "xcrun" &&
+            c.args[0] === "simctl" &&
+            c.args[1] === "terminate" &&
+            c.args[2] === "UDID-BBB" &&
+            c.args[3] === "dev.tea.helper.uitests.xctrunner",
+        ),
+      ).toBe(true);
+      const expectedExecPath =
+        "/Users/test/Library/Developer/CoreSimulator/Devices/SIM-UDID-1/data/Containers/Bundle/Application/Runner.app/TeaHelperUITests-Runner";
+      const launchCall = readyHarness.spawnCalls.find(
+        (c) =>
+          c.command === "xcrun" &&
+          c.args[0] === "simctl" &&
+          c.args[1] === "spawn" &&
+          c.args[2] === "UDID-BBB" &&
+          c.args[3] === expectedExecPath,
+      );
+      expect(launchCall).toBeDefined();
+      expect(launchCall?.args).toEqual(["simctl", "spawn", "UDID-BBB", expectedExecPath]);
+      expect(launchCall?.env?.SIMCTL_CHILD_TEA_HELPER_PORT).toBe("19123");
+      expect(launchCall?.env?.SIMCTL_CHILD_DYLD_FRAMEWORK_PATH).toContain(
+        "/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/Library/Frameworks",
+      );
+      expect(launchCall?.env?.SIMCTL_CHILD_DYLD_LIBRARY_PATH).toContain(
+        "/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/usr/lib",
+      );
+      readyHarness.runnerProcess.emitStderr("Test Suite 'TeaHelperUITests' started.\n");
+      expect(fs.readFileSync(path.join(tmpLogsDir, "ios-helper.log"), "utf8")).toContain("TeaHelperUITests");
+
+      await readyProvider.dispose(conn);
+      expect(readyHarness.runnerProcess.killSignals).toContain("SIGTERM");
+      expect(readyHarness.fetchCalls.some((f) => f.url.endsWith("/landing"))).toBe(true);
+      expect(readyHarness.fetchCalls.every((f) => !("X-Tea-Token" in f.headers))).toBe(true);
+      const terminateCalls = readyHarness.execCalls.filter(
         (c) =>
           c.file === "xcrun" &&
           c.args[0] === "simctl" &&
           c.args[1] === "terminate" &&
           c.args[2] === "UDID-BBB" &&
           c.args[3] === "dev.tea.helper.uitests.xctrunner",
-      ),
-    ).toBe(true);
-    expect(readyHarness.spawnCalls).toHaveLength(1);
-    expect(readyHarness.spawnCalls[0]!.command).toBe("xcodebuild");
-    expect(readyHarness.spawnCalls[0]!.args).toContain("test-without-building");
-    expect(readyHarness.spawnCalls[0]!.args).toContain("platform=iOS Simulator,id=UDID-BBB");
-    expect(readyHarness.spawnCalls[0]!.args).toContain(
-      "-only-testing:TeaHelperUITests/TeaHelperUITests/testRunner",
-    );
-    expect(readyHarness.spawnCalls[0]!.env?.TEST_RUNNER_TEA_HELPER_PORT).toBe("19123");
-    expect(readyHarness.spawnCalls[0]!.env?.TEST_RUNNER_TEA_HELPER_TOKEN).toBeUndefined();
-
-    await readyProvider.dispose(conn);
-    expect(readyHarness.fetchCalls.some((f) => f.url.endsWith("/landing"))).toBe(true);
-    expect(readyHarness.fetchCalls.every((f) => !("X-Tea-Token" in f.headers))).toBe(true);
-    expect(readyHarness.runnerProcess.killSignals).toContain("SIGTERM");
+      );
+      expect(terminateCalls.length).toBeGreaterThanOrEqual(2);
+    } finally {
+      fs.rmSync(tmpLogsDir, { recursive: true, force: true });
+    }
   });
 
   it("apps() excludes System apps by default, omits entries, and falls back display names", async () => {
@@ -1059,25 +1169,26 @@ describe("IosSimulatorProvider helpers and provider", () => {
       code: "command_failed",
     });
 
-    // Early runner exit during /ping stops polling promptly without spinning 60 attempts
+    // Early runner exit during /ping stops polling promptly without spinning 60 attempts and surfaces ios-helper.log tail
     const earlyExitHarness = createMockSimHarness({
       pingSequence: [new Error("ECONNREFUSED")],
     });
     const earlyDeps: IosSimDeps = {
       ...earlyExitHarness.deps,
-      spawn: (...args) => {
-        const proc = earlyExitHarness.deps.spawn(...args);
-        queueMicrotask(() => earlyExitHarness.runnerProcess.emitExit(65));
-        return proc;
-      },
+      fetch: (async (input, init) => {
+        earlyExitHarness.runnerProcess.emitStderr("dyld: Library not loaded: XCTest.framework\n");
+        earlyExitHarness.runnerProcess.emitExit(1);
+        return earlyExitHarness.deps.fetch(input, init);
+      }) as typeof globalThis.fetch,
     };
     const earlyProvider = new IosSimulatorProvider(earlyDeps);
     await expect(earlyProvider.prepare()).rejects.toMatchObject({
       kind: "unreachable",
+      message: expect.stringMatching(/exited unexpectedly[\s\S]*XCTest\.framework/),
     });
     expect(earlyExitHarness.fetchCalls.filter((f) => f.url.endsWith("/ping")).length).toBeLessThanOrEqual(2);
 
-    // Timeout when runner never becomes ready terminates the still-running runner process with SIGTERM
+    // Timeout when runner never becomes ready terminates the still-running simulator runner via simctl terminate
     const hangHarness = createMockSimHarness({
       pingSequence: [new Error("ECONNREFUSED")],
     });
@@ -1085,7 +1196,15 @@ describe("IosSimulatorProvider helpers and provider", () => {
     await expect(hangProvider.prepare()).rejects.toMatchObject({
       kind: "unreachable",
     });
-    expect(hangHarness.runnerProcess.killSignals).toContain("SIGTERM");
+    expect(
+      hangHarness.execCalls.filter(
+        (c) =>
+          c.file === "xcrun" &&
+          c.args[0] === "simctl" &&
+          c.args[1] === "terminate" &&
+          c.args[3] === "dev.tea.helper.uitests.xctrunner",
+      ).length,
+    ).toBeGreaterThanOrEqual(2);
   });
 
   it("page() reads GET /state?peek=1 non-destructively so subsequent uiSignals() still receives queued helper events", async () => {
@@ -1307,22 +1426,21 @@ describe("IosSimulatorProvider helpers and provider", () => {
       expect(refRes.isError).not.toBe(true);
       const refText = textOf(refRes);
       expect(refText).toContain("Platform Mismatch Notice");
-      expect(refText).toContain("iOS bundle ID");
+      expect(refText).toContain("bundleId");
       expect(refText).not.toContain("ACTION_SET_TEXT");
 
-      // Capabilities, parseTree extra fields, typeText append/empty rejection, pressKey rejection, openApp entry rejection, swipe warning, paste, waitTransient
+      // Capabilities, hydrated uiTree extra fields, typeText append/empty rejection, pressKey rejection, openApp entry rejection, swipe warning, paste, waitTransient
       const run1 = await tools.get("tea_run_code")!({
-        description: "Verify iOS capabilities, rejections, parseTree fields, paste, swipe warning, and waitTransient",
+        description: "Verify iOS capabilities, rejections, uiTree fields, paste, swipe warning, and waitTransient",
         code: `
           const caps = await tea.getCapabilities();
           const snap = await tea.uiTree();
-          const parsed = parseTree(snap);
-          const btn = parsed.find((n) => n.label === "Continue");
-          const sw = parsed.find((n) => n.id === "opt_in");
+          const btn = snap.find((n) => n.label === "Continue");
+          const sw = snap.find((n) => n.id === "opt_in");
 
           let appendErr = "";
           try {
-            await tea.typeText({ text: "hi", append: true });
+            await tea.typeText("hi", { append: true });
           } catch (e) {
             appendErr = String(e);
           }
@@ -1400,7 +1518,8 @@ describe("IosSimulatorProvider helpers and provider", () => {
       expect(out1).toContain("btnHasClickable: false");
       expect(out1).toContain("swValue: '1'");
       expect(out1).toContain("[invalid_argument]");
-      expect(out1).toContain("does not clear existing text on iOS");
+      expect(out1).toContain("typeText requires a non-empty string on ios-simulator");
+      expect(out1).toContain("typeText `append` is not supported on ios-simulator");
       expect(out1).toContain("[unsupported_key]");
       expect(out1).toContain("clipboard dispatched (4 chars)");
       expect(out1).toContain("warning: 'Helper gesture notice: synthetic warning on swipe.'");
@@ -1441,7 +1560,25 @@ describe("IosSimulatorProvider helpers and provider", () => {
         note: "iOS E2E verified",
       });
       expect(landRes.isError).not.toBe(true);
-      expect(harness.runnerProcess.killSignals).toContain("SIGTERM");
+      expect(
+        harness.execCalls.filter(
+          (c) =>
+            c.file === "xcrun" &&
+            c.args[0] === "simctl" &&
+            c.args[1] === "terminate" &&
+            c.args[3] === "dev.tea.helper.uitests.xctrunner",
+        ).length,
+      ).toBeGreaterThanOrEqual(2);
+      const expectedExecPath =
+        "/Users/test/Library/Developer/CoreSimulator/Devices/SIM-UDID-1/data/Containers/Bundle/Application/Runner.app/TeaHelperUITests-Runner";
+      const helperLaunch = harness.spawnCalls.find(
+        (c) =>
+          c.command === "xcrun" &&
+          c.args[0] === "simctl" &&
+          c.args[1] === "spawn" &&
+          c.args[3] === expectedExecPath,
+      );
+      expect(helperLaunch?.args).toEqual(["simctl", "spawn", "SIM-UDID-1", expectedExecPath]);
     } finally {
       await server.dispose();
       fs.rmSync(tmp, { recursive: true, force: true });
@@ -1495,26 +1632,37 @@ describe("IosSimulatorProvider helpers and provider", () => {
     }
   });
 
-  it("dispose() skips redundant /landing and sends SIGTERM immediately after perform('landing'), and still terminates on failed /landing", async () => {
-    // 1. After successful perform(conn, "landing"), dispose(conn) skips /landing and terminates synchronously
+  it("dispose() skips redundant /landing and runs simctl terminate after perform('landing'), and still terminates on failed /landing", async () => {
+    // 1. After successful perform(conn, "landing"), dispose(conn) skips /landing and terminates runner
     const landedHarness = createMockSimHarness();
     const landedProvider = new IosSimulatorProvider(landedHarness.deps);
     const { connection: landedConn } = await landedProvider.prepare();
+    const terminatesBefore = landedHarness.execCalls.filter(
+      (c) =>
+        c.file === "xcrun" &&
+        c.args[0] === "simctl" &&
+        c.args[1] === "terminate" &&
+        c.args[3] === "dev.tea.helper.uitests.xctrunner",
+    ).length;
 
     await landedProvider.perform(landedConn, "landing", { reason: "completed", note: "done" });
     const landingCountAfterPerform = landedHarness.fetchCalls.filter((f) =>
       f.url.endsWith("/landing"),
     ).length;
     expect(landingCountAfterPerform).toBe(1);
-    expect(landedHarness.runnerProcess.killSignals).toEqual([]);
 
-    const disposePromise = landedProvider.dispose(landedConn);
-    // SIGTERM must be dispatched synchronously before awaiting dispose()
-    expect(landedHarness.runnerProcess.killSignals).toEqual(["SIGTERM"]);
-    await disposePromise;
+    await landedProvider.dispose(landedConn);
     expect(landedHarness.fetchCalls.filter((f) => f.url.endsWith("/landing"))).toHaveLength(1);
+    const terminatesAfter = landedHarness.execCalls.filter(
+      (c) =>
+        c.file === "xcrun" &&
+        c.args[0] === "simctl" &&
+        c.args[1] === "terminate" &&
+        c.args[3] === "dev.tea.helper.uitests.xctrunner",
+    ).length;
+    expect(terminatesAfter).toBe(terminatesBefore + 1);
 
-    // 2. Without prior landing, dispose(conn) attempts /landing once and still sends SIGTERM in finally when /landing rejects
+    // 2. Without prior landing, dispose(conn) attempts /landing once and still runs simctl terminate when /landing rejects
     const failHarness = createMockSimHarness();
     let landingAttempts = 0;
     const failingLandingDeps: IosSimDeps = {
@@ -1530,109 +1678,76 @@ describe("IosSimulatorProvider helpers and provider", () => {
     };
     const failProvider = new IosSimulatorProvider(failingLandingDeps);
     const { connection: failConn } = await failProvider.prepare();
+    const failTerminatesBefore = failHarness.execCalls.filter(
+      (c) =>
+        c.file === "xcrun" &&
+        c.args[0] === "simctl" &&
+        c.args[1] === "terminate" &&
+        c.args[3] === "dev.tea.helper.uitests.xctrunner",
+    ).length;
 
     await expect(failProvider.dispose(failConn)).resolves.toBeUndefined();
     expect(landingAttempts).toBe(1);
-    expect(failHarness.runnerProcess.killSignals).toEqual(["SIGTERM"]);
+    const failTerminatesAfter = failHarness.execCalls.filter(
+      (c) =>
+        c.file === "xcrun" &&
+        c.args[0] === "simctl" &&
+        c.args[1] === "terminate" &&
+        c.args[3] === "dev.tea.helper.uitests.xctrunner",
+    ).length;
+    expect(failTerminatesAfter).toBe(failTerminatesBefore + 1);
 
     // Repeated dispose() does not retry /landing
     await expect(failProvider.dispose(failConn)).resolves.toBeUndefined();
     expect(landingAttempts).toBe(1);
   });
 
-  it("prepare() resumes stdout/stderr pipes and keeps a fallback error listener after returning", async () => {
-    const makeStreamSpy = () => {
-      const dataListeners: Array<(...args: unknown[]) => void> = [];
-      const stream = {
-        on: vi.fn((event: string, fn: (...args: unknown[]) => void) => {
-          if (event === "data") dataListeners.push(fn);
-          return stream;
-        }),
-        removeListener: vi.fn((event: string, fn: (...args: unknown[]) => void) => {
-          if (event === "data") {
-            const idx = dataListeners.indexOf(fn);
-            if (idx >= 0) dataListeners.splice(idx, 1);
+  it("prepare() persists logsDir/ios-helper.log across dispose(), surfaces fetch err.cause + log tail on disconnect, and probes isHelperReachable()", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tea-sim-diag-"));
+    try {
+      const logsDir = path.join(tmpDir, "logs");
+      let disconnected = false;
+      const harness = createMockSimHarness({
+        logTail: "fatal: helper crashed with SIGKILL",
+      });
+      const diagProvider = new IosSimulatorProvider({
+        ...harness.deps,
+        fetch: (async (input, init) => {
+          if (disconnected) {
+            const cause = Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:19123"), {
+              code: "ECONNREFUSED",
+            });
+            throw new TypeError("fetch failed", { cause });
           }
-          return stream;
-        }),
-        resume: vi.fn(() => stream),
-        destroy: vi.fn(() => stream),
-        get listenerCount() {
-          return dataListeners.length;
-        },
-      };
-      return stream;
-    };
+          return harness.deps.fetch(input, init);
+        }) as typeof globalThis.fetch,
+      });
 
-    const stdoutSpy = makeStreamSpy();
-    const stderrSpy = makeStreamSpy();
-    const eventMap = new Map<string, Array<(...args: unknown[]) => void>>();
-    const proc: IosSpawnedProcess & { emit: (event: string, ...args: unknown[]) => void } = {
-      pid: 7777,
-      killed: false,
-      exitCode: null,
-      stdout: stdoutSpy as unknown as NodeJS.ReadableStream,
-      stderr: stderrSpy as unknown as NodeJS.ReadableStream,
-      kill() {
-        this.killed = true;
-        this.exitCode = 0;
-        return true;
-      },
-      on(event, listener) {
-        const list = eventMap.get(event) ?? [];
-        list.push(listener);
-        eventMap.set(event, list);
-        return this;
-      },
-      once(event, listener) {
-        return this.on!(event, listener);
-      },
-      removeListener(event, listener) {
-        const list = eventMap.get(event) ?? [];
-        eventMap.set(
-          event,
-          list.filter((fn) => fn !== listener),
-        );
-        return this;
-      },
-      emit(event, ...args) {
-        const list = eventMap.get(event) ?? [];
-        if (event === "error" && list.length === 0) {
-          throw args[0] instanceof Error ? args[0] : new Error(String(args[0]));
-        }
-        for (const fn of [...list]) {
-          fn(...args);
-        }
-      },
-    };
+      const { connection } = await diagProvider.prepare(undefined, { logsDir });
+      expect(connection.helperLogPath).toBe(path.join(logsDir, "ios-helper.log"));
+      // Simulate runner streaming logs into persisted ios-helper.log
+      harness.runnerProcess.emitStderr("helper booted\nfatal: helper crashed with SIGKILL\n");
+      expect(fs.readFileSync(connection.helperLogPath!, "utf8")).toContain("helper booted");
 
-    const harness = createMockSimHarness();
-    const provider = new IosSimulatorProvider({
-      ...harness.deps,
-      spawn: () => proc,
-    });
-    const { connection } = await provider.prepare();
-    expect(connection.serial).toBe("SIM-UDID-1");
+      // While reachable, isHelperReachable() returns true
+      expect(await diagProvider.isHelperReachable(connection)).toBe(true);
 
-    // Post-prepare monitor stays attached to capture mid-session runner crashes (C9), absorbing errors safely
-    expect(stdoutSpy.listenerCount).toBe(1);
-    expect(stderrSpy.listenerCount).toBe(1);
-    expect(stdoutSpy.destroy).not.toHaveBeenCalled();
-    expect(stderrSpy.destroy).not.toHaveBeenCalled();
-    expect(() => proc.emit("error", new Error("late EPIPE"))).not.toThrow();
-    expect(connection.runnerExitDetail?.()).toContain("late EPIPE");
+      // Mid-session disconnect: fetch error cause + ios-helper.log tail surface cleanly, and isHelperReachable() returns false
+      disconnected = true;
+      harness.killRunner();
+      await expect(diagProvider.tree(connection)).rejects.toMatchObject({
+        code: "device_unreachable",
+        message: expect.stringMatching(/ECONNREFUSED[\s\S]*SIGKILL/),
+      });
+      expect(await diagProvider.isHelperReachable(connection)).toBe(false);
 
-    // On dispose, monitor detaches cleanly and switches pipes to flowing discard mode via .resume() (never .destroy())
-    await provider.dispose(connection);
-    expect(stdoutSpy.removeListener).toHaveBeenCalledTimes(1);
-    expect(stderrSpy.removeListener).toHaveBeenCalledTimes(1);
-    expect(stdoutSpy.listenerCount).toBe(0);
-    expect(stderrSpy.listenerCount).toBe(0);
-    expect(stdoutSpy.resume).toHaveBeenCalledTimes(1);
-    expect(stderrSpy.resume).toHaveBeenCalledTimes(1);
-    expect(stdoutSpy.destroy).not.toHaveBeenCalled();
-    expect(stderrSpy.destroy).not.toHaveBeenCalled();
-    expect(() => proc.emit("error", new Error("post-dispose EPIPE"))).not.toThrow();
+      // Persisted run log is preserved after dispose()
+      await diagProvider.dispose(connection);
+      expect(fs.existsSync(path.join(logsDir, "ios-helper.log"))).toBe(true);
+      expect(fs.readFileSync(path.join(logsDir, "ios-helper.log"), "utf8")).toContain("SIGKILL");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 
   it("pollCrashes & pollSystemEvents exclude physical iOS platform=2 .ips files while retaining simulator platform=7", async () => {
@@ -1835,15 +1950,17 @@ describe("IosSimulatorProvider helpers and provider", () => {
     // 1. Runner ignores SIGTERM -> escalates to SIGKILL after 2000ms
     const stubborn1 = createStubbornRunner();
     const h1 = createMockSimHarness();
-    const p1 = new IosSimulatorProvider({ ...h1.deps, spawn: () => stubborn1 });
+    const p1 = new IosSimulatorProvider(h1.deps);
     const { connection: c1 } = await p1.prepare();
+    c1.runnerProcess = stubborn1;
     await p1.perform(c1, "landing", { reason: "done" });
 
     // 2. Runner exits cleanly before 2000ms -> timer cleared, no SIGKILL
     const stubborn2 = createStubbornRunner();
     const h2 = createMockSimHarness();
-    const p2 = new IosSimulatorProvider({ ...h2.deps, spawn: () => stubborn2 });
+    const p2 = new IosSimulatorProvider(h2.deps);
     const { connection: c2 } = await p2.prepare();
+    c2.runnerProcess = stubborn2;
     await p2.perform(c2, "landing", { reason: "done" });
 
     vi.useFakeTimers();
@@ -2010,14 +2127,12 @@ describe("IosSimulatorProvider helpers and provider", () => {
       fs.mkdirSync(prodDir1, { recursive: true });
       fs.writeFileSync(path.join(prodDir1, "TeaHelperUITests.xctestrun"), "plist");
 
-      await new IosSimulatorProvider(makeBuildDeps()).prepare();
+      expect(await findReadySimulatorXctestrun(makeBuildDeps())).not.toBeNull();
 
-      // Edit Swift file -> source hash changes -> cache key changes -> preflight reports helper_setup_required
+      // Edit Swift file -> source hash changes -> cache key changes -> build cache lookup misses
       fs.writeFileSync(path.join(helperRoot, "Runner/XCTestDriver.swift"), "let version = 2\n");
       const cacheDir2 = await resolveSimulatorCacheDir(makeBuildDeps(), helperRoot);
-      await expect(new IosSimulatorProvider(makeBuildDeps()).prepare()).rejects.toMatchObject({
-        code: "helper_setup_required",
-      });
+      expect(await findReadySimulatorXctestrun(makeBuildDeps())).toBeNull();
 
       expect(cacheDir1).not.toBe(cacheDir2);
       expect(path.basename(cacheDir1)).toMatch(/^0\.1\.0-arm64-26\.0-17A324-[0-9a-f]{12}$/);
@@ -2729,7 +2844,7 @@ describe("IosSimulatorProvider helpers and provider", () => {
       code: "timeout",
       message: expect.stringContaining("5000 ms"),
     });
-    for (const op of ["find_elements", "click_element", "long_press", "swipe"] as const) {
+    for (const op of ["resolve_target", "click_element", "long_press", "swipe"] as const) {
       await expect(abortingClient.perform(conn, op, {})).rejects.toMatchObject({
         code: "timeout",
         message: expect.stringContaining("30000 ms"),
@@ -2751,14 +2866,14 @@ describe("IosSimulatorProvider helpers and provider", () => {
     const staleClient = new IosSimulatorProvider({
       fetch: (async (_url, init) => {
         const payload = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
-        expect(payload.ref).toBe("@e9");
+        expect(payload.ref).toBe("@7k2mpq");
         expect(payload.selector).toBeUndefined();
         return new Response(
           JSON.stringify({
             ok: false,
             error: {
               code: "stale_element",
-              message: "Element '@e9' is no longer present or visible in the current UI.",
+              message: "Element '@7k2mpq' is no longer present or visible in the current UI.",
             },
           }),
           { status: 409, headers: { "Content-Type": "application/json" } },
@@ -2767,11 +2882,11 @@ describe("IosSimulatorProvider helpers and provider", () => {
     });
     for (const op of ["click_element", "long_press"] as const) {
       const err = await staleClient
-        .perform(conn, op, { ref: "@e9", timeout_ms: 0 })
+        .perform(conn, op, { ref: "@7k2mpq", timeout_ms: 0 })
         .catch((e: unknown) => e);
       expect(err).toBeInstanceOf(DeviceError);
       expect((err as DeviceError).code).toBe("stale_element");
-      expect((err as DeviceError).message).toContain("@e9");
+      expect((err as DeviceError).message).toContain("@7k2mpq");
     }
 
     // 3. terminateRunner skips already-exited signalCode process and bounds unkillable process fallback
@@ -2869,7 +2984,7 @@ describe("IosSimulatorProvider helpers and provider", () => {
       });
       expect(execCalls).toHaveLength(0);
 
-      // Zero-source IosSimulatorProvider.prepare() also launches using the prebuilt release .xctestrun
+      // Zero-source IosSimulatorProvider.prepare() launches directly via simctl spawn without .xctestrun or xcodebuild
       const h = createMockSimHarness();
       const zeroSourceProvider = new IosSimulatorProvider({
         ...h.deps,
@@ -2888,7 +3003,19 @@ describe("IosSimulatorProvider helpers and provider", () => {
         },
       });
       await zeroSourceProvider.prepare();
-      expect(h.spawnCalls[0]?.args).toContain(releaseXctestrun);
+      expect(h.execCalls.some((c) => c.file === "xcodebuild")).toBe(false);
+      expect(
+        h.spawnCalls.some(
+          (c) =>
+            c.command === "xcrun" &&
+            c.args.length === 4 &&
+            c.args[0] === "simctl" &&
+            c.args[1] === "spawn" &&
+            c.args[2] === "SIM-UDID-1" &&
+            c.args[3] ===
+              "/Users/test/Library/Developer/CoreSimulator/Devices/SIM-UDID-1/data/Containers/Bundle/Application/Runner.app/TeaHelperUITests-Runner",
+        ),
+      ).toBe(true);
 
       // 2. Inside a TEA source checkout:
       // - When local source-hash cache is missing (and TEA_RELEASE_BASE_URL is unset),
@@ -3256,67 +3383,27 @@ describe("IosSimulatorProvider helpers and provider", () => {
     }
   });
 
-  it("findElements() parses X-Tea-Active-App and X-Tea-Width/X-Tea-Height headers on matched & 0-match responses, with compact header fallback", async () => {
+  it("perform('resolve_target') forwards ref/selector payloads to POST /resolve_target and preserves warnings", async () => {
     const h = createMockSimHarness();
     const baseFetch = h.deps.fetch;
-    let mode:
-      | "headers_match"
-      | "headers_empty"
-      | "partial_headers_fallback"
-      | "fallback_match"
-      | "fallback_empty" = "headers_match";
     const seenBodies: unknown[] = [];
 
     const provider = new IosSimulatorProvider({
       ...h.deps,
       fetch: (async (input: string | URL | Request, init?: RequestInit) => {
         const pathname = new URL(String(input)).pathname;
-        if (pathname === "/find_elements") {
-          seenBodies.push(typeof init?.body === "string" ? JSON.parse(init.body) : undefined);
-          if (mode === "headers_match") {
-            return new Response(
-              '[2556x1179 rotation=90]\n- Button label="Continue" [60,600][1119,720]',
-              {
-                status: 200,
-                headers: {
-                  "Content-Type": "text/plain; charset=utf-8",
-                  "X-Tea-Active-App": "com.example.Demo",
-                  "X-Tea-Width": "2556",
-                  "X-Tea-Height": "1179",
-                },
-              },
-            );
-          }
-          if (mode === "headers_empty") {
-            return new Response("", {
-              status: 200,
-              headers: {
-                "Content-Type": "text/plain; charset=utf-8",
-                "X-Tea-Active-App": "com.example.Demo",
-                "X-Tea-Width": "1179",
-                "X-Tea-Height": "2556",
-              },
-            });
-          }
-          if (mode === "partial_headers_fallback") {
-            return new Response(
-              '[1179x2556 rotation=0]\n- Button label="Continue" [60,600][1119,720]',
-              {
-                status: 200,
-                headers: {
-                  "X-Tea-Active-App": "   ",
-                  "X-Tea-Width": "1179",
-                },
-              },
-            );
-          }
-          if (mode === "fallback_match") {
-            return new Response(
-              '[1179x2556 rotation=0]\n- Button label="Continue" [60,600][1119,720]',
-              { status: 200 },
-            );
-          }
-          return new Response("", { status: 200 });
+        if (pathname === "/resolve_target") {
+          const parsed = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+          seenBodies.push(parsed);
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              bounds: { left: 60, top: 600, right: 1119, bottom: 720 },
+              detail: "resolved target",
+              ...(parsed?.selector ? { warning: "ambiguous: matched 2 elements" } : {}),
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
         }
         return baseFetch(input, init);
       }) as typeof globalThis.fetch,
@@ -3324,58 +3411,202 @@ describe("IosSimulatorProvider helpers and provider", () => {
 
     const { connection } = await provider.prepare();
     try {
-      const matched = await provider.findElements(connection, {
+      const byRef = await provider.perform(connection, "resolve_target", { ref: "@7k2mpq" });
+      expect(JSON.parse(byRef)).toEqual({
+        ok: true,
+        bounds: { left: 60, top: 600, right: 1119, bottom: 720 },
+        detail: "resolved target",
+      });
+      const bySel = await provider.perform(connection, "resolve_target", {
         selector: { label: "Continue" },
-        visible_only: true,
+        include_system_ui: true,
       });
-      expect(matched).toEqual({
-        matches: '[2556x1179 rotation=90]\n- Button label="Continue" [60,600][1119,720]',
-        page: "com.example.Demo",
-        geometry: { width: 2556, height: 1179 },
+      expect(JSON.parse(bySel)).toEqual({
+        ok: true,
+        bounds: { left: 60, top: 600, right: 1119, bottom: 720 },
+        detail: "resolved target",
+        warning: "ambiguous: matched 2 elements",
       });
-      expect(seenBodies[0]).toEqual({ selector: { label: "Continue" }, visible_only: true });
-
-      mode = "headers_empty";
-      const zeroWithHeaders = await provider.findElements(connection, {
-        selector: { label: "Missing" },
-      });
-      expect(zeroWithHeaders).toEqual({
-        matches: "",
-        page: "com.example.Demo",
-        geometry: { width: 1179, height: 2556 },
-      });
-
-      mode = "partial_headers_fallback";
-      const partialFallback = await provider.findElements(connection, {
-        selector: { label: "Continue" },
-      });
-      expect(partialFallback).toEqual({
-        matches: '[1179x2556 rotation=0]\n- Button label="Continue" [60,600][1119,720]',
-        page: null,
-        geometry: { width: 1179, height: 2556 },
-      });
-
-      mode = "fallback_match";
-      const fallbackMatch = await provider.findElements(connection, {
-        selector: { label: "Continue" },
-      });
-      expect(fallbackMatch).toEqual({
-        matches: '[1179x2556 rotation=0]\n- Button label="Continue" [60,600][1119,720]',
-        geometry: { width: 1179, height: 2556 },
-      });
-      expect("page" in fallbackMatch).toBe(false);
-
-      mode = "fallback_empty";
-      const fallbackEmpty = await provider.findElements(connection, {
-        selector: { label: "Missing" },
-      });
-      expect(fallbackEmpty).toEqual({
-        matches: "",
-        geometry: null,
-      });
-      expect("page" in fallbackEmpty).toBe(false);
+      expect(seenBodies).toEqual([
+        { ref: "@7k2mpq" },
+        { selector: { label: "Continue" }, include_system_ui: true },
+      ]);
     } finally {
       await provider.dispose(connection);
     }
+  });
+
+  it("parseMatchingRunnerPids filters strictly by target simulator runnerExecutablePath and excludes selfPid", () => {
+    const targetExec =
+      "/Users/test/Library/Developer/CoreSimulator/Devices/SIM-TARGET/data/Containers/Bundle/Application/AAA/TeaHelperUITests-Runner.app/TeaHelperUITests-Runner";
+    const otherExec =
+      "/Users/test/Library/Developer/CoreSimulator/Devices/SIM-OTHER/data/Containers/Bundle/Application/BBB/TeaHelperUITests-Runner.app/TeaHelperUITests-Runner";
+    const psOut = [
+      `  1001 ${targetExec}`,
+      `  1002 xcrun simctl spawn SIM-TARGET ${targetExec}`,
+      `  1001 ${targetExec}`,
+      `  1003 ${otherExec}`,
+      `  1004 /usr/bin/python3 worker.py`,
+      `  9999 ${targetExec}`,
+    ].join("\n");
+    expect(parseMatchingRunnerPids(psOut, targetExec, 9999)).toEqual([1001, 1002]);
+    expect(parseMatchingRunnerPids(psOut, "", 9999)).toEqual([]);
+  });
+
+  it("prepare() resolves custom CFBundleExecutable from both XML and binary plists for simctl spawn", async () => {
+    const ver = getTeaPackageVersion();
+    const xmlHarness = createMockSimHarness();
+    const xmlProvider = new IosSimulatorProvider({
+      ...xmlHarness.deps,
+      readFile: async (filePath) => {
+        if (filePath.endsWith("Runner.app/Info.plist")) {
+          return `<?xml version="1.0"?><plist><dict><key>CFBundleShortVersionString</key><string>${ver}</string><key>CFBundleExecutable</key><string>CustomXmlRunner</string></dict></plist>`;
+        }
+        return xmlHarness.deps.readFile(filePath);
+      },
+    });
+    const xmlPrep = await xmlProvider.prepare();
+    try {
+      expect(xmlHarness.spawnCalls[0]?.args).toEqual([
+        "simctl",
+        "spawn",
+        "SIM-UDID-1",
+        "/Users/test/Library/Developer/CoreSimulator/Devices/SIM-UDID-1/data/Containers/Bundle/Application/Runner.app/CustomXmlRunner",
+      ]);
+      expect(
+        xmlHarness.execCalls.some(
+          (c) => c.file === "plutil" && c.args[0] === "-extract" && c.args[1] === "CFBundleExecutable",
+        ),
+      ).toBe(false);
+    } finally {
+      await xmlProvider.dispose(xmlPrep.connection);
+    }
+
+    const binHarness = createMockSimHarness();
+    const binProvider = new IosSimulatorProvider({
+      ...binHarness.deps,
+      readFile: async (filePath) => {
+        if (filePath.endsWith("Runner.app/Info.plist")) {
+          return Buffer.from("bplist00binary-fixture", "utf8");
+        }
+        return binHarness.deps.readFile(filePath);
+      },
+      execFile: async (file, args, execOpts) => {
+        if (file === "plutil" && args[0] === "-extract" && args[1] === "CFBundleExecutable") {
+          binHarness.execCalls.push({ file, args: [...args], input: execOpts?.input, env: execOpts?.env });
+          return { success: true, stdout: "CustomBinRunner\n", stderr: "" };
+        }
+        return binHarness.deps.execFile(file, args, execOpts);
+      },
+    });
+    const binPrep = await binProvider.prepare();
+    try {
+      expect(binHarness.spawnCalls[0]?.args).toEqual([
+        "simctl",
+        "spawn",
+        "SIM-UDID-1",
+        "/Users/test/Library/Developer/CoreSimulator/Devices/SIM-UDID-1/data/Containers/Bundle/Application/Runner.app/CustomBinRunner",
+      ]);
+      expect(
+        binHarness.execCalls.some(
+          (c) => c.file === "plutil" && c.args[0] === "-extract" && c.args[1] === "CFBundleExecutable",
+        ),
+      ).toBe(true);
+    } finally {
+      await binProvider.dispose(binPrep.connection);
+    }
+  });
+
+  it("prepare() and dispose() terminate stale spawned runners only for the target simulator", async () => {
+    const targetExec =
+      "/Users/test/Library/Developer/CoreSimulator/Devices/SIM-UDID-1/data/Containers/Bundle/Application/Runner.app/TeaHelperUITests-Runner";
+    const otherExec =
+      "/Users/test/Library/Developer/CoreSimulator/Devices/SIM-UDID-2/data/Containers/Bundle/Application/Runner.app/TeaHelperUITests-Runner";
+    let psCalls = 0;
+    const killed: Array<{ pid: number; signal: NodeJS.Signals | undefined }> = [];
+    const sleepCalls: number[] = [];
+    const harness = createMockSimHarness();
+    const provider = new IosSimulatorProvider({
+      ...harness.deps,
+      killPid: (pid, signal) => {
+        killed.push({ pid, signal });
+      },
+      sleep: async (ms) => {
+        sleepCalls.push(ms);
+      },
+      execFile: async (file, args, execOpts) => {
+        if (file === "ps" && args.join(" ") === "-eo pid=,command=") {
+          harness.execCalls.push({ file, args: [...args], input: execOpts?.input, env: execOpts?.env });
+          psCalls += 1;
+          return {
+            success: true,
+            stdout:
+              psCalls === 1
+                ? `2221 ${targetExec}\n2222 ${otherExec}\n`
+                : `3331 ${targetExec}\n2222 ${otherExec}\n`,
+            stderr: "",
+          };
+        }
+        return harness.deps.execFile(file, args, execOpts);
+      },
+    });
+
+    const { connection } = await provider.prepare();
+    expect(killed).toEqual([{ pid: 2221, signal: "SIGTERM" }]);
+    expect(sleepCalls).toContain(150);
+
+    await provider.dispose(connection);
+    expect(killed).toEqual([
+      { pid: 2221, signal: "SIGTERM" },
+      { pid: 3331, signal: "SIGTERM" },
+    ]);
+  });
+
+  it("prepare() rollback cleanup still runs with no ambient AbortSignal when cancelled mid-waitForPing", async () => {
+    const targetExec =
+      "/Users/test/Library/Developer/CoreSimulator/Devices/SIM-UDID-1/data/Containers/Bundle/Application/Runner.app/TeaHelperUITests-Runner";
+    const harness = createMockSimHarness({ pingSequence: [] });
+    const ac = new AbortController();
+    let spawned = false;
+    const rollbackTerminateSignals: Array<AbortSignal | undefined> = [];
+    const rollbackPsSignals: Array<AbortSignal | undefined> = [];
+    const killed: Array<{ pid: number; signal: NodeJS.Signals | undefined }> = [];
+
+    const provider = new IosSimulatorProvider({
+      ...harness.deps,
+      spawn: (cmd, args, opts) => {
+        spawned = true;
+        return harness.deps.spawn(cmd, args, opts);
+      },
+      fetch: (async () => {
+        ac.abort(new Error("cancelled during startup"));
+        throw new Error("aborted");
+      }) as typeof globalThis.fetch,
+      killPid: (pid, signal) => {
+        killed.push({ pid, signal });
+      },
+      execFile: async (file, args, execOpts) => {
+        if (spawned) {
+          if (file === "xcrun" && args[0] === "simctl" && args[1] === "terminate") {
+            rollbackTerminateSignals.push(execOpts?.signal ?? currentAbortSignal());
+            return { success: true, stdout: "", stderr: "" };
+          }
+          if (file === "ps" && args.join(" ") === "-eo pid=,command=") {
+            rollbackPsSignals.push(execOpts?.signal ?? currentAbortSignal());
+            return { success: true, stdout: `4441 ${targetExec}\n`, stderr: "" };
+          }
+        }
+        return harness.deps.execFile(file, args, execOpts);
+      },
+    });
+
+    await expect(runWithAbortSignal(ac.signal, () => provider.prepare())).rejects.toMatchObject({
+      kind: "timeout",
+    });
+    expect(spawned).toBe(true);
+    expect(harness.runnerProcess.killSignals.length).toBeGreaterThan(0);
+    expect(rollbackTerminateSignals).toEqual([undefined]);
+    expect(rollbackPsSignals).toEqual([undefined]);
+    expect(killed).toEqual([{ pid: 4441, signal: "SIGTERM" }]);
   });
 });

@@ -85,13 +85,15 @@ function rewriteReadmeForNpm(readmeText, ref) {
 }
 
 /**
- * Stages the built Android Helper APK, its output-metadata.json, rewritten README.md, and LICENSE
- * into `mcp_server/` for `npm pack` / `npm publish`.
+ * Stages the built Android Helper APK, its output-metadata.json, optional prebuilt
+ * iOS Simulator Helper zip, rewritten README.md, and LICENSE into `mcp_server/` for
+ * `npm pack` / `npm publish`.
  */
 export function stageNpmPackageAssets({
   repoRoot,
   apkPath,
   metadataPath,
+  iosSimulatorZipPath,
   expectedVersion,
   expectedVersionCode,
 }) {
@@ -135,6 +137,22 @@ export function stageNpmPackageAssets({
   rmSync(apksDir, { recursive: true, force: true });
   mkdirSync(apksDir, { recursive: true });
 
+  const iosHelperDir = path.join(mcpDir, "ios-helper");
+  rmSync(iosHelperDir, { recursive: true, force: true });
+  let stagedIosSimulatorZip;
+  if (iosSimulatorZipPath !== undefined && iosSimulatorZipPath !== null) {
+    if (
+      typeof iosSimulatorZipPath !== "string" ||
+      !iosSimulatorZipPath.trim() ||
+      !existsSync(iosSimulatorZipPath)
+    ) {
+      throw new Error(`iOS Simulator Helper zip not found: ${iosSimulatorZipPath}`);
+    }
+    mkdirSync(iosHelperDir, { recursive: true });
+    stagedIosSimulatorZip = path.join(iosHelperDir, "tea-ios-helper-simulator.zip");
+    copyFileSync(iosSimulatorZipPath, stagedIosSimulatorZip);
+  }
+
   const stagedApk = path.join(apksDir, "app-release.apk");
   const stagedMetadata = path.join(apksDir, "output-metadata.json");
   const ref = expectedVersion ? `v${expectedVersion}` : "main";
@@ -145,7 +163,11 @@ export function stageNpmPackageAssets({
   writeFileSync(path.join(mcpDir, "README.md"), rewrittenReadme, "utf8");
   copyFileSync(licenseSrc, path.join(mcpDir, "LICENSE"));
 
-  return { stagedApk, stagedMetadata };
+  return {
+    stagedApk,
+    stagedMetadata,
+    ...(stagedIosSimulatorZip ? { stagedIosSimulatorZip } : {}),
+  };
 }
 
 /**

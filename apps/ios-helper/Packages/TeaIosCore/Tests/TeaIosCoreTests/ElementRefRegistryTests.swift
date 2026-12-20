@@ -2,7 +2,11 @@ import XCTest
 @testable import TeaIosCore
 
 final class ElementRefRegistryTests: XCTestCase {
-    func testFormatWithRefsEmitsSequentialRefsForVisibleUidNodesOnlyAndLeavesFormatMatchesUnchanged() {
+    func testFormatWithRefsEmitsComponentBoundShortHashesAndRemainsInvariantAcrossBannerInsertion() {
+        let alertRef = ShortRefHash.encode(uid: "uid-alert")
+        let okRef = ShortRefHash.encode(uid: "uid-ok")
+        let diamondsRef = ShortRefHash.encode(uid: "uid-diamonds")
+
         let alertWindow = IosWindowSnapshot(
             appId: "com.apple.springboard",
             type: .system,
@@ -72,26 +76,25 @@ final class ElementRefRegistryTests: XCTestCase {
             includeInvisible: false
         )
 
-        XCTAssertTrue(formatted.tree.contains("d0 @e1 Alert app-id=\"com.apple.springboard\" text=\"Confirm\""))
-        XCTAssertTrue(formatted.tree.contains("d1 @e2 Button text=\"OK\""))
-        XCTAssertTrue(formatted.tree.contains("d1 @e3 Link text=\"Diamonds\" id=\"diamond_icon@3x.png\" [798,315][1011,375]"))
+        XCTAssertTrue(formatted.tree.contains("d0 \(alertRef) Alert app-id=\"com.apple.springboard\" text=\"Confirm\""))
+        XCTAssertTrue(formatted.tree.contains("d1 \(okRef) Button text=\"OK\""))
+        XCTAssertTrue(formatted.tree.contains("d1 \(diamondsRef) Link text=\"Diamonds\" id=\"diamond_icon@3x.png\" [798,315][1011,375]"))
         XCTAssertTrue(formatted.tree.contains("d1 Button text=\"No UID\" [60,600][360,720]"))
-        XCTAssertFalse(formatted.tree.contains("@e4"))
 
         XCTAssertEqual(formatted.refs.count, 3)
-        XCTAssertEqual(formatted.refs["@e1"]?.uid, "uid-alert")
-        XCTAssertEqual(formatted.refs["@e1"]?.ownerPid, 50)
-        XCTAssertEqual(formatted.refs["@e1"]?.windowContextID, 5001)
-        XCTAssertEqual(formatted.refs["@e2"]?.uid, "uid-ok")
-        XCTAssertEqual(formatted.refs["@e3"]?.uid, "uid-diamonds")
-        XCTAssertEqual(formatted.refs["@e3"]?.normalizedType, "Link")
-        XCTAssertEqual(formatted.refs["@e3"]?.text, "Diamonds")
-        XCTAssertEqual(formatted.refs["@e3"]?.identifier, "diamond_icon@3x.png")
-        XCTAssertEqual(formatted.refs["@e3"]?.ownerPid, 700)
-        XCTAssertEqual(formatted.refs["@e3"]?.windowContextID, 7001)
-        XCTAssertEqual(formatted.refs["@e3"]?.appId, "com.demo.shop")
+        XCTAssertEqual(formatted.refs[alertRef]?.uid, "uid-alert")
+        XCTAssertEqual(formatted.refs[alertRef]?.ownerPid, 50)
+        XCTAssertEqual(formatted.refs[alertRef]?.windowContextID, 5001)
+        XCTAssertEqual(formatted.refs[okRef]?.uid, "uid-ok")
+        XCTAssertEqual(formatted.refs[diamondsRef]?.uid, "uid-diamonds")
+        XCTAssertEqual(formatted.refs[diamondsRef]?.normalizedType, "Link")
+        XCTAssertEqual(formatted.refs[diamondsRef]?.text, "Diamonds")
+        XCTAssertEqual(formatted.refs[diamondsRef]?.identifier, "diamond_icon@3x.png")
+        XCTAssertEqual(formatted.refs[diamondsRef]?.ownerPid, 700)
+        XCTAssertEqual(formatted.refs[diamondsRef]?.windowContextID, 7001)
+        XCTAssertEqual(formatted.refs[diamondsRef]?.appId, "com.demo.shop")
 
-        // Even when includeInvisible is true, off-screen nodes (empty boundsPx) must NOT receive refs.
+        // Removing alertWindow above appWindow MUST keep diamondsRef identical (zero position drift!).
         let withInvisible = CompactTreeFormatter.formatWithRefs(
             windows: [appWindow],
             screenWidthPt: 393,
@@ -101,47 +104,76 @@ final class ElementRefRegistryTests: XCTestCase {
             includeInvisible: true
         )
         XCTAssertEqual(withInvisible.refs.count, 1)
-        XCTAssertEqual(withInvisible.refs["@e1"]?.uid, "uid-diamonds")
+        XCTAssertEqual(withInvisible.refs[diamondsRef]?.uid, "uid-diamonds")
         XCTAssertTrue(withInvisible.tree.contains("d1 Button text=\"Offscreen UID\" offscreen=below [0,0][0,0]"), withInvisible.tree)
-
-        // formatMatches (/find_elements) must omit @eN tokens even when nodes have UIDs.
-        let outcome = SelectorMatcher.match(
-            selector: ElementSelector(text: "Diamonds"),
-            windows: [appWindow],
-            scale: 3,
-            screenWidthPx: 1179,
-            screenHeightPx: 2556
-        )
-        guard case .matched(let match) = outcome else {
-            return XCTFail("Expected match for Diamonds, got \(outcome)")
-        }
-        let matchesText = CompactTreeFormatter.formatMatches(
-            [match],
-            screenWidthPx: 1179,
-            screenHeightPx: 2556,
-            rotation: 0
-        )
-        XCTAssertFalse(matchesText.contains("@e"))
-        XCTAssertTrue(matchesText.contains("d0 Link app-id=\"com.demo.shop\" text=\"Diamonds\" id=\"diamond_icon@3x.png\""))
     }
 
     func testRefFormatValidationStrictness() {
-        for valid in ["@e1", "@e9", "@e10", "@e12345"] {
+        for valid in ["@000000", "@7k2mpq", "@a1b2c3d", "@z9y8x7w6"] {
             XCTAssertTrue(ElementRefRegistry.isValidRefFormat(valid), "Expected valid ref: \(valid)")
         }
-        for invalid in ["", "@", "@e", "@e0", "@e01", "@e-1", "e1", "@1", "@E1", " @e1", "@e1 ", "@e1a", "@e١"] {
+        for invalid in ["", "@", "@e1", "@a1b2c", "@123456789", "@7K2mpq", "7k2mpq", " @7k2mpq", "@7k2mpq ", "@7k2_pq", "@7k2m-q"] {
             XCTAssertFalse(ElementRefRegistry.isValidRefFormat(invalid), "Expected invalid ref: \(invalid)")
         }
     }
 
+    func testLruUpsertRetainsOtherWindowsAndEvictsOldestDeterministically() throws {
+        let registry = ElementRefRegistry(capacity: 16)
+        var firstBatch: [String: RefEntry] = [:]
+        for i in 0..<12 {
+            let uid = "uid-win1-\(i)"
+            let ref = ShortRefHash.encode(uid: uid)
+            firstBatch[ref] = RefEntry(ref: ref, uid: uid, normalizedType: "Button", text: "B\(i)")
+        }
+        let evicted1 = registry.upsert(firstBatch, includeSystem: false)
+        XCTAssertTrue(evicted1.isEmpty)
+        XCTAssertEqual(registry.count, 12)
+
+        // Upserting a filtered 2nd window MUST NOT wipe win1 refs when under capacity.
+        let win2Uid = "uid-win2-0"
+        let win2Ref = ShortRefHash.encode(uid: win2Uid)
+        let evicted2 = registry.upsert([win2Ref: RefEntry(ref: win2Ref, uid: win2Uid, normalizedType: "Button", text: "W2")])
+        XCTAssertTrue(evicted2.isEmpty)
+        XCTAssertEqual(registry.count, 13)
+        XCTAssertNotNil(registry.entry(for: ShortRefHash.encode(uid: "uid-win1-0")))
+        XCTAssertNotNil(registry.entry(for: win2Ref))
+
+        // Overflow capacity (16) -> evicts oldest entries cleanly.
+        var thirdBatch: [String: RefEntry] = [:]
+        for i in 0..<10 {
+            let uid = "uid-win3-\(i)"
+            let ref = ShortRefHash.encode(uid: uid)
+            thirdBatch[ref] = RefEntry(ref: ref, uid: uid, normalizedType: "Button", text: "C\(i)")
+        }
+        let evicted3 = registry.upsert(thirdBatch)
+        XCTAssertEqual(evicted3.count, 7)
+        XCTAssertEqual(registry.count, 16)
+    }
+
+    func testDeterministicCollisionExtensionIsIndependentOfOrder() {
+        let uidA = "uid-alpha"
+        let baseRef = ShortRefHash.encode(uid: uidA)
+        let assigned = ShortRefHash.assignRefs(
+            for: [uidA],
+            existingUidToRef: [:],
+            occupiedRefToUid: [baseRef: "uid-other-occupant"]
+        )
+        let resolved = assigned[uidA]!
+        XCTAssertNotEqual(resolved, baseRef)
+        XCTAssertEqual(resolved.count, 8) // "@" + 7 base36 chars
+        XCTAssertTrue(ElementRefRegistry.isValidRefFormat(resolved))
+    }
+
     func testRequireEntryAndLiveProbeResolution() throws {
+        let switchUid = "uid-switch-dark"
+        let switchRef = ShortRefHash.encode(uid: switchUid)
         let initialSwitch = IosUiNode(
             elementType: "Switch",
             label: "Dark Mode",
             value: "0",
             identifier: "/Users/alice/App.app/switch_dark.png",
             frame: IosRectPt(x: 300, y: 200, width: 51, height: 31),
-            uid: "uid-switch-dark"
+            uid: switchUid
         )
         let initialWin = IosWindowSnapshot(
             appId: "com.demo.settings",
@@ -171,23 +203,21 @@ final class ElementRefRegistryTests: XCTestCase {
         XCTAssertEqual(registry.count, 1)
         XCTAssertTrue(registry.includesSystemWindows)
 
-        // Valid lookup returns stored RefEntry metadata.
-        let entry = try registry.requireEntry(for: "@e1")
-        XCTAssertEqual(entry.uid, "uid-switch-dark")
+        let entry = try registry.requireEntry(for: switchRef)
+        XCTAssertEqual(entry.uid, switchUid)
         XCTAssertEqual(entry.ownerPid, 700)
         XCTAssertEqual(entry.windowContextID, 7001)
         XCTAssertTrue(entry.summary.contains("Switch"))
         XCTAssertTrue(entry.summary.contains("id=\"switch_dark.png\""))
 
-        // Malformed ref -> .invalidArgument; missing ref -> .staleElement.
-        XCTAssertThrowsError(try registry.requireEntry(for: "e1")) { err in
+        // Malformed ref -> .invalidArgument; unknown valid-format ref -> .staleElement.
+        XCTAssertThrowsError(try registry.requireEntry(for: "@e1")) { err in
             XCTAssertEqual((err as? HelperCommandError)?.code, .invalidArgument)
         }
-        XCTAssertThrowsError(try registry.requireEntry(for: "@e99")) { err in
+        XCTAssertThrowsError(try registry.requireEntry(for: "@zzzzzz")) { err in
             XCTAssertEqual((err as? HelperCommandError)?.code, .staleElement)
         }
 
-        // Single-element probe resolves moved switch at live y=600 -> px 1800..1893.
         let movedProbe = ElementProbeResult(
             isValid: true,
             isVisible: true,
@@ -210,13 +240,14 @@ final class ElementRefRegistryTests: XCTestCase {
         )
         XCTAssertEqual(resolved.boundsPx, PixelBounds(left: 900, top: 1800, right: 1053, bottom: 1893))
 
-        // clear() wipes all refs and resets stored includeSystem (/landing semantics).
+        // remove(ref:) evicts single stale ref cleanly; clear() wipes all refs.
+        XCTAssertNotNil(registry.remove(ref: switchRef))
+        XCTAssertThrowsError(try registry.requireEntry(for: switchRef)) { err in
+            XCTAssertEqual((err as? HelperCommandError)?.code, .staleElement)
+        }
         registry.clear()
         XCTAssertEqual(registry.count, 0)
         XCTAssertFalse(registry.includesSystemWindows)
-        XCTAssertThrowsError(try registry.requireEntry(for: "@e1")) { err in
-            XCTAssertEqual((err as? HelperCommandError)?.code, .staleElement)
-        }
     }
 
     func testElementActionRequestDecodingAndValidation() throws {
@@ -225,9 +256,9 @@ final class ElementRefRegistryTests: XCTestCase {
 
         let clickRef = try decoder.decode(
             ElementActionRequest.self,
-            from: Data(#"{"ref":"@e9","timeout_ms":200}"#.utf8)
+            from: Data(#"{"ref":"@7k2mpq","timeout_ms":200}"#.utf8)
         )
-        XCTAssertEqual(clickRef.ref, "@e9")
+        XCTAssertEqual(clickRef.ref, "@7k2mpq")
         XCTAssertNil(clickRef.selector)
         XCTAssertNil(clickRef.include_system_ui)
         XCTAssertEqual(clickRef.timeout_ms, 200)
@@ -236,9 +267,9 @@ final class ElementRefRegistryTests: XCTestCase {
 
         let longPressRef = try decoder.decode(
             ElementActionRequest.self,
-            from: Data(#"{"ref":"@e4","duration_ms":700,"timeout_ms":0}"#.utf8)
+            from: Data(#"{"ref":"@a1b2c3","duration_ms":700,"timeout_ms":0}"#.utf8)
         )
-        XCTAssertEqual(longPressRef.ref, "@e4")
+        XCTAssertEqual(longPressRef.ref, "@a1b2c3")
         XCTAssertNil(longPressRef.selector)
         XCTAssertEqual(longPressRef.duration_ms, 700)
         XCTAssertEqual(longPressRef.timeout_ms, 0)
@@ -248,10 +279,10 @@ final class ElementRefRegistryTests: XCTestCase {
         let invalidPayloads = [
             #"{}"#,
             #"{"ref":"   "}"#,
-            #"{"ref":"@e1","include_system_ui":true}"#,
-            #"{"ref":"@e1","include_system_ui":false}"#,
-            #"{"ref":"@e1","selector":{"text":"Save"}}"#,
-            #"{"ref":"@e1","selector":{}}"#,
+            #"{"ref":"@7k2mpq","include_system_ui":true}"#,
+            #"{"ref":"@7k2mpq","include_system_ui":false}"#,
+            #"{"ref":"@7k2mpq","selector":{"text":"Save"}}"#,
+            #"{"ref":"@7k2mpq","selector":{}}"#,
         ]
         for payload in invalidPayloads {
             let decoded = try decoder.decode(ElementActionRequest.self, from: Data(payload.utf8))
@@ -261,23 +292,198 @@ final class ElementRefRegistryTests: XCTestCase {
         }
     }
 
-    func testResolveRefRequestDecodingAndResponseEncoding() throws {
+    func testResolveTargetRequestDecodingAndResponseEncoding() throws {
         let decoder = JSONDecoder()
         let encoder = JSONEncoder()
 
-        let req = try decoder.decode(
-            ResolveRefRequest.self,
-            from: Data(#"{"ref":"@e31"}"#.utf8)
+        let refReq = try decoder.decode(
+            ResolveTargetRequest.self,
+            from: Data(#"{"ref":"@7k2mpq"}"#.utf8)
         )
-        XCTAssertEqual(req.ref, "@e31")
-        XCTAssertEqual(try decoder.decode(ResolveRefRequest.self, from: try encoder.encode(req)), req)
+        XCTAssertEqual(refReq.ref, "@7k2mpq")
+        XCTAssertNil(refReq.selector)
+        try refReq.validateTarget()
+        XCTAssertEqual(try decoder.decode(ResolveTargetRequest.self, from: try encoder.encode(refReq)), refReq)
 
-        let resp = ResolveRefResponse(
-            ref: "@e31",
-            bounds: PixelBounds(left: 0, top: 1047, right: 1206, bottom: 1299),
-            detail: "resolved @e31"
+        let selReq = try decoder.decode(
+            ResolveTargetRequest.self,
+            from: Data(#"{"selector":{"text":"Feed"},"include_system_ui":true}"#.utf8)
         )
-        let roundTrip = try decoder.decode(ResolveRefResponse.self, from: try encoder.encode(resp))
-        XCTAssertEqual(roundTrip, resp)
+        XCTAssertNil(selReq.ref)
+        XCTAssertEqual(selReq.selector?.text, "Feed")
+        XCTAssertEqual(selReq.include_system_ui, true)
+        try selReq.validateTarget()
+
+        for invalid in [
+            #"{}"#,
+            #"{"ref":"  "}"#,
+            #"{"ref":"@7k2mpq","selector":{"text":"Feed"}}"#,
+            #"{"ref":"@7k2mpq","include_system_ui":false}"#,
+        ] {
+            let decoded = try decoder.decode(ResolveTargetRequest.self, from: Data(invalid.utf8))
+            XCTAssertThrowsError(try decoded.validateTarget(), "Expected ResolveTargetRequest to reject: \(invalid)") { err in
+                XCTAssertEqual((err as? HelperCommandError)?.code, .invalidArgument)
+            }
+        }
+
+        let cleanResp = ResolveTargetResponse(
+            bounds: PixelBounds(left: 0, top: 1047, right: 1206, bottom: 1299),
+            detail: "resolved @7k2mpq"
+        )
+        let cleanJson = String(data: try encoder.encode(cleanResp), encoding: .utf8) ?? ""
+        XCTAssertFalse(cleanJson.contains("warning"), "nil warning must be omitted: \(cleanJson)")
+        XCTAssertEqual(try decoder.decode(ResolveTargetResponse.self, from: try encoder.encode(cleanResp)), cleanResp)
+
+        let warnedResp = ResolveTargetResponse(
+            bounds: PixelBounds(left: 0, top: 1047, right: 1206, bottom: 1299),
+            detail: "resolved Feed",
+            warning: "ambiguous"
+        )
+        XCTAssertEqual(try decoder.decode(ResolveTargetResponse.self, from: try encoder.encode(warnedResp)), warnedResp)
+    }
+
+    func testSemanticIdentityMutationGuardEnforcesS1aStrictSymmetryAndEditableExemption() {
+        let navTab = RefEntry(
+            ref: "@bjnpnp",
+            uid: "uid-cell-0",
+            normalizedType: "Button",
+            text: "Feed",
+            rawLabel: "Feed",
+            identifier: "home_tab_item"
+        )
+
+        // Unchanged identity passes cleanly (including NFC + whitespace normalization).
+        XCTAssertFalse(navTab.hasMutatedIdentity(liveType: "Button", liveLabel: "Feed", liveIdentifier: "home_tab_item"))
+        XCTAssertFalse(navTab.hasMutatedIdentity(liveType: "XCUIElementTypeButton", liveLabel: "  Feed  ", liveIdentifier: "home_tab_item"))
+
+        let nfcEntry = RefEntry(ref: "@111aaa", uid: "uid-nfc", normalizedType: "StaticText", text: "cafe\u{0301}  item", rawLabel: "cafe\u{0301}  item")
+        XCTAssertFalse(nfcEntry.hasMutatedIdentity(liveType: "StaticText", liveLabel: "caf\u{00E9} item", liveIdentifier: nil))
+
+        // Recycled cell label swap -> mutated.
+        XCTAssertTrue(navTab.hasMutatedIdentity(liveType: "Button", liveLabel: "Discover", liveIdentifier: "home_tab_item"))
+        XCTAssertEqual(
+            navTab.liveIdentitySummary(liveType: "Button", liveLabel: "Discover", liveIdentifier: "home_tab_item"),
+            #"Button label="Discover" id="home_tab_item""#
+        )
+
+        // Type change -> mutated.
+        XCTAssertTrue(navTab.hasMutatedIdentity(liveType: "StaticText", liveLabel: "Feed", liveIdentifier: "home_tab_item"))
+
+        // Identifier change (including host/bundle path normalization & symmetric empty) -> mutated.
+        XCTAssertTrue(navTab.hasMutatedIdentity(liveType: "Button", liveLabel: "Feed", liveIdentifier: "/Users/dev/App.app/other_tab_item"))
+        XCTAssertTrue(navTab.hasMutatedIdentity(liveType: "Button", liveLabel: "Feed", liveIdentifier: nil))
+        let pathIdEntry = RefEntry(
+            ref: "@ab12cd",
+            uid: "uid-icon",
+            normalizedType: "Image",
+            identifier: "diamond_icon@3x.png"
+        )
+        XCTAssertFalse(
+            pathIdEntry.hasMutatedIdentity(
+                liveType: "Image",
+                liveLabel: nil,
+                liveIdentifier: "/Users/dev/DerivedData/Shop.app/diamond_icon@3x.png"
+            )
+        )
+        XCTAssertTrue(
+            pathIdEntry.hasMutatedIdentity(
+                liveType: "Image",
+                liveLabel: nil,
+                liveIdentifier: "/Users/dev/DerivedData/Shop.app/coin_icon@3x.png"
+            )
+        )
+        XCTAssertTrue(pathIdEntry.hasMutatedIdentity(liveType: "Image", liveLabel: nil, liveIdentifier: nil))
+        XCTAssertTrue(pathIdEntry.hasMutatedIdentity(liveType: "Image", liveLabel: nil, liveIdentifier: ""))
+
+        // Symmetric empty vs non-empty label transitions -> mutated (no regex / empty heuristics).
+        let giftBtn = RefEntry(ref: "@111bbb", uid: "uid-gift", normalizedType: "Button", text: "gift_icon", rawLabel: "gift_icon")
+        XCTAssertTrue(giftBtn.hasMutatedIdentity(liveType: "Button", liveLabel: nil, liveIdentifier: nil))
+        XCTAssertTrue(giftBtn.hasMutatedIdentity(liveType: "Button", liveLabel: "   ", liveIdentifier: nil))
+
+        let emptyCell = RefEntry(ref: "@222bbb", uid: "uid-empty", normalizedType: "StaticText", text: nil, rawLabel: nil)
+        XCTAssertTrue(emptyCell.hasMutatedIdentity(liveType: "StaticText", liveLabel: "Loaded Item", liveIdentifier: nil))
+
+        // Dynamic/numeric label changes on non-editable controls -> strictly rejected (zero regex).
+        let nonEditablePairs: [(String, String)] = [
+            ("04:27", "04:25"),
+            ("1369", "1371"),
+            ("93", "99+"),
+            ("3.4K", "3.5K"),
+            ("500 pts", "520 pts"),
+            ("ID:177433", "ID:165121"),
+            ("10", "0"),
+        ]
+        for (before, after) in nonEditablePairs {
+            let entry = RefEntry(ref: "@333ccc", uid: "uid-ctr", normalizedType: "Button", text: before, rawLabel: before)
+            XCTAssertTrue(
+                entry.hasMutatedIdentity(liveType: "Button", liveLabel: after, liveIdentifier: nil),
+                "Expected S1a strict rejection for '\(before)' -> '\(after)'"
+            )
+        }
+
+        // Editable input types skip label checks while still validating type and identifier.
+        for editableType in ["TextField", "SecureTextField", "SearchField", "TextView"] {
+            let input = RefEntry(
+                ref: "@444ddd",
+                uid: "uid-input",
+                normalizedType: editableType,
+                text: "Search",
+                rawLabel: "Search",
+                identifier: "search_input"
+            )
+            XCTAssertFalse(input.hasMutatedIdentity(liveType: editableType, liveLabel: "Typed text", liveIdentifier: "search_input"))
+            XCTAssertFalse(input.hasMutatedIdentity(liveType: editableType, liveLabel: nil, liveIdentifier: "search_input"))
+            XCTAssertTrue(input.hasMutatedIdentity(liveType: "StaticText", liveLabel: "Search", liveIdentifier: "search_input"))
+            XCTAssertTrue(input.hasMutatedIdentity(liveType: editableType, liveLabel: "Search", liveIdentifier: "other_input"))
+        }
+
+        // FormatWithRefs populates rawLabel from node.raw.label even when title wins `text`.
+        let node = IosUiNode(
+            elementType: "Button",
+            label: "Feed",
+            title: "Feed Tab",
+            frame: IosRectPt(x: 10, y: 100, width: 80, height: 40),
+            uid: "uid-titled"
+        )
+        let win = IosWindowSnapshot(
+            appId: "com.demo.app",
+            type: .app,
+            layer: 1,
+            boundsPt: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+            focused: true,
+            root: IosUiNode(
+                elementType: "Application",
+                frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+                children: [node]
+            )
+        )
+        let formatted = CompactTreeFormatter.formatWithRefs(
+            windows: [win],
+            screenWidthPt: 393,
+            screenHeightPt: 852,
+            scale: 3,
+            rotation: 0,
+            includeInvisible: false
+        )
+        let ref = ShortRefHash.encode(uid: "uid-titled")
+        XCTAssertEqual(formatted.refs[ref]?.text, "Feed Tab")
+        XCTAssertEqual(formatted.refs[ref]?.rawLabel, "Feed")
+        XCTAssertTrue(formatted.refs[ref]?.hasMutatedIdentity(liveType: "Button", liveLabel: "Discover", liveIdentifier: nil) == true)
+        XCTAssertTrue(formatted.refs[ref]?.hasMutatedIdentity(liveType: "Button", liveLabel: "Feed", liveIdentifier: nil) == false)
+
+        // Single-batch upsert overflow keeps activeUids bounded to capacity.
+        let tiny = ElementRefRegistry(capacity: 16)
+        var batch: [String: RefEntry] = [:]
+        for i in 0..<24 {
+            let uid = "uid-batch-\(i)"
+            let r = ShortRefHash.encode(uid: uid)
+            batch[r] = RefEntry(ref: r, uid: uid, normalizedType: "Button", text: "B\(i)", rawLabel: "B\(i)")
+        }
+        let evicted = tiny.upsert(batch)
+        XCTAssertEqual(evicted.count, 8)
+        XCTAssertEqual(tiny.activeUids.count, 16)
+        for ev in evicted {
+            XCTAssertFalse(tiny.activeUids.contains(ev))
+        }
     }
 }

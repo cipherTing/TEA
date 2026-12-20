@@ -17,12 +17,15 @@ export {
 } from "./ios-provider.js";
 export {
   type BootedSimulator,
+  DEFAULT_SIMULATOR_RUNNER_EXECUTABLE,
   type IosPrepareResult,
   type IosSimDeps,
   type IosSimulatorConnection,
   IosSimulatorProvider,
   SimulatorHostAdapter,
+  buildSimulatorDyldEnv,
   parseBootedSimulators,
+  parseMatchingRunnerPids,
   parseSimctlAppsPlistJson,
   resolveHardwareKeyboardConnected,
 } from "./simulator-adapter.js";

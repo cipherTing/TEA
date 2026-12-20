@@ -51,7 +51,7 @@ const toast = await tea.waitTransient({ matchText: "Saved" });
 await tea.scroll({ direction: "down", distance: 45 });
 await new Promise((r) => setTimeout(r, 300));
 const snap = await tea.uiTree();
-const badges = parseTree(snap)
+const badges = snap
   .filter((n) => n.id?.includes("badge"))
   .map((n) => n.text);
 
@@ -139,7 +139,7 @@ Every App Archive is stored as plain Markdown and Wikilinks that open directly i
 - **iOS** *(Simulator only for now)*: macOS + Xcode &amp; iOS Simulator runtime, with a simulator running *(iOS physical device support is in development)*
 
 > [!NOTE]
-> On-device helper download and installation are handled automatically by the Agent on first run — no manual app installation, source checkout, or extra background service is required.
+> Both Android and iOS Simulator on-device helpers are bundled directly inside the `tea-mcp` package — the Agent extracts and installs them automatically on first run with no manual app installation, source checkout, external download, or extra background service required.
 
 **1. Register the MCP server** (Cursor / Antigravity / standard MCP clients):
 
@@ -148,7 +148,7 @@ Every App Archive is stored as plain Markdown and Wikilinks that open directly i
   "mcpServers": {
     "tea": {
       "command": "npx",
-      "args": ["-y", "tea-mcp@0.1.3"]
+      "args": ["-y", "tea-mcp@0.1.4"]
     }
   }
 }
@@ -175,19 +175,19 @@ When testing **Android**, if your MCP client does not auto-detect `adb` from `PA
 
 - **Claude Code**:
   ```bash
-  claude mcp add tea -- npx -y tea-mcp@0.1.3
+  claude mcp add tea -- npx -y tea-mcp@0.1.4
   ```
-  *(Place `-e` flags before `--`: for explicit Android `adb`, run `claude mcp add tea -e TEA_ADB=/path/to/adb -- npx -y tea-mcp@0.1.3`; for optional visual locate, also pass `-e JEV_PROVIDER=typesafe -e JEV_API_KEY=your-api-key -e JEV_BASE_URL=https://api.typesafe.ai -e JEV_MODEL=jev-latest` before `--`)*
+  *(Place `-e` flags before `--`: for explicit Android `adb`, run `claude mcp add tea -e TEA_ADB=/path/to/adb -- npx -y tea-mcp@0.1.4`; for optional visual locate, also pass `-e JEV_PROVIDER=typesafe -e JEV_API_KEY=your-api-key -e JEV_BASE_URL=https://api.typesafe.ai -e JEV_MODEL=jev-latest` before `--`)*
 - **VS Code**:
   ```bash
-  code --add-mcp '{"name":"tea","command":"npx","args":["-y","tea-mcp@0.1.3"]}'
+  code --add-mcp '{"name":"tea","command":"npx","args":["-y","tea-mcp@0.1.4"]}'
   ```
   *(Android with explicit `adb`: add `"env":{"TEA_ADB":"/path/to/adb"}` to the JSON object)*
 - **Codex CLI** (`~/.codex/config.toml`):
   ```toml
   [mcp_servers.tea]
   command = "npx"
-  args = ["-y", "tea-mcp@0.1.3"]
+  args = ["-y", "tea-mcp@0.1.4"]
 
   # Optional environment variables:
   # [mcp_servers.tea.env]
@@ -203,7 +203,7 @@ When testing **Android**, if your MCP client does not auto-detect `adb` from `PA
     "mcp": {
       "tea": {
         "type": "local",
-        "command": ["npx", "-y", "tea-mcp@0.1.3"]
+        "command": ["npx", "-y", "tea-mcp@0.1.4"]
       }
     }
   }
@@ -214,10 +214,10 @@ When testing **Android**, if your MCP client does not auto-detect `adb` from `PA
 
 **2. Install the matching companion skills** (upfront alignment, autonomous execution, evidence reports &amp; App Archive maintenance):
 
-Download the matching `tea-skills-v0.1.3.zip` from [GitHub Releases](https://github.com/cipherTing/TEA/releases) and extract it into your agent's skills directory (for example `~/.claude/skills/`):
+Download the matching `tea-skills-v0.1.4.zip` from [GitHub Releases](https://github.com/cipherTing/TEA/releases) and extract it into your agent's skills directory (for example `~/.claude/skills/`):
 
 ```bash
-unzip tea-skills-v0.1.3.zip -d ~/.claude/skills/
+unzip tea-skills-v0.1.4.zip -d ~/.claude/skills/
 ```
 
 **3. Try your first prompt** (with an Android device/emulator connected via `adb`, or an iOS Simulator running):
@@ -234,8 +234,6 @@ unzip tea-skills-v0.1.3.zip -d ~/.claude/skills/
   ```text
   Audit and organize the App Archive in this workspace: fix misplaced routes, reconcile domain terms & rules, and run validation.
   ```
-
-*Building from source or contributing? See the [development guide](docs/development/README.md).*
 
 ---
 
@@ -268,19 +266,19 @@ unzip tea-skills-v0.1.3.zip -d ~/.claude/skills/
 > Keep test accounts in workspace-root `credentials.yaml`. Archives and reports only cite field paths (`credentials.yaml#/...`), reference shots are kept as-is, and `check_archive.py` automatically scans for accidental plaintext leaks.
 
 <details>
-<summary>Reference: 5 MCP tools &amp; <code>tea.*</code> script APIs</summary>
+<summary>Reference: 4 MCP tools &amp; <code>tea.*</code> script APIs</summary>
 
-**MCP Tools**: `preflight` (verify helper readiness &amp; attach device) · `tea_get_api_reference` (platform API signatures &amp; orchestration patterns) · `tea_run_code` (run isolated persistent TS/JS flow) · `tea_reset` (reset script session) · `landing` (end session &amp; preserve `runs/`)
+**MCP Tools**: `preflight` (verify helper readiness &amp; attach device) · `tea_get_api_reference` (platform API signatures &amp; orchestration patterns) · `tea_run_code` (run isolated persistent TS/JS flow) · `landing` (end session &amp; preserve `runs/`)
 
 | Category | Available inside `tea_run_code` |
 |---|---|
 | **Session Info** | `tea.getCapabilities()` |
 | **Apps &amp; Links** | `tea.listApps()`, `tea.openApp()`, `tea.openUrl()`, `tea.closeApp()` |
-| **Observe &amp; Wait** | `tea.uiTree()`, `tea.findElements()`, `tea.screenshot()`, `tea.waitTransient()`, `tea.isAccessibilityReady()` *(iOS only)* |
-| **Interactions** | `tea.click()`, `tea.typeText()`, `tea.setClipboard()`, `tea.scroll()`, `tea.swipe()`, `tea.pressKey()` |
+| **Observe &amp; Wait** | `tea.uiTree()`, `tea.screenshot()`, `tea.waitTransient()`, `tea.sleep()`, `tea.isAccessibilityReady()` *(iOS only)* |
+| **Interactions** | `tea.click()`, `tea.typeText()`, `tea.setClipboard()`, `tea.scroll()`, `tea.swipe()`, `tea.drag()`, `tea.pressKey()` |
 | **Visual Locate** | `tea.fastFindByImage()` *(optional, requires `JEV_*`)* |
 | **App Archive** | `tea.map.overview()`, `tea.map.inspect()`, `tea.map.route()` |
-| **Helpers** | `parseTree(snap)`, `inspect(...values)`, `console.*`, `setTimeout` / `clearTimeout` |
+| **Helpers** | `inspect(...values)`, `console.*`, `setTimeout` / `clearTimeout` |
 
 </details>
 

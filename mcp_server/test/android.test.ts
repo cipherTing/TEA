@@ -837,7 +837,7 @@ describe("Android adapter parsers and guards", () => {
       supportedKeys: ["home", "enter", "backspace", "paste", "back", "recents", "notifications"],
       supportsAppEntry: true,
       supportsInputAppend: true,
-      supportsElementRef: false,
+      supportsElementRef: true,
     });
   });
 
@@ -2160,91 +2160,40 @@ describe("Android adapter parsers and guards", () => {
     expect(events).toEqual([]);
   });
 
-  it("AndroidProvider.findElements parses X-Tea-Width/Height headers, falls back to [WxH], and leaves page undefined", async () => {
+  it("AndroidProvider.perform dispatches resolve_target to POST /resolve_target", async () => {
     const provider = new AndroidProvider("adb");
     const conn: AndroidConnection = { serial: "SER1", token: "TOK", port: 41888, sdkInt: 34 };
     const fetchSpy = vi.spyOn(globalThis, "fetch");
 
     try {
-      // 1. N-match response with X-Tea-Width / X-Tea-Height headers
       fetchSpy.mockResolvedValueOnce(
-        new Response('[1080x2400 rotation=0]\n- TextView text="Login" [10,20][300,80]', {
-          status: 200,
-          headers: {
-            "X-Tea-Width": "1080",
-            "X-Tea-Height": "2400",
-          },
-        }),
+        new Response(
+          JSON.stringify({
+            ok: true,
+            bounds: { left: 10, top: 20, right: 300, bottom: 80 },
+            detail: "resolved Login",
+            warning: "ambiguous: matched 2 elements",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
       );
-      const nMatch = await provider.findElements(conn, { text: "Login", visible_only: true });
-      expect(nMatch).toEqual({
-        matches: '[1080x2400 rotation=0]\n- TextView text="Login" [10,20][300,80]',
-        geometry: { width: 1080, height: 2400 },
+      const res = await provider.perform(conn, "resolve_target", {
+        selector: { text: "Login" },
+        include_system_ui: true,
       });
-      expect(nMatch.page).toBeUndefined();
-      expect("page" in nMatch).toBe(false);
+      expect(JSON.parse(res)).toEqual({
+        ok: true,
+        bounds: { left: 10, top: 20, right: 300, bottom: 80 },
+        detail: "resolved Login",
+        warning: "ambiguous: matched 2 elements",
+      });
       expect(fetchSpy).toHaveBeenLastCalledWith(
-        "http://127.0.0.1:41888/find_elements",
+        "http://127.0.0.1:41888/resolve_target",
         expect.objectContaining({
           method: "POST",
-          body: JSON.stringify({ text: "Login", visible_only: true }),
+          body: JSON.stringify({ selector: { text: "Login" }, include_system_ui: true }),
         }),
       );
-
-      // 2. 0-match empty body "" with X-Tea-Width / X-Tea-Height headers (landscape)
-      fetchSpy.mockResolvedValueOnce(
-        new Response("", {
-          status: 200,
-          headers: {
-            "X-Tea-Width": "2400",
-            "X-Tea-Height": "1080",
-          },
-        }),
-      );
-      const zeroWithHeaders = await provider.findElements(conn, { text: "Missing" });
-      expect(zeroWithHeaders).toEqual({
-        matches: "",
-        geometry: { width: 2400, height: 1080 },
-      });
-      expect(zeroWithHeaders.page).toBeUndefined();
-
-      // 3. Older APK without headers falls back to parseCompactTreeDimensions(text)
-      fetchSpy.mockResolvedValueOnce(
-        new Response('[1440x3200 rotation=0]\n- Button text="Go" [0,0][100,100]', {
-          status: 200,
-        }),
-      );
-      const fallbackDims = await provider.findElements(conn, { text: "Go" });
-      expect(fallbackDims).toEqual({
-        matches: '[1440x3200 rotation=0]\n- Button text="Go" [0,0][100,100]',
-        geometry: { width: 1440, height: 3200 },
-      });
-      expect(fallbackDims.page).toBeUndefined();
-
-      // 4. Malformed / partial headers also fall back cleanly to [WxH]
-      fetchSpy.mockResolvedValueOnce(
-        new Response('[720x1280]\n- Button text="Ok" [0,0][50,50]', {
-          status: 200,
-          headers: {
-            "X-Tea-Width": "720px",
-            "X-Tea-Height": "1280",
-          },
-        }),
-      );
-      const malformedHeaderFallback = await provider.findElements(conn, { text: "Ok" });
-      expect(malformedHeaderFallback).toEqual({
-        matches: '[720x1280]\n- Button text="Ok" [0,0][50,50]',
-        geometry: { width: 720, height: 1280 },
-      });
-
-      // 5. Older APK 0-match "" without headers -> geometry: null
-      fetchSpy.mockResolvedValueOnce(new Response("", { status: 200 }));
-      const zeroNoHeaders = await provider.findElements(conn, { text: "Absent" });
-      expect(zeroNoHeaders).toEqual({
-        matches: "",
-        geometry: null,
-      });
-      expect(zeroNoHeaders.page).toBeUndefined();
     } finally {
       fetchSpy.mockRestore();
     }

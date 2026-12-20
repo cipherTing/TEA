@@ -298,7 +298,7 @@ export const TeaRunCodeParamsSchema = z.object({
     .string()
     .min(1)
     .describe(
-      "Non-empty TypeScript/JavaScript statements to execute in the persistent tea runtime. All `tea.*` methods are async; use `inspect(...values)` to display selected text and images and `parseTree(tree)` for structured UI tree queries. Top-level `return`, `enum`, and `namespace` are rejected.",
+      "Non-empty TypeScript/JavaScript statements to execute in the persistent tea runtime. All `tea.*` methods are async (`tea.uiTree()` returns a queryable snapshot directly); use `inspect(...values)` to display selected text and images. Top-level `return`, `enum`, and `namespace` are rejected.",
     ),
   description: z
     .string()
@@ -315,25 +315,3 @@ export const TeaRunCodeParamsSchema = z.object({
     .describe("Elapsed execution budget in milliseconds (integer 100..600000, default: 120000)."),
 });
 export type TeaRunCodeParams = z.infer<typeof TeaRunCodeParamsSchema>;
-
-export const SetClipboardParamsSchema = z.object({
-  text: z.string().min(1),
-}).strict();
-
-export const PressKeyParamsSchema = z.object({
-  key: PressKeySchema,
-  count: z.number().int().min(1).max(200).optional(),
-}).strict();
-
-export const CloseAppParamsSchema = z.object({
-  appId: z.string().min(1),
-}).strict();
-
-export const OpenUrlParamsSchema = z.object({
-  url: z.string().min(1),
-}).strict();
-
-export const ListAppsOptionsSchema = z.object({
-  includeSystemApps: z.boolean().optional(),
-  query: z.string().optional(),
-}).strict();

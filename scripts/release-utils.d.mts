@@ -6,11 +6,13 @@ export function stageNpmPackageAssets(opts: {
   repoRoot: string;
   apkPath: string;
   metadataPath: string;
+  iosSimulatorZipPath?: string;
   expectedVersion?: string;
   expectedVersionCode?: number;
 }): {
   stagedApk: string;
   stagedMetadata: string;
+  stagedIosSimulatorZip?: string;
 };
 
 export function buildReleaseBundle(opts: {

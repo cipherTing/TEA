@@ -158,8 +158,8 @@ function assertCleanV2JsonSchema(schemaPath: string, node: unknown): void {
   }
 }
 
-describe("5-tool surface contract, platform neutrality, API reference, and live stdio E2E", () => {
-  it("exposes exact 5 tools via official SDK v2 McpServer with Zod v4 constraints, metadata, length caps, and zero leaks", async () => {
+describe("4-tool surface contract, platform neutrality, API reference, and live stdio E2E", () => {
+  it("exposes exact 4 tools via official SDK v2 McpServer with Zod v4 constraints, metadata, length caps, and zero leaks", async () => {
     const serverUnconfigured = new TeaServer();
     const conn = await connectInMemoryMcpClient(serverUnconfigured);
     try {
@@ -179,14 +179,12 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
         "landing",
         "tea_get_api_reference",
         "tea_run_code",
-        "tea_reset",
       ]);
 
       expect(SERVER_INSTRUCTIONS.length).toBeLessThanOrEqual(600);
       expect(SERVER_INSTRUCTIONS).not.toContain("Do not use console.");
       expect(SERVER_INSTRUCTIONS).toContain("trees/");
-      expect(SERVER_INSTRUCTIONS).toContain("parseTree");
-      expect(SERVER_INSTRUCTIONS).toContain("setTimeout");
+      expect(SERVER_INSTRUCTIONS).not.toContain("parseTree");
       expect(SERVER_INSTRUCTIONS).toContain("inspect");
       expect(SERVER_INSTRUCTIONS).not.toContain("console.log");
       expect(SERVER_INSTRUCTIONS.toLowerCase()).not.toContain("android");
@@ -256,7 +254,6 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       expect(byName.get("landing")?.annotations?.idempotentHint).toBe(false);
       expect(byName.get("tea_get_api_reference")?.annotations?.idempotentHint).toBe(true);
       expect(byName.get("tea_run_code")?.annotations?.idempotentHint).toBe(false);
-      expect(byName.get("tea_reset")?.annotations?.idempotentHint).toBe(true);
 
       // Verify portable core JSON Schema in tools/list (no $schema or scalar bound keywords)
       // while documenting non-empty / range constraints in descriptions and keeping Zod runtime checks.
@@ -305,11 +302,6 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       expect(runProps.timeout_ms).not.toHaveProperty("minimum");
       expect(runProps.timeout_ms).not.toHaveProperty("maximum");
       expect(String(runProps.timeout_ms?.description ?? "")).toContain("100..600000");
-
-      expect(byName.get("tea_reset")?.inputSchema).toEqual({
-        type: "object",
-        properties: {},
-      });
 
       // Runtime validation must still enforce Zod min(1) / int / 100..600000 and EXPOSED_PLATFORMS constraints via tools/call
       const rejectedPreflightIosDevice = await conn.client.callTool({
@@ -371,66 +363,15 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       expect(ref).toContain("tea.fastFindByImage");
       expect(ref).toContain("vision_not_configured");
       expect(ref).not.toContain("FastFindResult");
-      expect(ref).not.toContain("vision_target_not_found");
-      expect(ref).not.toContain("vision_error");
-      expect(ref).not.toContain("visual-handoff");
-      expect(ref).toContain("Observation calls (`uiTree`, `findElements`, `waitTransient`, `screenshot`, `map.*`)");
-      const recoveryIdx = ref.indexOf("## Error-Code Recovery Quick Table");
-      expect(recoveryIdx).toBeGreaterThan(-1);
-      const recoverySection = ref.slice(recoveryIdx);
-      expect(recoverySection).toContain("`vision_not_configured`");
-      expect(recoverySection).not.toContain("`vision_error`");
-      expect(recoverySection).not.toContain("`vision_target_not_found`");
-      const notFoundRow = recoverySection.split("\n").find((l) => l.includes("`element_not_found`")) ?? "";
-      const ambiguousRow = recoverySection.split("\n").find((l) => l.includes("`ambiguous` (warning)")) ?? "";
-      expect(notFoundRow).not.toContain("fastFindByImage");
-      expect(notFoundRow).toContain("inspect(await tea.screenshot())");
-      expect(ambiguousRow).not.toContain("fastFindByImage");
-      expect(ambiguousRow).toContain("inspect(await tea.screenshot())");
-      expect(recoverySection).not.toContain("`ambiguous_element`");
+      expect(ref).not.toContain("## Error-Code Recovery Quick Table");
     }
     for (const ref of [refAndroidConfigured, refIosSimConfigured, refIosDevConfigured]) {
       expect(ref).toContain("tea.fastFindByImage(");
       expect(ref).toContain("FastFindResult");
-      expect(ref).toContain("vision_target_not_found");
-      expect(ref).toContain("vision_error");
       expect(ref).not.toContain("vision_not_configured");
-      expect(ref).toContain("visual-handoff");
-      expect(ref).toContain("tea.fastFindByImage(shot,");
-      expect(ref).toContain("Observation calls (`uiTree`, `findElements`, `waitTransient`, `screenshot`, `fastFindByImage`, `map.*`)");
-      expect(ref.toLowerCase()).toContain("sub-second");
-      expect(ref).toContain("20–60s");
-      expect(ref).toContain("English");
+      expect(ref).not.toContain("## Error-Code Recovery Quick Table");
+      expect(ref).toContain("<1s");
       expect(ref).toContain("inspect(shot)");
-    }
-
-    for (const ref of [refAndroidUnconfigured, refAndroidConfigured]) {
-      const recoverySection = ref.slice(ref.indexOf("## Error-Code Recovery Quick Table"));
-      for (const code of [
-        "screenshot_failed",
-        "screenshot_unsupported",
-        "authentication_failed",
-        "bad_request",
-        "interrupted",
-        "invalid_argument",
-        "internal",
-      ]) {
-        expect(recoverySection).toContain(`\`${code}\``);
-      }
-    }
-    for (const ref of [
-      refIosSimUnconfigured,
-      refIosSimConfigured,
-      refIosDevUnconfigured,
-      refIosDevConfigured,
-    ]) {
-      const recoverySection = ref.slice(ref.indexOf("## Error-Code Recovery Quick Table"));
-      for (const code of ["screenshot_failed", "bad_request", "invalid_argument", "internal"]) {
-        expect(recoverySection).toContain(`\`${code}\``);
-      }
-      for (const androidOnly of ["screenshot_unsupported", "authentication_failed", "interrupted"]) {
-        expect(recoverySection).not.toContain(`\`${androidOnly}\``);
-      }
     }
 
     for (const ref of [
@@ -445,48 +386,41 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       expect(ref).toContain("tea.setClipboard");
       expect(ref).toContain("tea.scroll(");
       expect(ref).toContain("tea.swipe(");
+      expect(ref).toContain("tea.drag(");
+      expect(ref).toContain("tea.sleep(");
       expect(ref).toContain("50..2000");
       expect(ref).toContain("50..1000");
       expect(ref).not.toContain("50..5000");
-      expect(ref).toContain("0-indexed depth prefix `d<N>`");
-      expect(ref).toContain('await tea.scroll({ direction: "up", distance: 55 });');
-      expect(ref).toContain("parseTree(");
+      expect(ref).toContain("depth prefix `d<N>`");
+      expect(ref).not.toContain("parseTree(");
+      expect(ref).not.toContain("tea.findElements(");
+      expect(ref).toContain("UiTreeSnapshot");
+      expect(ref).toContain("byRef(ref: string)");
       expect(ref).toContain("setTimeout");
       expect(ref).toContain("unfocused system bars");
-      expect(ref).toContain("status bar");
-      expect(ref).toContain("500ms apart");
+      expect(ref).toContain("500ms");
       expect(ref).not.toContain("actions do not reset");
-      expect(ref).toContain("every action except `setClipboard`");
+      expect(ref).toContain("actions except `setClipboard`");
       expect(ref).toContain("const deadline = Date.now() + 10_000;");
-      expect(ref).toContain("await settle(200);");
-      expect(ref).toContain("roots, find(pred), filter(pred)");
-      expect(ref).toContain("node `.window`");
+      expect(ref).toContain("await tea.sleep(200);");
+      expect(ref).toContain("readonly windows: UiWindow[]; readonly roots: UiNode[];");
+      expect(ref).toContain("`.parent/.window`");
       expect(ref).not.toContain("relying on the 500ms");
       expect(ref).not.toContain("relies on 500ms");
-      expect(ref).toContain("wait >= 200ms before uiTree()");
-      expect(ref).toContain("## Idiomatic Orchestration Patterns");
-      expect(ref).toContain("const settle = (ms = 200)");
-      expect(ref).toContain('inspect("handoff"');
-      expect(ref).toContain("let prevSig = \"\";");
+      expect(ref).toContain("## Orchestration Principles & Minimal Skeletons");
       expect(ref).toContain("matchLabel");
       expect(ref).toContain("matchType");
-      expect(ref).toContain("unsupported_key");
       expect(ref).toContain("tea.typeText(");
-      expect(ref).toContain("currently focused input field");
-      expect(ref).toContain("await tea.typeText(\"<text>\");");
+      expect(ref).toContain("focused input");
       expect(ref).toContain("ambiguous");
-      expect(ref).toContain("Avoid tight-polling `uiTree()`");
       expect(ref).toContain("includeInvisible?: boolean");
-      expect(ref).toContain("`.invisible`");
-      expect(ref).toContain("`.offscreen`");
-      expect(ref).toContain("`.offscreenDirection`");
-      expect(ref).toContain("Compact trees omit `scrollable` attributes on all nodes");
-      expect(ref).toContain("silent in timeline unless passed to inspect(res.report)");
+      expect(ref).toContain(".invisible");
+      expect(ref).toContain(".offscreen");
+      expect(ref).toContain(".offscreenDirection");
       expect(ref).toContain("type ActionResult = { dispatched: true; detail?: string; warning?: string };");
       expect(ref).toContain(
-        "type ScreenshotHandle = { width: number; height: number; format: string; savedPath: string; };",
+        "type ScreenshotHandle = { width: number; height: number; format: string; savedPath: string };",
       );
-      expect(ref).toContain("`settle` is not a built-in global");
       const invariantsSection = ref.slice(0, ref.indexOf("## Worker Globals"));
       expect(invariantsSection).not.toContain("settle(");
       for (const legacy of [
@@ -531,27 +465,24 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       ]) {
         expect(ref, `API reference leaked legacy term ${legacy}`).not.toContain(legacy);
       }
-      expect(ref).toContain("defaults to `0ms` with no retry, extendable up to `500ms` via `timeoutMs`");
+      expect(ref).toContain("defaults to `0ms` (max `500ms`)");
       expect(ref).toContain("pre-order DFS");
-      expect(ref).toContain("micro-settle");
       expect(ref).toContain("supportsElementRef: boolean");
-      expect(ref).toContain("| `timeout` |");
+      expect(ref).toContain("helperReachable: boolean");
+      expect(ref).toContain("stale_element");
+      expect(ref).toContain("d3 @7k2mpq");
+      expect(ref).toContain("node.ref");
+      expect(ref).not.toContain("@eN");
+      expect(ref).not.toContain("@e9");
+      expect(ref).not.toContain("{ ref:");
     }
 
     for (const ref of [refAndroidUnconfigured, refAndroidConfigured]) {
-      expect(ref).toContain("Android package name");
-      expect(ref).toContain("com.example.app/com.example.app.MainActivity");
+      expect(ref).toContain("package name");
+      expect(ref).toContain("pkg/FullActivity");
       expect(ref).toContain("ACTION_SET_TEXT");
-      expect(ref).toContain("textOrOpts: string | { text: string; append?: boolean }");
-      expect(ref).toContain("no_focus");
-      expect(ref).toContain("| `no_focus` |");
-      expect(ref).toContain("| `not_editable` |");
-      expect(ref).toContain("| `set_text_rejected` |");
-      expect(ref).toContain("| `element_index_out_of_range` |");
-      expect(ref).not.toContain("| `device_locked` |");
-      expect(ref).not.toContain("| `set_text_failed` |");
+      expect(ref).toContain("tea.typeText(text: string, opts?: { append?: boolean }): Promise<ActionResult>");
       expect(ref).not.toContain("hardwareKeyboardConnected");
-      expect(ref).not.toContain("hardware-keyboard connection");
       expect(ref).toContain("tea.setClipboard(");
       expect(ref).toContain('tea.pressKey("paste")');
       expect(ref).toContain('"paste"');
@@ -561,27 +492,19 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       expect(ref).toContain('"toast" | "notification"');
       expect(ref).toContain("clickable");
       expect(ref).toContain("inputType");
-      expect(ref).toContain("page_changed");
       expect(ref).toContain("currentPage");
-      expect(ref).toContain("snap.page");
-      expect(ref).toContain("[window id=<windowId> type=<app|ime|system|...>");
+      expect(ref).toContain("[window id=w... type=<app|ime|system|...>");
       expect(ref).toContain("windows?: string[]");
-      expect(ref).toContain("offset?: [dx: number, dy: number]");
+      expect(ref).toContain("offset?: [dx, dy]");
       expect(ref).toContain("filtered");
       expect(ref).not.toContain("elapsedMs?: number");
       expect(ref).not.toContain("remainingMs?: number");
-      expect(ref).not.toContain("readyDeadline");
       expect(ref).not.toContain("UIWindow");
       expect(ref).not.toContain("hittable");
       expect(ref).not.toContain("SpringBoard");
       expect(ref).not.toContain(".ips");
       expect(ref).not.toContain("isAccessibilityReady");
       expect(ref).not.toContain("app_not_ready");
-      expect(ref).not.toContain("stale_element");
-      expect(ref).not.toContain("@eN");
-      expect(ref).not.toContain("@e9");
-      expect(ref).not.toContain("node.ref");
-      expect(ref).not.toContain("{ ref:");
       expect(ref).not.toContain("device_not_paired");
       expect(ref).not.toContain("developer_mode_disabled");
       expect(ref).not.toContain("signing_identity_missing");
@@ -597,68 +520,31 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       refIosDevUnconfigured,
       refIosDevConfigured,
     ]) {
-      expect(ref).toContain("iOS bundle ID");
+      expect(ref).toContain("bundle ID");
       expect(ref).toContain('"home" | "enter" | "backspace"');
       expect(ref).toContain("tea.setClipboard(");
       expect(ref).toContain("Paste");
       expect(ref).not.toContain("粘贴");
-      expect(ref).toContain("Allow Paste");
       expect(ref).toContain("longPress: true");
-      expect(ref).toContain("app_changed");
       expect(ref).toContain("currentApp");
-      expect(ref).toContain("snap.app");
-      expect(ref).toContain("SpringBoard");
-      expect(ref).not.toContain("ContactsUI.LimitedAccessPromptView");
-      expect(ref).toContain("UIWindow");
-      expect(ref).toContain("[window id=<windowId> type=<app|system|...>");
+      expect(ref).toContain("[window id=w... type=<app|system|...>");
       expect(ref).toContain("windows?: string[]");
-      expect(ref).toContain("OS-level windows only");
-      expect(ref).toContain("Blocking system alerts always auto-expand");
-      expect(ref).toContain("Lifetime-scoped IDs");
-      expect(ref).toContain("Filtered placeholders preserved");
       expect(ref).toContain("elapsedMs?: number");
       expect(ref).toContain("remainingMs?: number");
-      expect(ref).toContain("readyDeadline");
-      expect(ref).toContain("readyState.remainingMs");
       expect(ref).not.toContain("for (let i = 0; i < 30");
       expect(ref).not.toContain("type=<app|ime|system");
       expect(ref).not.toContain("type=ime");
-      expect(ref).not.toContain("same-window modal/overlay");
-      expect(ref).toContain("cross-process / cross-window obstruction");
-      expect(ref).toContain("target_occluded");
-      expect(ref).toContain("device_locked");
-      expect(ref).toContain("| `device_locked` |");
-      expect(ref).toContain("| `set_text_failed` |");
-      expect(ref).toContain("| `element_index_out_of_range` |");
-      expect(ref).toContain("app_not_ready");
-      expect(ref).toContain("stale_element");
-      expect(ref).toContain("no longer present, visible, or of the same type");
-      expect(ref).not.toContain("unchanged");
-      expect(ref).toContain("@eN");
-      expect(ref).toContain("d3 @e9");
-      expect(ref).not.toContain("- @e9");
-      expect(ref).toContain("node.ref");
-      expect(ref).toContain("{ ref: string");
-      expect(ref).toContain('unit default "px" ("percent" is 0..100)');
       expect(ref).toContain("tea.scroll(");
-      expect(ref).toContain("tea.isAccessibilityReady(appIdOrOpts?: string | { appId?: string })");
-      expect(ref).toContain("tea.isAccessibilityReady(bundleId)");
-      expect(ref).toContain("contentDeadline");
-      expect(ref).not.toContain("| `no_focus` |");
-      expect(ref).not.toContain("| `set_text_rejected` |");
+      expect(ref).toContain("tea.isAccessibilityReady(appId?: string)");
       expect(ref).not.toContain("fb_uid");
       expect(ref).not.toContain("FBTypeText");
       expect(ref).not.toContain("GET /screenshot");
-      expect(ref).not.toContain("and `uiTree()` throttling");
-      expect(ref).not.toContain("uiTree throttle");
-      expect(ref).toContain("tea.typeText(textOrOpts: string | { text: string }): Promise<ActionResult>");
-      expect(ref).not.toContain("| `not_editable` |");
-      expect(ref).not.toContain("targeted `");
+      expect(ref).toContain("tea.typeText(text: string): Promise<ActionResult>");
       expect(ref).toContain("dispatches launch only");
       expect(ref).toContain("bundleId");
       expect(ref).toContain(".ips");
       expect(ref).toContain("Watchdog");
-      expect(ref).toContain("truncated");
+      expect(ref).not.toContain("truncated");
       for (const androidOnly of [
         "ACTION_SET_TEXT",
         "recents",
@@ -703,31 +589,18 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
     for (const simRef of [refIosSimUnconfigured, refIosSimConfigured]) {
       expect(simRef).toContain('platform: "ios-simulator"');
       expect(simRef).toContain("Platform Specification: iOS");
-      expect(simRef).toContain("orientation-normalized JPEG");
-      expect(simRef).toContain("UIPasteboard");
-      expect(simRef).toContain("within?: Selector | { ref: string } |");
-      expect(simRef).toContain("within: { ref: \"@e31\" }");
-      expect(simRef).toContain("hardwareKeyboardConnected: boolean | null");
-      expect(simRef).toContain("hardware-keyboard connection");
+      expect(simRef).toContain("within?: string | Selector | Rect");
+      expect(simRef).toContain("hardwareKeyboardConnected?: boolean | null");
       expect(simRef).not.toContain("Shift+Cmd+K");
       expect(simRef).not.toContain("simctl");
       expect(simRef).not.toContain("Developer Mode");
-      expect(simRef).not.toContain("| `device_not_paired` |");
-      expect(simRef).not.toContain("| `developer_mode_disabled` |");
-      expect(simRef).not.toContain("| `signing_identity_missing` |");
     }
     for (const devRef of [refIosDevUnconfigured, refIosDevConfigured]) {
       expect(devRef).toContain('platform: "ios-device"');
       expect(devRef).toContain("Platform Specification: iOS");
       expect(devRef).toContain("Developer Mode");
-      expect(devRef).toContain("UIPasteboard");
-      expect(devRef).toContain("zero UI side effects");
-      expect(devRef).toContain("orientation-normalized JPEG");
-      expect(devRef).toContain("| `device_not_paired` |");
-      expect(devRef).toContain("| `developer_mode_disabled` |");
-      expect(devRef).toContain("| `signing_identity_missing` |");
+      expect(devRef).toContain("device_locked");
       expect(devRef).not.toContain("hardwareKeyboardConnected");
-      expect(devRef).not.toContain("hardware-keyboard connection");
       expect(devRef).not.toContain("simctl");
     }
   });
@@ -794,7 +667,7 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       });
       expect(offlineAndroid.isError).not.toBe(true);
       const offlineAndroidText = (offlineAndroid.content[0] as { text: string }).text;
-      expect(offlineAndroidText).toContain("Android package name");
+      expect(offlineAndroidText).toContain("package name");
       expect(offlineAndroidText).toContain("ACTION_SET_TEXT");
       expect(offlineAndroidText).toContain("matchLabel");
       expect(offlineAndroidText).toContain("matchType");
@@ -809,16 +682,14 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       expect(offlineIosSim.isError).not.toBe(true);
       const offlineIosSimText = (offlineIosSim.content[0] as { text: string }).text;
       expect(offlineIosSimText).toContain('platform: "ios-simulator"');
-      expect(offlineIosSimText).toContain("iOS bundle ID");
+      expect(offlineIosSimText).toContain("bundle ID");
       expect(offlineIosSimText).toContain("tea.setClipboard(");
-      expect(offlineIosSimText).toContain("app_changed");
       expect(offlineIosSimText).not.toContain("tea.paste(");
       expect(offlineIosSimText).not.toContain("Android");
 
       // Internal WIP buildApiReference still supports ios-device, while MCP PlatformSchema rejects it
       const offlineIosDevText = buildApiReference(offlineServer, "ios-device");
       expect(offlineIosDevText).toContain('platform: "ios-device"');
-      expect(offlineIosDevText).toContain("UIPasteboard");
       expect(offlineIosDevText).toContain("Developer Mode");
       expect(offlineIosDevText).not.toContain("Android");
 
@@ -854,8 +725,8 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       expect(iosMismatchText).toContain("Platform Mismatch Notice");
       expect(iosMismatchText).toContain("android");
       expect(iosMismatchText).toContain("ios-simulator");
-      expect(iosMismatchText).toContain("iOS bundle ID");
-      expect(iosMismatchText).toContain("SpringBoard");
+      expect(iosMismatchText).toContain("bundle ID");
+      expect(iosMismatchText).toContain("tea.isAccessibilityReady(");
       expect(iosMismatchText).not.toContain("ACTION_SET_TEXT");
 
       const simVsDevMismatch = await iosSimTools.get("tea_get_api_reference")!({
@@ -871,7 +742,7 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
       const iosNoArg = await iosSimTools.get("tea_get_api_reference")!({});
       expect(iosNoArg.isError).not.toBe(true);
       const iosNoArgText = (iosNoArg.content[0] as { text: string }).text;
-      expect(iosNoArgText).toContain("iOS bundle ID");
+      expect(iosNoArgText).toContain("bundle ID");
       expect(iosNoArgText).not.toContain("Platform Mismatch Notice");
       await iosSimServer.dispose();
 
@@ -1100,7 +971,7 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
   });
 
   it(
-    "responds to stdio initialize, tools/list, tea_get_api_reference, offline tea_run_code, and tea_reset",
+    "responds to stdio initialize, tools/list, tea_get_api_reference, and offline tea_run_code",
     async () => {
       const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-stdio-e2e-"));
       try {
@@ -1253,16 +1124,10 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
                 params: {
                   name: "tea_run_code",
                   arguments: {
-                    description: "Reuse binding, run parseTree, setTimeout, and quiet console.log",
-                    code: `const ov = "redeclared";\nlet timerDone = false;\nawait new Promise<void>((r) => setTimeout(() => { timerDone = true; r(); }, 10));\nconst treeParsed = parseTree('[1080x2400 rotation=0]\\n- TextView text="Hello" clickable [0,0][100,100]');\nconsole.log("e2e-console", treeParsed.find((n) => n.text === "Hello")?.clickable);\ninspect({ prevPlatform: caps.platform, ov, timerDone });`,
+                    description: "Reuse binding, run setTimeout, and quiet console.log",
+                    code: `const ov = "redeclared";\nlet timerDone = false;\nawait new Promise<void>((r) => setTimeout(() => { timerDone = true; r(); }, 10));\nconsole.log("e2e-console", typeof (globalThis as { parseTree?: unknown }).parseTree, typeof (tea as unknown as { findElements?: unknown }).findElements);\ninspect({ prevPlatform: caps.platform, ov, timerDone });`,
                   },
                 },
-              });
-              await rpc({
-                jsonrpc: "2.0",
-                id: 6,
-                method: "tools/call",
-                params: { name: "tea_reset", arguments: {} },
               });
               child.stdin.end();
             } catch (err) {
@@ -1292,7 +1157,6 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
           "landing",
           "tea_get_api_reference",
           "tea_run_code",
-          "tea_reset",
         ]);
         for (const tool of listResp?.result?.tools ?? []) {
           expect(tool.outputSchema, `stdio ${tool.name} must omit outputSchema`).toBeUndefined();
@@ -1305,7 +1169,8 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
         const runCodeTool = (listResp?.result?.tools ?? []).find((t) => t.name === "tea_run_code");
         const runCodeCodeDesc = runCodeTool?.inputSchema?.properties?.code?.description ?? "";
         expect(runCodeCodeDesc).toContain("All `tea.*` methods are async");
-        expect(runCodeCodeDesc).toContain("parseTree");
+        expect(runCodeCodeDesc).not.toContain("parseTree");
+        expect(runCodeCodeDesc).toContain("queryable snapshot");
         expect(runCodeCodeDesc).not.toContain("console.log");
         expect(runCodeCodeDesc).toContain("inspect");
 
@@ -1362,7 +1227,7 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
         expect(refIosResp?.result?.structuredContent).toBeUndefined();
         const refIosText = refIosResp?.result?.content?.[0]?.text ?? "";
         expect(refIosText).toContain('platform: "ios-simulator"');
-        expect(refIosText).toContain("iOS bundle ID");
+        expect(refIosText).toContain("bundle ID");
         expect(refIosText).toContain("tea.setClipboard(");
         expect(refIosText).not.toContain("tea.paste(");
         expect(refIosText).not.toContain("Android");
@@ -1403,20 +1268,9 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
         expect(run2?.result?.structuredContent).toBeUndefined();
         const run2Text = run2?.result?.content?.[0]?.text ?? "";
         expect(run2Text).not.toContain("<system-reminder>");
-        expect(run2Text).toContain("e2e-console true");
+        expect(run2Text).toContain("e2e-console undefined undefined");
         expect(run2Text).toContain("redeclared");
         expect(run2Text).toContain("timerDone: true");
-
-        const resetResp = responses.find((m) => m.id === 6) as {
-          result?: {
-            isError?: boolean;
-            structuredContent?: unknown;
-            content?: Array<{ type: string; text?: string }>;
-          };
-        };
-        expect(resetResp?.result?.isError).not.toBe(true);
-        expect(resetResp?.result?.structuredContent).toBeUndefined();
-        expect(resetResp?.result?.content?.[0]?.text).toContain("status: reset");
       } finally {
         fs.rmSync(tmp, { recursive: true, force: true });
       }
@@ -1593,11 +1447,6 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
             /^image\/(png|jpeg)$/,
           );
           expect((imageBlocks[0] as { data: string }).data.length).toBeGreaterThan(10);
-
-          // 5. 0-arg tea_reset works with omitted arguments and explicit {}
-          const resetNoArgs = await conn.client.callTool({ name: "tea_reset" });
-          expect(resetNoArgs.isError).not.toBe(true);
-          expect((resetNoArgs.content[0] as { text?: string })?.text).toContain("status: reset");
         } finally {
           await conn.close();
         }
@@ -1655,7 +1504,6 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
             "landing",
             "tea_get_api_reference",
             "tea_run_code",
-            "tea_reset",
           ]);
           for (const tool of listed.tools) {
             expect(tool.outputSchema).toBeUndefined();
@@ -1689,10 +1537,6 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
           expect((invalidRes.content[0] as { text?: string })?.text).toContain(
             "Input validation error",
           );
-
-          const resetRes = await client.callTool({ name: "tea_reset" });
-          expect(resetRes.isError).not.toBe(true);
-          expect((resetRes.content[0] as { text?: string })?.text).toContain("status: reset");
         } finally {
           await client.close();
         }
@@ -1782,7 +1626,7 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
                 jsonrpc: "2.0",
                 id: 3,
                 method: "tools/call",
-                params: { name: "tea_reset", arguments: {} },
+                params: { name: "tea_get_api_reference", arguments: { platform: "android" } },
               });
               child.stdin.end();
             } catch (err) {
@@ -1800,10 +1644,10 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
         expect(fallbackRes.responses.find((r) => r.id === 2)?.result?.protocolVersion).toBe(
           "2025-03-26",
         );
-        const resetCall = fallbackRes.responses.find((r) => r.id === 3)?.result as {
+        const refCall = fallbackRes.responses.find((r) => r.id === 3)?.result as {
           content?: Array<{ text?: string }>;
         };
-        expect(resetCall?.content?.[0]?.text).toContain("status: reset");
+        expect(refCall?.content?.[0]?.text).toContain("# TEA Runtime API Reference");
       } finally {
         fs.rmSync(tmp, { recursive: true, force: true });
       }
@@ -1868,7 +1712,7 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
             }),
           }) as unknown as DeviceProvider;
 
-        // 1. Not triggered by tea_get_api_reference, preflight, landing, or tea_reset;
+        // 1. Not triggered by tea_get_api_reference, preflight, or landing;
         //    triggered once on offline tea_run_code and cached afterward.
         let singleRootCalls = 0;
         const tea1 = new TeaServer({ sessions: new SessionManager(makeMockProvider) });
@@ -1887,10 +1731,6 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
             arguments: { platform: "android" },
           });
           expect(refRes.isError).not.toBe(true);
-          expect(singleRootCalls).toBe(0);
-
-          const resetRes = await conn1.client.callTool({ name: "tea_reset" });
-          expect(resetRes.isError).not.toBe(true);
           expect(singleRootCalls).toBe(0);
 
           const preRes = await conn1.client.callTool({
@@ -2077,9 +1917,9 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
   );
 
   it(
-    "advertises 2026-07-28 cacheHints on raw wire, tears down live active REPL worker on stdin EOF without tea_reset, and handles 2026-07-28 notifications/cancelled over live stdio",
+    "advertises 2026-07-28 cacheHints on raw wire, tears down live active REPL worker on stdin EOF, and handles 2026-07-28 notifications/cancelled over live stdio",
     async () => {
-      // 1. Live dist/main.js stdin EOF teardown with a live active REPL worker (no tea_reset)
+      // 1. Live dist/main.js stdin EOF teardown with a live active REPL worker
       //    + raw wire verification of 2026-07-28 cacheHints on server/discover and tools/list.
       const child = spawn(process.execPath, [DIST_MAIN], {
         stdio: ["pipe", "pipe", "pipe"],
@@ -2184,7 +2024,7 @@ describe("5-tool surface contract, platform neutrality, API reference, and live 
             workerPid = childPids[0]!;
             expect(isPidAlive(workerPid)).toBe(true);
 
-            // Start an active long-running script in the live worker and close stdin without tea_reset
+            // Start an active long-running script in the live worker and close stdin
             child.stdin.write(
               `${JSON.stringify({
                 jsonrpc: "2.0",

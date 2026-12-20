@@ -43,12 +43,15 @@ export function isScreenshotHandleValue(value: unknown): value is ScreenshotHand
   return Boolean(rec && typeof rec.__teaImageId === "string" && rec.__teaImageId.trim().length > 0);
 }
 
-export function extractLocateClickTarget(raw: Record<string, unknown>): LocateClickTarget | null {
+export function extractLocateClickTarget(
+  raw: Record<string, unknown>,
+  actionLabel = "click",
+): LocateClickTarget | null {
   if (raw.kind !== "locate") return null;
   if (raw.ok === false || raw.refused === true) {
     throw DeviceError.failure(
       "vision_target_not_found",
-      "Cannot click visual target because localization was refused.",
+      `Cannot ${actionLabel} visual target because localization was refused.`,
     );
   }
   const center = asRecord(raw.center);
@@ -61,7 +64,7 @@ export function extractLocateClickTarget(raw: Record<string, unknown>): LocateCl
         : "";
     throw DeviceError.failure(
       "vision_target_not_found",
-      `Cannot click visual target because it was not confidently present${prob}.`,
+      `Cannot ${actionLabel} visual target because it was not confidently present${prob}.`,
     );
   }
   const expW =

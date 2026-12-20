@@ -46,7 +46,7 @@ async function refreshClientRoot(
   }
 }
 
-/** Creates an official MCP SDK v2 `McpServer` wired to TEA's 5 tools, cancellation signals, and close hooks. */
+/** Creates an official MCP SDK v2 `McpServer` wired to TEA's 4 tools, cancellation signals, and close hooks. */
 export function createTeaMcpServer(tea: TeaServer = new TeaServer()): {
   server: McpServer;
   tea: TeaServer;

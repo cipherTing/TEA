@@ -497,7 +497,7 @@ final class SelectorMatcherTests: XCTestCase {
         XCTAssertFalse(formatted.contains("Secret Hidden"))
     }
 
-    func testSelectorMatcherBlocksOffscreenCellBogusChildOnVisibleOnlyWhileDiscoveryReportsOffscreen() {
+    func testSelectorMatcherBlocksOffscreenCellBogusChild() {
         let offscreenCell = IosUiNode(
             elementType: "Cell",
             frame: IosRectPt(x: 0, y: 920, width: 393, height: 60),
@@ -527,44 +527,20 @@ final class SelectorMatcherTests: XCTestCase {
             )
         )
 
-        // Action matching (visibleOnly: true) MUST reject bogus on-screen child inside off-screen Cell.
+        // Action matching MUST reject bogus on-screen child inside off-screen Cell.
         let actionOutcome = SelectorMatcher.match(
             selector: ElementSelector(text: "Birthday Reminder"),
             windows: [win],
             scale: 3,
             screenWidthPx: 1179,
-            screenHeightPx: 2556,
-            visibleOnly: true
+            screenHeightPx: 2556
         )
         guard case .notFound = actionOutcome else {
-            return XCTFail("Expected notFound for off-screen Cell bogus child when visibleOnly=true, got \(actionOutcome)")
+            return XCTFail("Expected notFound for off-screen Cell bogus child, got \(actionOutcome)")
         }
-
-        // Discovery matching (visibleOnly: false) still finds it and honestly reports offscreen=below [0,0][0,0].
-        let discoveryOutcome = SelectorMatcher.match(
-            selector: ElementSelector(text: "Birthday Reminder"),
-            windows: [win],
-            scale: 3,
-            screenWidthPx: 1179,
-            screenHeightPx: 2556,
-            visibleOnly: false
-        )
-        guard case .matched(let match) = discoveryOutcome else {
-            return XCTFail("Expected discovery match when visibleOnly=false, got \(discoveryOutcome)")
-        }
-        XCTAssertTrue(match.boundsPx.isEmpty)
-        XCTAssertTrue(match.offscreen)
-        XCTAssertEqual(match.offscreenDirection, "below")
-        let formatted = CompactTreeFormatter.formatMatches(
-            [match],
-            screenWidthPx: 1179,
-            screenHeightPx: 2556,
-            rotation: 0
-        )
-        XCTAssertTrue(formatted.contains("text=\"Birthday Reminder\" offscreen=below [0,0][0,0]"), formatted)
     }
 
-    func testVisibleOnlyActionMatchingIgnoresOffscreenDuplicates() {
+    func testSelectorMatcherIgnoresOffscreenDuplicates() {
         let onScreenBtn = IosUiNode(
             elementType: "Button",
             label: "Buy",
@@ -595,33 +571,18 @@ final class SelectorMatcherTests: XCTestCase {
             )
         )
 
-        // Action matching (visibleOnly: true) matches only the viewport-visible button and avoids false ambiguity.
+        // Matching selects only the viewport-visible button and avoids false ambiguity.
         let actionOutcome = SelectorMatcher.match(
             selector: ElementSelector(text: "Buy"),
             windows: [win],
             scale: 2,
             screenWidthPx: 786,
-            screenHeightPx: 1704,
-            visibleOnly: true
+            screenHeightPx: 1704
         )
         guard case .matched(let matchedVisible) = actionOutcome else {
             return XCTFail("Expected single visible match, got \(actionOutcome)")
         }
         XCTAssertEqual(matchedVisible.node.identifier, "btn_buy_visible")
-
-        // Discovery matching (visibleOnly: false) retains all matches including off-screen duplicates for find_elements.
-        let discoveryOutcome = SelectorMatcher.match(
-            selector: ElementSelector(text: "Buy"),
-            windows: [win],
-            scale: 2,
-            screenWidthPx: 786,
-            screenHeightPx: 1704,
-            visibleOnly: false
-        )
-        guard case .ambiguous(let allMatches) = discoveryOutcome else {
-            return XCTFail("Expected both visible and off-screen matches when visibleOnly=false, got \(discoveryOutcome)")
-        }
-        XCTAssertEqual(allMatches.count, 2)
     }
 
     func testIdenticalBoundsGhostDeduplicationAndDistinctPreservation() {
@@ -695,8 +656,7 @@ final class SelectorMatcherTests: XCTestCase {
             windows: [appWin],
             scale: 2,
             screenWidthPx: 786,
-            screenHeightPx: 1704,
-            visibleOnly: true
+            screenHeightPx: 1704
         )
         guard case .matched(let single) = dedupOutcome else {
             return XCTFail("Expected ghost duplicate to collapse to 1 match, got \(dedupOutcome)")
@@ -729,8 +689,7 @@ final class SelectorMatcherTests: XCTestCase {
             windows: [mixedWin],
             scale: 2,
             screenWidthPx: 786,
-            screenHeightPx: 1704,
-            visibleOnly: false
+            screenHeightPx: 1704
         )
         guard case .ambiguous(let saveMatches) = saveOutcome else {
             return XCTFail("Expected 4 distinct Save matches after deduping ghost2, got \(saveOutcome)")
@@ -743,8 +702,7 @@ final class SelectorMatcherTests: XCTestCase {
             windows: [mixedWin],
             scale: 2,
             screenWidthPx: 786,
-            screenHeightPx: 1704,
-            visibleOnly: false
+            screenHeightPx: 1704
         )
         guard case .ambiguous(let switchMatches) = switchOutcome else {
             return XCTFail("Expected 2 switches with distinct values to remain distinct, got \(switchOutcome)")
@@ -769,8 +727,7 @@ final class SelectorMatcherTests: XCTestCase {
             windows: [appWin, overlayWin],
             scale: 2,
             screenWidthPx: 786,
-            screenHeightPx: 1704,
-            visibleOnly: true
+            screenHeightPx: 1704
         )
         guard case .ambiguous(let crossWinMatches) = crossWinOutcome else {
             return XCTFail("Expected cross-window identical nodes to stay distinct, got \(crossWinOutcome)")
@@ -810,8 +767,7 @@ final class SelectorMatcherTests: XCTestCase {
             windows: [win],
             scale: 2,
             screenWidthPx: 786,
-            screenHeightPx: 1704,
-            visibleOnly: true
+            screenHeightPx: 1704
         )
         guard case .ambiguous = outcome else {
             return XCTFail("Expected ambiguous outcome, got \(outcome)")
@@ -833,8 +789,7 @@ final class SelectorMatcherTests: XCTestCase {
             windows: [win],
             scale: 2,
             screenWidthPx: 786,
-            screenHeightPx: 1704,
-            visibleOnly: true
+            screenHeightPx: 1704
         )
         guard case .selected(let pickedSecond, let indexedWarning) = SelectorMatcher.selectForAction(
             outcome: indexedOutcome,
@@ -852,8 +807,7 @@ final class SelectorMatcherTests: XCTestCase {
             windows: [win],
             scale: 2,
             screenWidthPx: 786,
-            screenHeightPx: 1704,
-            visibleOnly: true
+            screenHeightPx: 1704
         )
         guard case .indexOutOfRange = oobOutcome else {
             return XCTFail("Expected indexOutOfRange, got \(oobOutcome)")
@@ -1013,13 +967,10 @@ final class SelectorMatcherTests: XCTestCase {
             windows: [win],
             scale: 2,
             screenWidthPx: 786,
-            screenHeightPx: 1704,
-            visibleOnly: false
+            screenHeightPx: 1704
         )
-        guard case .ambiguous(let matches) = discovery else {
-            return XCTFail("Expected both off-screen Insert rows to be preserved without bogus-frame dedup, got \(discovery)")
+        guard case .notFound = discovery else {
+            return XCTFail("Expected off-screen Insert rows with bogus frames to be excluded, got \(discovery)")
         }
-        XCTAssertEqual(matches.count, 2)
-        XCTAssertTrue(matches.allSatisfy { $0.offscreen && $0.inheritedOffscreen && $0.boundsPx.isEmpty && $0.offscreenDirection == "below" })
     }
 }

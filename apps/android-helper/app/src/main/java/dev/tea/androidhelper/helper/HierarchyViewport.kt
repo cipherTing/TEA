@@ -157,8 +157,7 @@ internal class NodeViewport(
         }
     }
 
-    fun hasMatchableGeometry(visibleOnly: Boolean): Boolean =
-        if (visibleOnly) !bounds.isEmpty && !offscreen else (!rawBounds.isEmpty || offscreen)
+    fun hasMatchableGeometry(): Boolean = !bounds.isEmpty && !offscreen
 }
 
 internal fun computeClippedEdges(raw: BoundsBox, clip: BoundsBox): Pair<List<String>, String?> {

@@ -17,9 +17,8 @@ public enum SnapshotPolicy {
     public static let wdaErrorNameKey = "TEAWDAErrorName"
     public static let wdaErrorIsTimeoutKey = "TEAWDAErrorIsTimeout"
 
-    public static let maxTreeDepth = 50
-    public static let maxSnapshotChildren = 2000
-    public static let maxTreeNodes = 4000
+    /// Cycle-safety ceiling passed to WebDriverAgent (matches WDA's hard max snapshot depth).
+    public static let wdaCycleGuardMaxDepth = 62
     public static let springboardBudgetSec: TimeInterval = 1.2
     public static let activeAppBudgetSec: TimeInterval = 3.0
 
@@ -70,19 +69,6 @@ public enum SnapshotPolicy {
             .replacingOccurrences(of: "\n", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return sanitized.isEmpty ? [:] : ["X-Tea-Active-App": sanitized]
-    }
-
-    public static func findElementsHeaders(
-        activeApp: String,
-        widthPx: Int,
-        heightPx: Int
-    ) -> [String: String] {
-        var headers = treeHeaders(activeApp: activeApp)
-        if widthPx > 0 && heightPx > 0 {
-            headers["X-Tea-Width"] = "\(widthPx)"
-            headers["X-Tea-Height"] = "\(heightPx)"
-        }
-        return headers
     }
 
     public static func errorDescriptions(from error: Error) -> [String] {

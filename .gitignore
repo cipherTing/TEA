@@ -19,5 +19,6 @@ __pycache__/
 *.p12
 *.tgz
 mcp_server/apks/
+mcp_server/ios-helper/
 mcp_server/README.md
 mcp_server/LICENSE

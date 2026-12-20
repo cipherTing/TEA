@@ -149,7 +149,8 @@ public enum CompactTreeFormatter {
         return value
     }
 
-    /// Formats the given window snapshots into TEA compact tree text and sequential `@eN` refs.
+    /// Formats the given window snapshots into TEA compact tree text and component-bound
+    /// deterministic 6-char base36 short-hash refs (`@[0-9a-z]{6}`).
     public static func formatWithRefs(
         windows: [IosWindowSnapshot],
         screenWidthPt: Double,
@@ -157,7 +158,8 @@ public enum CompactTreeFormatter {
         scale: Double,
         rotation: Int?,
         includeInvisible: Bool = false,
-        truncation: TreeTruncationInfo? = nil
+        existingUidToRef: [String: String] = [:],
+        occupiedRefToUid: [String: String] = [:]
     ) -> FormattedTreeResult {
         let screenWidthPx = safeNonNegativeScaledPx(screenWidthPt, scale: scale)
         let screenHeightPx = safeNonNegativeScaledPx(screenHeightPt, scale: scale)
@@ -165,12 +167,40 @@ public enum CompactTreeFormatter {
         let identifiedWindows = WindowPartitioner.assignStableWindowIds(windows)
         let sortedWindows = sortWindowsDescending(identifiedWindows)
 
-        var lines: [String] = [formatHeader(widthPx: screenWidthPx, heightPx: screenHeightPx, rotation: rotation)]
-        var refs: [String: RefEntry] = [:]
-        var nextRefNumber = 1
-
+        // First prepare all expanded windows so we collect every visible UID up front and
+        // resolve refs purely from component identity (100% independent of traversal order).
+        var preparedByWindow: [(win: IosWindowSnapshot, winBounds: PixelBounds, roots: [ResolvedTreeNode])] = []
+        preparedByWindow.reserveCapacity(sortedWindows.count)
+        var visibleUids: [String] = []
         for (winIdx, win) in sortedWindows.enumerated() {
             let winBounds = windowBoundsPx(win, scale: scale, screenBounds: screenBounds)
+            if win.isFiltered {
+                preparedByWindow.append((win, winBounds, []))
+                continue
+            }
+            let preparedRoots = prepareWindowTree(
+                win,
+                windowIndex: winIdx,
+                winClip: winBounds,
+                scale: scale,
+                includeInvisible: includeInvisible
+            )
+            collectVisibleUids(preparedRoots, includeInvisible: includeInvisible, into: &visibleUids)
+            preparedByWindow.append((win, winBounds, preparedRoots))
+        }
+
+        let uidToRef = ShortRefHash.assignRefs(
+            for: visibleUids,
+            existingUidToRef: existingUidToRef,
+            occupiedRefToUid: occupiedRefToUid
+        )
+
+        var lines: [String] = [formatHeader(widthPx: screenWidthPx, heightPx: screenHeightPx, rotation: rotation)]
+        var refs: [String: RefEntry] = [:]
+
+        for entry in preparedByWindow {
+            let win = entry.win
+            let winBounds = entry.winBounds
             let winId = win.id ?? WindowPartitioner.baseWindowId(
                 windowContextID: win.windowContextID,
                 type: win.type,
@@ -183,59 +213,19 @@ public enum CompactTreeFormatter {
             lines.append(header)
             if win.isFiltered { continue }
 
-            let preparedRoots = prepareWindowTree(
-                win,
-                windowIndex: winIdx,
-                winClip: winBounds,
-                scale: scale,
-                includeInvisible: includeInvisible
-            )
             appendSiblingGroup(
-                preparedRoots,
+                entry.roots,
                 window: win,
                 depth: 0,
                 parentAppId: nil,
                 includeInvisible: includeInvisible,
+                uidToRef: uidToRef,
                 into: &lines,
-                refs: &refs,
-                nextRefNumber: &nextRefNumber
+                refs: &refs
             )
-        }
-
-        if let truncation {
-            lines.append("... truncated (reason=\(truncation.reason) nodes=\(truncation.nodeCount))")
         }
 
         return FormattedTreeResult(tree: lines.joined(separator: "\n"), refs: refs)
-    }
-
-    /// Formats matched nodes (`/find_elements`) with explicit off-screen annotations and no `@eN` refs.
-    public static func formatMatches(
-        _ matches: [MatchedNode],
-        screenWidthPx: Int,
-        screenHeightPx: Int,
-        rotation: Int?
-    ) -> String {
-        var lines: [String] = [formatHeader(widthPx: screenWidthPx, heightPx: screenHeightPx, rotation: rotation)]
-        for match in matches {
-            let resolved = ResolvedTreeNode(
-                raw: match.node,
-                fields: resolveSemanticFields(match.node),
-                effectiveAppId: match.appId,
-                effectiveVisible: match.node.isVisible,
-                rawBoundsPx: match.rawBoundsPx,
-                boundsPx: match.boundsPx,
-                clipped: match.clipped,
-                clippedEdges: match.clippedEdges,
-                offscreen: match.offscreen,
-                offscreenDirection: match.offscreenDirection,
-                inheritedOffscreen: match.inheritedOffscreen,
-                path: match.path,
-                children: []
-            )
-            lines.append(formatSingleNodeLine(resolved, depth: 0, parentAppId: nil, ref: nil))
-        }
-        return lines.joined(separator: "\n")
     }
 
     // MARK: - Shared Internal Resolution Helpers
@@ -420,7 +410,7 @@ public enum CompactTreeFormatter {
         )
     }
 
-    internal static func normalizeElementType(_ raw: String) -> String {
+    public static func normalizeElementType(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let stripped = trimmed.hasPrefix("XCUIElementType")
             ? String(trimmed.dropFirst("XCUIElementType".count))
@@ -616,15 +606,36 @@ public enum CompactTreeFormatter {
         return true
     }
 
+    private static func collectVisibleUids(
+        _ nodes: [ResolvedTreeNode],
+        includeInvisible: Bool,
+        into out: inout [String]
+    ) {
+        for node in nodes {
+            if !includeInvisible && !node.hasAnyVisibleBounds {
+                continue
+            }
+            if node.isSelfVisibleOnScreen,
+               let uid = nonBlank(node.raw.uid)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !uid.isEmpty
+            {
+                out.append(uid)
+            }
+            if !node.children.isEmpty {
+                collectVisibleUids(node.children, includeInvisible: includeInvisible, into: &out)
+            }
+        }
+    }
+
     private static func appendSiblingGroup(
         _ nodes: [ResolvedTreeNode],
         window: IosWindowSnapshot,
         depth: Int,
         parentAppId: String?,
         includeInvisible: Bool,
+        uidToRef: [String: String],
         into lines: inout [String],
-        refs: inout [String: RefEntry],
-        nextRefNumber: inout Int
+        refs: inout [String: RefEntry]
     ) {
         for node in nodes {
             if !includeInvisible && !node.hasAnyVisibleBounds {
@@ -633,16 +644,16 @@ public enum CompactTreeFormatter {
             let assignedRef: String?
             if node.isSelfVisibleOnScreen,
                let uid = nonBlank(node.raw.uid)?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !uid.isEmpty
+               !uid.isEmpty,
+               let ref = uidToRef[uid]
             {
-                let ref = "@e\(nextRefNumber)"
-                nextRefNumber += 1
                 refs[ref] = RefEntry(
                     ref: ref,
                     uid: uid,
                     normalizedType: node.fields.normalizedType,
                     text: node.fields.text,
                     label: node.fields.label,
+                    rawLabel: nonBlank(node.raw.label),
                     identifier: node.fields.normalizedIdentifier,
                     value: node.fields.value,
                     ownerPid: node.raw.ownerPid ?? window.ownerPid,
@@ -661,9 +672,9 @@ public enum CompactTreeFormatter {
                     depth: depth + 1,
                     parentAppId: node.effectiveAppId ?? parentAppId,
                     includeInvisible: includeInvisible,
+                    uidToRef: uidToRef,
                     into: &lines,
-                    refs: &refs,
-                    nextRefNumber: &nextRefNumber
+                    refs: &refs
                 )
             }
         }

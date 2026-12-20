@@ -8,8 +8,7 @@ final class CompactTreeFormatterTests: XCTestCase {
         screenHeightPt: Double,
         scale: Double,
         rotation: Int?,
-        includeInvisible: Bool = false,
-        truncation: TreeTruncationInfo? = nil
+        includeInvisible: Bool = false
     ) -> String {
         CompactTreeFormatter.formatWithRefs(
             windows: windows,
@@ -17,8 +16,7 @@ final class CompactTreeFormatterTests: XCTestCase {
             screenHeightPt: screenHeightPt,
             scale: scale,
             rotation: rotation,
-            includeInvisible: includeInvisible,
-            truncation: truncation
+            includeInvisible: includeInvisible
         ).tree
     }
     func test3xScreenHeaderAndBoundsScaling() {
@@ -365,24 +363,6 @@ final class CompactTreeFormatterTests: XCTestCase {
             includeInvisible: false
         )
         XCTAssertTrue(tree.contains("d1 Button text=\"Line1\\nLine2 \\\"Quote\\\"\\\\Slash\\tEnd\" id=\"btn_esc\" disabled selected [20,40][220,120]"))
-
-        let outcome = SelectorMatcher.match(
-            selector: ElementSelector(id: "btn_esc"),
-            windows: [win],
-            scale: 2,
-            screenWidthPx: 786,
-            screenHeightPx: 1704
-        )
-        guard case .matched(let match) = outcome else {
-            return XCTFail("Expected match, got \(outcome)")
-        }
-        let matchesText = CompactTreeFormatter.formatMatches(
-            [match],
-            screenWidthPx: 786,
-            screenHeightPx: 1704,
-            rotation: 0
-        )
-        XCTAssertTrue(matchesText.hasPrefix("[786x1704 rotation=0]\nd0 Button app-id=\"com.demo.esc\""))
     }
 
     func testNonFiniteGeometryAndInvisibleNodesAreSafe() {
@@ -594,12 +574,10 @@ final class CompactTreeFormatterTests: XCTestCase {
             screenHeightPt: 852,
             scale: 2,
             rotation: 0,
-            includeInvisible: false,
-            truncation: TreeTruncationInfo(reason: "nodes", nodeCount: 4000)
+            includeInvisible: false
         )
-        let lines = tree.split(separator: "\n").map(String.init)
         XCTAssertFalse(tree.contains("hittable"), "Tree lines must not emit hittable:\n\(tree)")
-        XCTAssertEqual(lines.last, "... truncated (reason=nodes nodes=4000)")
+        XCTAssertFalse(tree.contains("truncated"), "Tree must not emit truncated footer:\n\(tree)")
     }
 
     func testFormatOmitsRotationInHeaderWhenUnknown() {
@@ -626,14 +604,6 @@ final class CompactTreeFormatterTests: XCTestCase {
         )
         let lines = tree.split(separator: "\n").map(String.init)
         XCTAssertEqual(lines.first, "[1179x2556]")
-
-        let matchesText = CompactTreeFormatter.formatMatches(
-            [],
-            screenWidthPx: 1179,
-            screenHeightPx: 2556,
-            rotation: nil
-        )
-        XCTAssertEqual(matchesText, "[1179x2556]")
     }
 
     func testDeduplicatesIdenticalBoundsGhostNodesPerWindowAndPreservesDistinctNodes() {
@@ -1157,7 +1127,8 @@ final class CompactTreeFormatterTests: XCTestCase {
             rotation: 0,
             includeInvisible: false
         )
-        XCTAssertTrue(tree.contains("d1 @e1 Other [40,600][280,696]"), "Interactive Other with Button trait must NOT be hoisted:\n\(tree)")
+        let giftRef = ShortRefHash.encode(uid: "uid-trait-btn")
+        XCTAssertTrue(tree.contains("d1 \(giftRef) Other [40,600][280,696]"), "Interactive Other with Button trait must NOT be hoisted:\n\(tree)")
         XCTAssertTrue(tree.contains("d2 StaticText text=\"Gift\""), "Child of interactive Other must stay nested:\n\(tree)")
         XCTAssertTrue(tree.contains("d1 StaticText text=\"Plain\""), "Plain Other with traits=0 must still be hoisted:\n\(tree)")
     }
@@ -1230,20 +1201,25 @@ final class CompactTreeFormatterTests: XCTestCase {
             rotation: 0,
             includeInvisible: false
         )
+        let voiceWinRef = ShortRefHash.encode(uid: "uid-voice-win")
+        let sendGiftRef = ShortRefHash.encode(uid: "uid-send-gift")
+        let homeWinRef = ShortRefHash.encode(uid: "uid-home-win")
+        let hiddenBtnRef = ShortRefHash.encode(uid: "uid-hidden-btn")
+
         let lines = formatted.tree.split(separator: "\n").map(String.init)
         XCTAssertEqual(lines, [
             "[1206x2622 rotation=0]",
             "[window id=w37384442 type=app layer=3 bounds=[0,0][1206,2622] focused]",
-            "d0 @e1 Window app-id=\"com.example.demo\" [0,0][1206,2622]",
-            "d1 @e2 Button text=\"Send Gift\" [900,2340][1140,2472]",
+            "d0 \(voiceWinRef) Window app-id=\"com.example.demo\" [0,0][1206,2622]",
+            "d1 \(sendGiftRef) Button text=\"Send Gift\" [900,2340][1140,2472]",
             "[window id=w3534077207 type=app layer=1 bounds=[0,0][1206,2622] filtered]",
         ])
         XCTAssertEqual(formatted.refs.count, 2)
-        XCTAssertEqual(formatted.refs["@e1"]?.uid, "uid-voice-win")
-        XCTAssertEqual(formatted.refs["@e2"]?.uid, "uid-send-gift")
+        XCTAssertEqual(formatted.refs[voiceWinRef]?.uid, "uid-voice-win")
+        XCTAssertEqual(formatted.refs[sendGiftRef]?.uid, "uid-send-gift")
         XCTAssertFalse(formatted.tree.contains("Should Not Appear"))
 
-        // Filtered window above an expanded window must NOT consume @e1 before the expanded window.
+        // Filtered window above an expanded window must NOT affect the expanded window's refs.
         var filteredTop = expandedWindow
         filteredTop.isFiltered = true
         var expandedBottom = filteredWindow
@@ -1257,10 +1233,10 @@ final class CompactTreeFormatterTests: XCTestCase {
             includeInvisible: false
         )
         XCTAssertTrue(flipped.tree.contains("[window id=w37384442 type=app layer=3 bounds=[0,0][1206,2622] focused filtered]"))
-        XCTAssertTrue(flipped.tree.contains("d0 @e1 Window app-id=\"com.example.demo\" [0,0][1206,2622]"))
-        XCTAssertTrue(flipped.tree.contains("d1 @e2 Button text=\"Should Not Appear\""))
+        XCTAssertTrue(flipped.tree.contains("d0 \(homeWinRef) Window app-id=\"com.example.demo\" [0,0][1206,2622]"))
+        XCTAssertTrue(flipped.tree.contains("d1 \(hiddenBtnRef) Button text=\"Should Not Appear\""))
         XCTAssertEqual(flipped.refs.count, 2)
-        XCTAssertEqual(flipped.refs["@e1"]?.uid, "uid-home-win")
+        XCTAssertEqual(flipped.refs[homeWinRef]?.uid, "uid-home-win")
     }
 
     func testWindowIdZeroAndDuplicateCollisionsGetDeterministicUniqueFallbackIds() {
@@ -1345,6 +1321,7 @@ final class CompactTreeFormatterTests: XCTestCase {
             rotation: 0,
             includeInvisible: false
         )
-        XCTAssertTrue(formatted.tree.contains("@e1 StaticText text=\"Inside Zero Cell\" [40,400][360,460]"), formatted.tree)
+        let childRef = ShortRefHash.encode(uid: "uid-zero-cell-child")
+        XCTAssertTrue(formatted.tree.contains("\(childRef) StaticText text=\"Inside Zero Cell\" [40,400][360,460]"), formatted.tree)
     }
 }

@@ -223,6 +223,46 @@ final class PointerGesturePlannerTests: XCTestCase {
         XCTAssertNil(zeroDistSwipe.plan.endPt)
         XCTAssertNil(zeroDistSwipe.plan.moveOffsetSec)
         XCTAssertEqual(zeroDistSwipe.plan.liftOffsetSec, 0.25, accuracy: 0.0001)
+
+        // Three-segment hold-and-drag (holdStart -> move -> holdEnd).
+        let drag = try PointerGesturePlanner.planSwipe(
+            SwipeRequest(x1: 300, y1: 600, x2: 300, y2: 1200, duration: 400, hold_end: true, hold_start_ms: 600, hold_end_ms: 150),
+            screenWidthPx: 1179,
+            screenHeightPx: 2556,
+            scale: 3.0,
+            rotation: 0
+        )
+        XCTAssertEqual(drag.holdStartMs, 600)
+        XCTAssertTrue(drag.holdEnd)
+        XCTAssertEqual(drag.plan.holdStartOffsetSec, 0.6, accuracy: 0.0001)
+        XCTAssertEqual(drag.plan.moveOffsetSec ?? -1, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(drag.plan.liftOffsetSec, 1.15, accuracy: 0.0001)
+
+        // Reject out-of-range hold_start_ms / hold_end_ms and negative coordinates.
+        XCTAssertThrowsError(try PointerGesturePlanner.planSwipe(
+            SwipeRequest(x1: 300, y1: 600, x2: 300, y2: 1200, hold_start_ms: -1),
+            screenWidthPx: 1179, screenHeightPx: 2556, scale: 3.0, rotation: 0
+        ))
+        XCTAssertThrowsError(try PointerGesturePlanner.planSwipe(
+            SwipeRequest(x1: 300, y1: 600, x2: 300, y2: 1200, hold_end_ms: 3000),
+            screenWidthPx: 1179, screenHeightPx: 2556, scale: 3.0, rotation: 0
+        ))
+        XCTAssertThrowsError(try PointerGesturePlanner.planSwipe(
+            SwipeRequest(x1: -1, y1: 600, x2: 300, y2: 1200),
+            screenWidthPx: 1179, screenHeightPx: 2556, scale: 3.0, rotation: 0
+        ))
+        XCTAssertThrowsError(try PointerGesturePlanner.planSwipe(
+            SwipeRequest(x1: 300, y1: 600, x2: 300, y2: -5),
+            screenWidthPx: 1179, screenHeightPx: 2556, scale: 3.0, rotation: 0
+        ))
+
+        // Explicit hold_end_ms: 0 overrides hold_end: true so holdEnd is false.
+        let explicitZeroEnd = try PointerGesturePlanner.planSwipe(
+            SwipeRequest(x1: 300, y1: 600, x2: 300, y2: 1200, duration: 400, hold_end: true, hold_end_ms: 0),
+            screenWidthPx: 1179, screenHeightPx: 2556, scale: 3.0, rotation: 0
+        )
+        XCTAssertFalse(explicitZeroEnd.holdEnd)
+        XCTAssertEqual(explicitZeroEnd.plan.liftOffsetSec, 0.4, accuracy: 0.0001)
     }
 
     func testLandscapeAndUpsideDownInvertToPortraitSpaceIncludingUnknownLandscapeFallback() {

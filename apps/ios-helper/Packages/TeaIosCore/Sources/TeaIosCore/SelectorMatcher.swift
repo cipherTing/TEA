@@ -162,8 +162,7 @@ public enum SelectorMatcher {
         windows: [IosWindowSnapshot],
         scale: Double,
         screenWidthPx: Int,
-        screenHeightPx: Int,
-        visibleOnly: Bool = false
+        screenHeightPx: Int
     ) -> MatchOutcome {
         if let validationError = validate(selector) {
             return .invalidSelector(message: validationError)
@@ -196,7 +195,7 @@ public enum SelectorMatcher {
                 winClip: winClip,
                 scale: scale,
                 includeInvisible: false,
-                pruneOffscreenContainers: visibleOnly
+                pruneOffscreenContainers: true
             )
             for root in resolvedRoots {
                 flatten(
@@ -205,7 +204,6 @@ public enum SelectorMatcher {
                     windowIndex: winIdx,
                     window: win,
                     compiled: compiled,
-                    visibleOnly: visibleOnly,
                     into: &flatNodes
                 )
             }
@@ -234,7 +232,7 @@ public enum SelectorMatcher {
                 .map { $0.toMatchedNode() }
         }
 
-        let matched = deduplicateMatches(rawMatched, visibleOnly: visibleOnly)
+        let matched = deduplicateMatches(rawMatched)
 
         if let index = selector.index {
             if index < matched.count { return .matched(matched[index]) }
@@ -291,21 +289,14 @@ public enum SelectorMatcher {
             "acted on matchIndex=0 by default. Narrow selector or specify matchIndex if another target was intended."
     }
 
-    internal static func deduplicateMatches(_ matches: [MatchedNode], visibleOnly: Bool) -> [MatchedNode] {
+    internal static func deduplicateMatches(_ matches: [MatchedNode]) -> [MatchedNode] {
         guard matches.count > 1 else { return matches }
         var seen: Set<GhostNodeKey> = []
         seen.reserveCapacity(matches.count)
         var kept: [MatchedNode] = []
         kept.reserveCapacity(matches.count)
         for match in matches {
-            let dedupBounds: PixelBounds
-            if visibleOnly {
-                dedupBounds = match.boundsPx
-            } else if match.boundsPx.isEmpty {
-                dedupBounds = match.inheritedOffscreen ? .empty : match.rawBoundsPx
-            } else {
-                dedupBounds = match.boundsPx
-            }
+            let dedupBounds = match.boundsPx
             let key = GhostNodeKey.make(
                 windowIndex: match.windowIndex,
                 normalizedType: match.normalizedType,
@@ -391,13 +382,10 @@ public enum SelectorMatcher {
         windowIndex: Int,
         window: IosWindowSnapshot,
         compiled: CompiledSelector,
-        visibleOnly: Bool,
         into out: inout [FlatCandidate]
     ) {
         let idx = out.count
-        let hasGeometry = visibleOnly
-            ? (!resolved.boundsPx.isEmpty && !resolved.offscreen)
-            : (!resolved.rawBoundsPx.isEmpty || resolved.offscreen)
+        let hasGeometry = !resolved.boundsPx.isEmpty && !resolved.offscreen
         let isVisible = resolved.effectiveVisible && hasGeometry
         let rawLabel = CompactTreeFormatter.nonBlank(resolved.raw.label)
         let effectiveLabel = resolved.fields.label ?? rawLabel
@@ -432,7 +420,6 @@ public enum SelectorMatcher {
                 windowIndex: windowIndex,
                 window: window,
                 compiled: compiled,
-                visibleOnly: visibleOnly,
                 into: &out
             )
         }

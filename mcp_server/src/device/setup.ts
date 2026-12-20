@@ -23,6 +23,8 @@ import { DevicectlClient } from "./ios/device/devicectl.js";
 import { ensureResignedDeviceRunner } from "./ios/device/resigner.js";
 import {
   downloadAndExtractSimulatorRelease,
+  extractBundledSimulatorZip,
+  resolveBundledSimulatorZip,
   resolvePrebuiltSimulatorReleaseDir,
 } from "./ios/release-assets.js";
 import {
@@ -82,6 +84,8 @@ export interface HelperSetupDeps extends FsOps {
   devicectl: DevicectlClient;
   resignRunner: typeof ensureResignedDeviceRunner;
   downloadSimulatorRelease: typeof downloadAndExtractSimulatorRelease;
+  extractBundledSimulatorZip: typeof extractBundledSimulatorZip;
+  resolveBundledSimulatorZip: () => string | null;
   fetch?: typeof globalThis.fetch;
   exists: (filePath: string) => boolean;
   homeDir: () => string;
@@ -123,6 +127,8 @@ function createDefaultSetupDeps(): HelperSetupDeps {
     devicectl: new DevicectlClient(),
     resignRunner: ensureResignedDeviceRunner,
     downloadSimulatorRelease: downloadAndExtractSimulatorRelease,
+    extractBundledSimulatorZip,
+    resolveBundledSimulatorZip: () => resolveBundledSimulatorZip(),
     readDir: (dirPath) => fsp.readdir(dirPath),
     readFile: (filePath, encoding) =>
       encoding ? fsp.readFile(filePath, encoding) : fsp.readFile(filePath),
@@ -346,15 +352,16 @@ export async function setupIosSimulatorHelper(
       : {}),
   };
 
-  log("[2/4] Checking cached iOS Simulator helper (.xctestrun)...");
+  log("[2/4] Locating iOS Simulator helper bundle...");
   const explicitCacheDir = env.TEA_IOS_HELPER_CACHE_DIR?.trim() || null;
   let ready: ReadySimulatorBuild | null = null;
   if (explicitCacheDir && !opts.force) {
     const productsDir = path.join(explicitCacheDir, "Build", "Products");
-    const cached = await findCachedXctestrun(buildDeps, productsDir);
-    if (cached) {
-      ready = { xctestrunPath: cached, cacheDir: explicitCacheDir, productsDir };
-      log(`      Using cached build: ${ready.xctestrunPath}`);
+    const cachedRunner = await findSimulatorRunnerApp(deps, productsDir);
+    const cachedXctestrun = await findCachedXctestrun(buildDeps, productsDir);
+    if (cachedRunner) {
+      ready = { xctestrunPath: cachedXctestrun ?? "", cacheDir: explicitCacheDir, productsDir };
+      log(`      Using cached build: ${cachedRunner}`);
     }
   }
 
@@ -364,35 +371,52 @@ export async function setupIosSimulatorHelper(
     const localHelperRoot = explicitReleaseRequested
       ? null
       : await resolveHelperRootDir(buildDeps).catch(() => null);
-    const useReleaseFlow =
+    const usePrebuiltFlow =
       explicitReleaseRequested || (!explicitLocalSourceRequested && localHelperRoot === null);
 
-    if (useReleaseFlow) {
+    if (usePrebuiltFlow) {
       const releaseDir = explicitCacheDir ?? resolvePrebuiltSimulatorReleaseDir(deps.homeDir());
       const releaseProductsDir = path.join(releaseDir, "Build", "Products");
-      const cachedRelease = opts.force
+      const cachedReleaseRunner = opts.force
         ? null
-        : await findCachedXctestrun(buildDeps, releaseProductsDir);
-      if (cachedRelease) {
-        ready = { xctestrunPath: cachedRelease, cacheDir: releaseDir, productsDir: releaseProductsDir };
-        log(`      Using cached prebuilt release: ${ready.xctestrunPath}`);
+        : await findSimulatorRunnerApp(deps, releaseProductsDir);
+      if (cachedReleaseRunner) {
+        const cachedXctestrun = await findCachedXctestrun(buildDeps, releaseProductsDir);
+        ready = {
+          xctestrunPath: cachedXctestrun ?? "",
+          cacheDir: releaseDir,
+          productsDir: releaseProductsDir,
+        };
+        log(`      Using cached prebuilt simulator helper: ${cachedReleaseRunner}`);
       } else {
-        ready = await deps.downloadSimulatorRelease({
-          homeDir: deps.homeDir(),
-          targetDir: releaseDir,
-          env,
-          ...(deps.fetch ? { fetch: deps.fetch } : {}),
-          log: (line) => log(`      ${line}`),
-        });
+        const bundledZip = explicitReleaseRequested ? null : deps.resolveBundledSimulatorZip();
+        if (bundledZip) {
+          ready = await deps.extractBundledSimulatorZip({
+            zipPath: bundledZip,
+            homeDir: deps.homeDir(),
+            targetDir: releaseDir,
+            execFile: deps.execFile,
+            log: (line) => log(`      ${line}`),
+          });
+        } else {
+          ready = await deps.downloadSimulatorRelease({
+            homeDir: deps.homeDir(),
+            targetDir: releaseDir,
+            env,
+            ...(deps.fetch ? { fetch: deps.fetch } : {}),
+            log: (line) => log(`      ${line}`),
+          });
+        }
       }
     } else {
       const helperRoot = localHelperRoot ?? (await resolveHelperRootDir(buildDeps));
       const cacheDir = await resolveSimulatorCacheDir(buildDeps, helperRoot);
       const productsDir = path.join(cacheDir, "Build", "Products");
-      const cachedLocal = opts.force ? null : await findCachedXctestrun(buildDeps, productsDir);
-      if (cachedLocal) {
-        ready = { xctestrunPath: cachedLocal, cacheDir, productsDir };
-        log(`      Using cached build: ${ready.xctestrunPath}`);
+      const cachedLocalRunner = opts.force ? null : await findSimulatorRunnerApp(deps, productsDir);
+      if (cachedLocalRunner) {
+        const cachedXctestrun = await findCachedXctestrun(buildDeps, productsDir);
+        ready = { xctestrunPath: cachedXctestrun ?? "", cacheDir, productsDir };
+        log(`      Using cached local build: ${cachedLocalRunner}`);
       } else {
         const buildScript = path.join(helperRoot, "scripts", "build-simulator.sh");
         const scriptStat = await deps.stat(buildScript).catch(() => null);
@@ -411,13 +435,14 @@ export async function setupIosSimulatorHelper(
             `Failed to build iOS Simulator helper (exit=${String(buildRes.code)}). Inspect the xcodebuild output above.`,
           );
         }
-        const builtXctestrun = await findCachedXctestrun(buildDeps, productsDir);
-        if (!builtXctestrun) {
+        const builtRunner = await findSimulatorRunnerApp(deps, productsDir);
+        if (!builtRunner) {
           throw DeviceError.command(
-            `iOS Simulator helper build succeeded but no .xctestrun file was found under ${productsDir}.`,
+            `iOS Simulator helper build succeeded but TeaHelperUITests-Runner.app was not found under ${productsDir}.`,
           );
         }
-        ready = { xctestrunPath: builtXctestrun, cacheDir, productsDir };
+        const builtXctestrun = await findCachedXctestrun(buildDeps, productsDir);
+        ready = { xctestrunPath: builtXctestrun ?? "", cacheDir, productsDir };
       }
     }
   }

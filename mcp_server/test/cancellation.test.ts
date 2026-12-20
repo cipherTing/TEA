@@ -449,7 +449,7 @@ describe("end-to-end cancellation, queuing, and error formatting", () => {
     }
   });
 
-  it("aborts in-flight tea_run_code awaiting hung device RPC immediately, clears REPL cleanly, and unblocks tea_reset", async () => {
+  it("aborts in-flight tea_run_code awaiting hung device RPC immediately, clears REPL cleanly, and unblocks internal reset", async () => {
     const tmp = createTestWorkspace();
     let treeAbortCount = 0;
     let enteredTree = createDeferred();
@@ -530,31 +530,27 @@ describe("end-to-end cancellation, queuing, and error formatting", () => {
       expect(postCancelText).toContain("<system-reminder>");
       expect(postCancelText).toContain("cleared");
 
-      // 2. tea_reset while another tea_run_code is hung in provider.tree()
+      // 2. Internal server.repl.reset() while another tea_run_code is hung in provider.tree()
       enteredTree = createDeferred();
       const hungRun = tools.get("tea_run_code")!({
-        description: "Hung uiTree unblocked by tea_reset",
+        description: "Hung uiTree unblocked by internal reset",
         timeout_ms: 10_000,
         code: `await tea.uiTree();`,
       });
       await enteredTree.promise;
       const tReset = Date.now();
       const [resetRes, hungRes] = await Promise.all([
-        tools.get("tea_reset")!({}),
+        server.repl.reset(),
         hungRun,
       ]);
       expect(Date.now() - tReset).toBeLessThan(1200);
-      expect(resetRes.isError).not.toBe(true);
-      expect("structuredContent" in resetRes).toBe(false);
-      expect(textOf(resetRes)).toContain("status: reset");
-      expect(textOf(resetRes)).toContain("active_session_preserved: true");
-      expect(textOf(resetRes)).toContain("had_active_worker: true");
+      expect(resetRes.hadActiveWorker).toBe(true);
       expect(hungRes.isError).toBe(true);
       expect(treeAbortCount).toBe(2);
 
-      // P1-A4: Next run after explicit tea_reset MUST NOT emit spurious REPL-cleared reminder
+      // P1-A4: Next run after explicit internal reset MUST NOT emit spurious REPL-cleared reminder
       const afterExplicitReset = await tools.get("tea_run_code")!({
-        description: "Verify no spurious cleared reminder after explicit tea_reset",
+        description: "Verify no spurious cleared reminder after explicit reset",
         code: `inspect("clean-after-reset");`,
       });
       expect(afterExplicitReset.isError).toBe(false);
@@ -722,7 +718,6 @@ describe("end-to-end cancellation, queuing, and error formatting", () => {
         "landing",
         "tea_get_api_reference",
         "tea_run_code",
-        "tea_reset",
       ]);
       expect(SERVER_INSTRUCTIONS.length).toBeLessThanOrEqual(600);
       for (const t of listed.tools) {

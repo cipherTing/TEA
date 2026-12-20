@@ -69,16 +69,23 @@ static const NSUInteger TEADefaultMaxTypingFrequency = 30;
 + (instancetype)invalidProbe
 {
   return [[self alloc] initWithValid:NO hasIsVisible:NO visible:NO hasVisiblePoint:NO
-                        visiblePoint:CGPointZero frame:CGRectZero pid:0 windowContextID:0];
+                        visiblePoint:CGPointZero frame:CGRectZero pid:0 windowContextID:0
+                     elementTypeName:nil label:nil identifier:nil];
 }
 - (instancetype)initWithValid:(BOOL)valid hasIsVisible:(BOOL)hasIsVisible visible:(BOOL)visible
               hasVisiblePoint:(BOOL)hasVisiblePoint visiblePoint:(CGPoint)visiblePoint
                         frame:(CGRect)frame pid:(pid_t)pid windowContextID:(int64_t)windowContextID
+              elementTypeName:(nullable NSString *)elementTypeName
+                        label:(nullable NSString *)label
+                   identifier:(nullable NSString *)identifier
 {
   if ((self = [super init])) {
     _valid = valid; _hasIsVisible = hasIsVisible; _visible = visible;
     _hasVisiblePoint = hasVisiblePoint; _visiblePoint = visiblePoint;
     _frame = frame; _pid = pid; _windowContextID = windowContextID;
+    _elementTypeName = [elementTypeName copy];
+    _label = [label copy];
+    _identifier = [identifier copy];
   }
   return self;
 }
@@ -533,17 +540,14 @@ static TEAWDAForegroundResolution *TEAResolveForegroundFromEntries(NSArray<TEAWD
 @implementation TEAWDABridge
 
 + (void)configureWithSnapshotMaxDepth:(NSInteger)maxDepth
-                  snapshotMaxChildren:(NSInteger)maxChildren
 {
   int clampedDepth = (int)MIN((NSInteger)62, MAX((NSInteger)1, maxDepth));
-  int clampedChildren = (int)MAX((NSInteger)1, maxChildren);
 
   FBConfiguration *config = FBConfiguration.sharedInstance;
   config.waitForIdleTimeout = 0.0;
   config.animationCoolOffTimeout = 0.0;
   config.accessibilityDeadline = TEAStartupAccessibilityDeadlineSec;
   config.snapshotMaxDepth = clampedDepth;
-  config.snapshotMaxChildren = clampedChildren;
   config.maxTypingFrequency = TEADefaultMaxTypingFrequency;
   config.shouldUseCompactResponses = YES;
   [config disableRemoteQueryEvaluation];
@@ -551,7 +555,6 @@ static TEAWDAForegroundResolution *TEAResolveForegroundFromEntries(NSArray<TEAWD
   [config disableScreenshots];
   [config disableScreenRecordings];
   [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"DisableDiagnosticScreenshots"];
-  FBSetCustomParameterForElementSnapshot(@"maxArrayCount", @(clampedChildren));
 
   // Set process-wide AXTimeout ONCE at startup (WDA itself has 0 per-call `withAXTimeout:` sites;
   // per-call wrappers add 2 synchronous IPCs + recursive lock overhead and wedge the serial AX channel).
@@ -992,15 +995,23 @@ static NSLock *TEASnapshotDepthLock(void)
   if (axElement == nil) { return [TEAWDAElementProbe invalidProbe]; }
   id<FBXCAccessibilityElement> fbAx = (id<FBXCAccessibilityElement>)axElement;
   NSError *attrError = nil;
-  NSDictionary *attrs = [FBXCAXClientProxy.sharedClient attributesForElement:fbAx
-                                                                  attributes:@[
-    @"XC_kAXXCAttributeVisiblePoint",
-    @"XC_kAXXCAttributeIsVisible",
-    @"XC_kAXXCAttributeWindowContextId",
-    @"XC_kAXXCAttributeFrame",
-    @"XC_kAXXCAttributeIsValid",
-  ]
-                                                                       error:&attrError];
+  NSDictionary *attrs = nil;
+  @try {
+    attrs = [FBXCAXClientProxy.sharedClient attributesForElement:fbAx
+                                                      attributes:@[
+      @"XC_kAXXCAttributeVisiblePoint",
+      @"XC_kAXXCAttributeIsVisible",
+      @"XC_kAXXCAttributeWindowContextId",
+      @"XC_kAXXCAttributeFrame",
+      @"XC_kAXXCAttributeIsValid",
+      @"XC_kAXXCAttributeElementType",
+      @"XC_kAXXCAttributeLabel",
+      @"XC_kAXXCAttributeIdentifier",
+    ]
+                                                           error:&attrError];
+  } @catch (NSException *exception) {
+    return [TEAWDAElementProbe invalidProbe];
+  }
   if (attrs == nil) {
     if (TEAIsTimeoutError(attrError)) {
       if (error != NULL) { *error = attrError; }
@@ -1042,6 +1053,20 @@ static NSLock *TEASnapshotDepthLock(void)
     ? attrs[@"XC_kAXXCAttributeWindowContextId"] : nil;
   int64_t windowContextID = ctxNum != nil ? (int64_t)ctxNum.unsignedIntValue : 0;
 
+  NSNumber *typeNum = [attrs[@"XC_kAXXCAttributeElementType"] isKindOfClass:NSNumber.class]
+    ? attrs[@"XC_kAXXCAttributeElementType"] : nil;
+  NSString *elementTypeName = (typeNum != nil)
+    ? [TEAWDABridge shortElementTypeName:(XCUIElementType)typeNum.unsignedIntegerValue] : nil;
+  if (elementTypeName.length == 0) { elementTypeName = nil; }
+
+  id rawLabel = attrs[@"XC_kAXXCAttributeLabel"];
+  NSString *label = ([rawLabel isKindOfClass:NSString.class] && ((NSString *)rawLabel).length > 0)
+    ? (NSString *)rawLabel : nil;
+
+  id rawIdentifier = attrs[@"XC_kAXXCAttributeIdentifier"];
+  NSString *identifier = ([rawIdentifier isKindOfClass:NSString.class] && ((NSString *)rawIdentifier).length > 0)
+    ? (NSString *)rawIdentifier : nil;
+
   return [[TEAWDAElementProbe alloc] initWithValid:YES
                                       hasIsVisible:(isVisibleNum != nil)
                                            visible:(isVisibleNum != nil ? isVisibleNum.boolValue : YES)
@@ -1049,7 +1074,10 @@ static NSLock *TEASnapshotDepthLock(void)
                                       visiblePoint:visiblePoint
                                              frame:frame
                                                pid:fbAx.processIdentifier
-                                   windowContextID:windowContextID];
+                                   windowContextID:windowContextID
+                                   elementTypeName:elementTypeName
+                                             label:label
+                                        identifier:identifier];
 }
 
 + (nullable TEAWDAHitTestResult *)hitTestAtPortraitPoint:(CGPoint)point
@@ -1085,13 +1113,17 @@ static NSLock *TEASnapshotDepthLock(void)
 + (BOOL)synthesizePointerGestureWithStartPoint:(CGPoint)startPoint
                                    hasEndPoint:(BOOL)hasEndPoint
                                       endPoint:(CGPoint)endPoint
+                            holdStartOffsetSec:(NSTimeInterval)holdStartOffsetSec
                                  moveOffsetSec:(NSTimeInterval)moveOffsetSec
                                  liftOffsetSec:(NSTimeInterval)liftOffsetSec
                                           name:(NSString *)name
                                          error:(NSError * _Nullable * _Nullable)error
 {
   XCPointerEventPath *path = [[XCPointerEventPath alloc] initForTouchAtPoint:startPoint offset:0.0];
-  if (hasEndPoint && moveOffsetSec > 0.0) {
+  if (holdStartOffsetSec > 0.0) {
+    [path moveToPoint:startPoint atOffset:holdStartOffsetSec];
+  }
+  if (hasEndPoint && moveOffsetSec > holdStartOffsetSec) {
     [path moveToPoint:endPoint atOffset:moveOffsetSec];
   }
   [path liftUpAtOffset:MAX(0.01, liftOffsetSec)];

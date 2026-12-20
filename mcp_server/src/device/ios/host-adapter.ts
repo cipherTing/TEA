@@ -7,6 +7,7 @@ import {
 import {
   Connection,
   DeviceError,
+  type PrepareOptions,
   ProviderRuntimeInfo,
 } from "../types.js";
 import type { AppInfo } from "../../reply.js";
@@ -42,7 +43,10 @@ export interface IosHostConnection extends Connection {
   deviceEpochMs?: number;
   name?: string;
   runnerProcess?: SpawnedProcess;
+  runnerPid?: number;
+  helperLogPath?: string;
   runnerExitDetail?: () => string | null;
+  helperFailureDetail?: () => string | null;
   stopRunnerMonitor?: () => void;
 }
 
@@ -57,6 +61,7 @@ export interface IosHostAdapter<TConn extends IosHostConnection = IosHostConnect
   prepareHost(
     requested: string | null | undefined,
     waitForPing: WaitForPingFn,
+    opts?: PrepareOptions,
   ): Promise<{ connection: TConn; warnings: string[] }>;
   disposeHost(c: IosHostConnection): Promise<void>;
   listRawApps(c: IosHostConnection, includeSystemApps: boolean): Promise<AppInfo[]>;

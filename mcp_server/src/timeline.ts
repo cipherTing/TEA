@@ -34,7 +34,6 @@ export type TimelineCallOp =
   | "isAccessibilityReady"
   | "uiTree"
   | "screenshot"
-  | "findElements"
   | "waitTransient"
   | "fastFindByImage";
 

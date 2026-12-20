@@ -11,6 +11,17 @@ export interface ParsedBounds {
   center: [number, number];
 }
 
+export interface UiNodeQuery {
+  matchText?: string;
+  matchLabel?: string;
+  matchType?: string;
+  matchId?: string;
+  matchMode?: "contains" | "exact" | "regex";
+  visible?: boolean;
+}
+
+export type UiNodeMatcher = ((node: ParsedUiNode) => unknown) | UiNodeQuery;
+
 export interface ParsedUiWindow {
   id?: string;
   type: string;
@@ -19,10 +30,11 @@ export interface ParsedUiWindow {
   focused: boolean;
   filtered: boolean;
   roots: ParsedUiNode[];
-  find(predicate: (node: ParsedUiNode) => unknown): ParsedUiNode | null;
-  filter(predicate: (node: ParsedUiNode) => unknown): ParsedUiNode[];
-  some(predicate: (node: ParsedUiNode) => unknown): boolean;
-  every(predicate: (node: ParsedUiNode) => unknown): boolean;
+  find(matcher: UiNodeMatcher): ParsedUiNode | null;
+  filter(matcher: UiNodeMatcher): ParsedUiNode[];
+  some(matcher: UiNodeMatcher): boolean;
+  every(matcher: UiNodeMatcher): boolean;
+  byRef(ref: string): ParsedUiNode | null;
 }
 
 export interface ParsedUiNode {
@@ -55,10 +67,11 @@ export interface ParsedUiNode {
   children: ParsedUiNode[];
   readonly parent: ParsedUiNode | null;
   readonly window: ParsedUiWindow | null;
-  find(predicate: (node: ParsedUiNode) => unknown): ParsedUiNode | null;
-  filter(predicate: (node: ParsedUiNode) => unknown): ParsedUiNode[];
-  some(predicate: (node: ParsedUiNode) => unknown): boolean;
-  every(predicate: (node: ParsedUiNode) => unknown): boolean;
+  find(matcher: UiNodeMatcher): ParsedUiNode | null;
+  filter(matcher: UiNodeMatcher): ParsedUiNode[];
+  some(matcher: UiNodeMatcher): boolean;
+  every(matcher: UiNodeMatcher): boolean;
+  byRef(ref: string): ParsedUiNode | null;
 }
 
 export interface ParseCompactTreeOptions {
@@ -71,15 +84,24 @@ export interface ParsedUiTree {
   rotation?: number;
   windows: ParsedUiWindow[];
   roots: ParsedUiNode[];
-  find(predicate: (node: ParsedUiNode) => unknown): ParsedUiNode | null;
-  filter(predicate: (node: ParsedUiNode) => unknown): ParsedUiNode[];
-  some(predicate: (node: ParsedUiNode) => unknown): boolean;
-  every(predicate: (node: ParsedUiNode) => unknown): boolean;
+  find(matcher: UiNodeMatcher): ParsedUiNode | null;
+  filter(matcher: UiNodeMatcher): ParsedUiNode[];
+  some(matcher: UiNodeMatcher): boolean;
+  every(matcher: UiNodeMatcher): boolean;
+  byRef(ref: string): ParsedUiNode | null;
+  diff(base: string | { tree: string; app?: string | null; page?: string | null } | ParsedUiTree): string;
 }
+
+export const DIFF_FALLBACK_MAX_RATIO = 0.65;
+
+export type DiffTreeInput =
+  | string
+  | { tree: string; app?: string | null; page?: string | null }
+  | ParsedUiTree;
 
 /**
  * Pure ES2020 self-contained source for `parseCompactTree`, shared as the single source of truth
- * between the Node host (`parseCompactTree`) and the isolated REPL worker (`parseTree`).
+ * between the Node host (`parseCompactTree`) and the isolated REPL worker (`tea.uiTree()`).
  */
 export const TREE_PARSER_JS_SOURCE: string = String.raw`
 const parseCompactTree = (function () {
@@ -154,10 +176,96 @@ const parseCompactTree = (function () {
     return { unquoted, attrs };
   }
 
-  function walkRoots(roots, predicate, mode) {
-    if (typeof predicate !== "function") {
-      throw new TypeError("predicate must be a function");
+  const ALLOWED_QUERY_KEYS = ["matchText", "matchLabel", "matchType", "matchId", "matchMode", "visible"];
+  const ALLOWED_QUERY_KEY_SET = new Set(ALLOWED_QUERY_KEYS);
+  const ALLOWED_MATCH_MODES = new Set(["contains", "exact", "regex"]);
+  const treeRefMaps = new WeakMap();
+
+  function compileStringCriterion(key, raw, mode) {
+    if (typeof raw !== "string") {
+      throw new TypeError(key + " must be a string");
     }
+    const needle = raw.trim();
+    if (!needle) {
+      throw new TypeError(key + " must be a non-empty string");
+    }
+    if (mode === "regex") {
+      let re;
+      try {
+        re = new RegExp(needle, "is");
+      } catch (err) {
+        throw new TypeError(key + " is not a valid regex: " + (err && err.message ? err.message : String(err)));
+      }
+      return (actual) => typeof actual === "string" && re.test(actual.trim());
+    }
+    const lowered = needle.toLowerCase();
+    if (mode === "exact") {
+      return (actual) => typeof actual === "string" && actual.trim().toLowerCase() === lowered;
+    }
+    return (actual) => typeof actual === "string" && actual.trim().toLowerCase().includes(lowered);
+  }
+
+  function compileMatcher(matcher) {
+    if (typeof matcher === "function") {
+      return matcher;
+    }
+    if (!matcher || typeof matcher !== "object" || Array.isArray(matcher)) {
+      throw new TypeError("matcher must be a function or query object");
+    }
+    const keys = Object.keys(matcher);
+    const unknown = [];
+    for (let i = 0; i < keys.length; i += 1) {
+      if (!ALLOWED_QUERY_KEY_SET.has(keys[i])) unknown.push(keys[i]);
+    }
+    if (unknown.length > 0) {
+      throw new TypeError(
+        "Unknown query key(s): " + unknown.join(", ") + ". Allowed keys: " + ALLOWED_QUERY_KEYS.join(", ")
+      );
+    }
+    let mode = "contains";
+    if (matcher.matchMode !== undefined) {
+      if (typeof matcher.matchMode !== "string" || !ALLOWED_MATCH_MODES.has(matcher.matchMode)) {
+        throw new TypeError('matchMode must be "contains", "exact", or "regex"');
+      }
+      mode = matcher.matchMode;
+    }
+    const checks = [];
+    if (matcher.matchText !== undefined) {
+      const fn = compileStringCriterion("matchText", matcher.matchText, mode);
+      checks.push((n) => fn(n.text));
+    }
+    if (matcher.matchLabel !== undefined) {
+      const fn = compileStringCriterion("matchLabel", matcher.matchLabel, mode);
+      checks.push((n) => fn(n.label));
+    }
+    if (matcher.matchType !== undefined) {
+      const fn = compileStringCriterion("matchType", matcher.matchType, mode);
+      checks.push((n) => fn(n.tag));
+    }
+    if (matcher.matchId !== undefined) {
+      const fn = compileStringCriterion("matchId", matcher.matchId, mode);
+      checks.push((n) => fn(n.id));
+    }
+    if (matcher.visible !== undefined) {
+      if (typeof matcher.visible !== "boolean") {
+        throw new TypeError("visible must be a boolean");
+      }
+      const wantVisible = matcher.visible;
+      checks.push((n) => n.visible === wantVisible);
+    }
+    if (checks.length === 0) {
+      throw new TypeError("query object must include at least one of: matchText, matchLabel, matchType, matchId, visible");
+    }
+    return function queryPredicate(node) {
+      for (let i = 0; i < checks.length; i += 1) {
+        if (!checks[i](node)) return false;
+      }
+      return true;
+    };
+  }
+
+  function walkRoots(roots, matcher, mode) {
+    const predicate = compileMatcher(matcher);
     const out = mode === "filter" ? [] : null;
     for (let r = 0; r < roots.length; r += 1) {
       const stack = [roots[r]];
@@ -177,46 +285,324 @@ const parseCompactTree = (function () {
     return out !== null ? out : null;
   }
 
+  function getTreeRefMap(tree) {
+    let refMap = treeRefMaps.get(tree);
+    if (refMap) return refMap;
+    refMap = new Map();
+    const roots = tree.roots;
+    for (let r = 0; r < roots.length; r += 1) {
+      const stack = [roots[r]];
+      while (stack.length > 0) {
+        const cur = stack.pop();
+        if (cur.ref !== undefined && !refMap.has(cur.ref)) {
+          refMap.set(cur.ref, cur);
+        }
+        const children = cur.children;
+        for (let i = children.length - 1; i >= 0; i -= 1) {
+          stack.push(children[i]);
+        }
+      }
+    }
+    treeRefMaps.set(tree, refMap);
+    return refMap;
+  }
+
   function UiNode() {}
-  UiNode.prototype.find = function find(predicate) {
-    return walkRoots([this], predicate, "find");
+  UiNode.prototype.find = function find(matcher) {
+    return walkRoots([this], matcher, "find");
   };
-  UiNode.prototype.filter = function filter(predicate) {
-    return walkRoots([this], predicate, "filter");
+  UiNode.prototype.filter = function filter(matcher) {
+    return walkRoots([this], matcher, "filter");
   };
-  UiNode.prototype.some = function some(predicate) {
-    return walkRoots([this], predicate, "find") !== null;
+  UiNode.prototype.some = function some(matcher) {
+    return walkRoots([this], matcher, "find") !== null;
   };
-  UiNode.prototype.every = function every(predicate) {
-    return walkRoots([this], predicate, "every");
+  UiNode.prototype.every = function every(matcher) {
+    return walkRoots([this], matcher, "every");
+  };
+  UiNode.prototype.byRef = function byRef(ref) {
+    if (typeof ref !== "string" || !ref.startsWith("@")) return null;
+    return walkRoots([this], (n) => n.ref === ref, "find");
   };
 
   function UiWindow() {}
-  UiWindow.prototype.find = function find(predicate) {
-    return walkRoots(this.roots, predicate, "find");
+  UiWindow.prototype.find = function find(matcher) {
+    return walkRoots(this.roots, matcher, "find");
   };
-  UiWindow.prototype.filter = function filter(predicate) {
-    return walkRoots(this.roots, predicate, "filter");
+  UiWindow.prototype.filter = function filter(matcher) {
+    return walkRoots(this.roots, matcher, "filter");
   };
-  UiWindow.prototype.some = function some(predicate) {
-    return walkRoots(this.roots, predicate, "find") !== null;
+  UiWindow.prototype.some = function some(matcher) {
+    return walkRoots(this.roots, matcher, "find") !== null;
   };
-  UiWindow.prototype.every = function every(predicate) {
-    return walkRoots(this.roots, predicate, "every");
+  UiWindow.prototype.every = function every(matcher) {
+    return walkRoots(this.roots, matcher, "every");
+  };
+  UiWindow.prototype.byRef = function byRef(ref) {
+    if (typeof ref !== "string" || !ref.startsWith("@")) return null;
+    return walkRoots(this.roots, (n) => n.ref === ref, "find");
   };
 
+  const parsedTreeMeta = new WeakMap();
+
+  function utf8ByteLength(str) {
+    let bytes = 0;
+    for (let i = 0; i < str.length; i += 1) {
+      const code = str.charCodeAt(i);
+      if (code < 0x80) {
+        bytes += 1;
+      } else if (code < 0x800) {
+        bytes += 2;
+      } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
+        const next = str.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          bytes += 4;
+          i += 1;
+        } else {
+          bytes += 3;
+        }
+      } else {
+        bytes += 3;
+      }
+    }
+    return bytes;
+  }
+
+  function extractExpandedWindowIds(rawTree) {
+    if (!rawTree) return [];
+    const ids = [];
+    let current = null;
+    const flush = () => {
+      if (current && current.id && !current.filtered && current.hasNode) {
+        ids.push(current.id);
+      }
+    };
+    const lines = rawTree.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i].trimEnd();
+      const headerMatch = /^\[window\s+(.+)\]$/.exec(line);
+      if (headerMatch) {
+        flush();
+        const body = headerMatch[1] || "";
+        const idMatch = /\bid=([^\s\]]+)/.exec(body);
+        current = {
+          id: idMatch ? idMatch[1] : "",
+          filtered: /\bfiltered\b/.test(body),
+          hasNode: false,
+        };
+        continue;
+      }
+      if (current && !current.hasNode && /^(?:d\d+\s|\s*-\s)/.test(line)) {
+        current.hasNode = true;
+      }
+    }
+    flush();
+    return ids;
+  }
+
+  function splitNonEmptyLines(raw) {
+    if (!raw) return [];
+    return raw.split(/\r?\n/).filter((l) => l.length > 0);
+  }
+
+  function diffLineSlice(prev, next) {
+    let start = 0;
+    let endPrev = prev.length;
+    let endNext = next.length;
+
+    while (start < endPrev && start < endNext && prev[start] === next[start]) {
+      start += 1;
+    }
+    while (endPrev > start && endNext > start && prev[endPrev - 1] === next[endNext - 1]) {
+      endPrev -= 1;
+      endNext -= 1;
+    }
+
+    const midPrev = prev.slice(start, endPrev);
+    const midNext = next.slice(start, endNext);
+    const ops = [];
+
+    for (let i = 0; i < start; i += 1) {
+      ops.push({ kind: "keep", line: prev[i] });
+    }
+
+    const m = midPrev.length;
+    const n = midNext.length;
+    if (m === 0) {
+      for (let i = 0; i < n; i += 1) ops.push({ kind: "add", line: midNext[i] });
+    } else if (n === 0) {
+      for (let i = 0; i < m; i += 1) ops.push({ kind: "remove", line: midPrev[i] });
+    } else if (m * n <= 250000) {
+      const cols = n + 1;
+      const dp = new Int32Array((m + 1) * cols);
+      for (let i = m - 1; i >= 0; i -= 1) {
+        const pi = midPrev[i];
+        const row = i * cols;
+        const nextRow = (i + 1) * cols;
+        for (let j = n - 1; j >= 0; j -= 1) {
+          if (pi === midNext[j]) {
+            dp[row + j] = dp[nextRow + j + 1] + 1;
+          } else {
+            const down = dp[nextRow + j];
+            const right = dp[row + j + 1];
+            dp[row + j] = down >= right ? down : right;
+          }
+        }
+      }
+      let i = 0;
+      let j = 0;
+      while (i < m && j < n) {
+        if (midPrev[i] === midNext[j]) {
+          ops.push({ kind: "keep", line: midPrev[i] });
+          i += 1;
+          j += 1;
+        } else if (dp[(i + 1) * cols + j] >= dp[i * cols + j + 1]) {
+          ops.push({ kind: "remove", line: midPrev[i] });
+          i += 1;
+        } else {
+          ops.push({ kind: "add", line: midNext[j] });
+          j += 1;
+        }
+      }
+      while (i < m) {
+        ops.push({ kind: "remove", line: midPrev[i] });
+        i += 1;
+      }
+      while (j < n) {
+        ops.push({ kind: "add", line: midNext[j] });
+        j += 1;
+      }
+    } else {
+      for (let i = 0; i < m; i += 1) ops.push({ kind: "remove", line: midPrev[i] });
+      for (let i = 0; i < n; i += 1) ops.push({ kind: "add", line: midNext[i] });
+    }
+
+    for (let i = endPrev; i < prev.length; i += 1) {
+      ops.push({ kind: "keep", line: prev[i] });
+    }
+    return ops;
+  }
+
+  function renderCompactDiffBody(prevTree, nextTree) {
+    const ops = diffLineSlice(splitNonEmptyLines(prevTree), splitNonEmptyLines(nextTree));
+    const out = [];
+    let currentWindowHeader = null;
+    let emittedWindowHeader = null;
+    let added = 0;
+    let removed = 0;
+
+    for (let k = 0; k < ops.length; k += 1) {
+      const op = ops[k];
+      const isWindowHeader = op.line.startsWith("[window ") && op.line.endsWith("]");
+      if (op.kind === "keep") {
+        if (isWindowHeader) {
+          currentWindowHeader = op.line;
+        }
+        continue;
+      }
+      if (isWindowHeader) {
+        if (op.kind === "add") {
+          currentWindowHeader = op.line;
+          emittedWindowHeader = op.line;
+        }
+        out.push((op.kind === "add" ? "+ " : "- ") + op.line);
+        if (op.kind === "add") added += 1;
+        else removed += 1;
+        continue;
+      }
+      if (currentWindowHeader && emittedWindowHeader !== currentWindowHeader) {
+        out.push(currentWindowHeader);
+        emittedWindowHeader = currentWindowHeader;
+      }
+      out.push((op.kind === "add" ? "+ " : "- ") + op.line);
+      if (op.kind === "add") added += 1;
+      else removed += 1;
+    }
+
+    return { body: out.join("\n"), added, removed };
+  }
+
+  function unwrapDiffInput(input, label) {
+    if (typeof input === "string") {
+      return { tree: input, fg: null };
+    }
+    if (input !== null && typeof input === "object") {
+      const meta = parsedTreeMeta.get(input);
+      if (meta) {
+        return meta;
+      }
+      if (typeof input.tree === "string") {
+        const fg = typeof input.app === "string"
+          ? input.app
+          : typeof input.page === "string"
+            ? input.page
+            : null;
+        return { tree: input.tree, fg };
+      }
+    }
+    throw new TypeError(
+      label + " expects a compact tree string, UiTreeSnapshot, or ParsedUiTree"
+    );
+  }
+
+  function diffCompactTrees(baseInput, nextInput) {
+    const base = unwrapDiffInput(baseInput, "diff(base)");
+    const next = unwrapDiffInput(nextInput, "diff(next)");
+
+    if (base.fg && next.fg && base.fg !== next.fg) {
+      return "[diff fallback=context_changed]\n" + next.tree;
+    }
+    const baseWins = extractExpandedWindowIds(base.tree);
+    const nextWins = extractExpandedWindowIds(next.tree);
+    let winsDiffer = baseWins.length !== nextWins.length;
+    if (!winsDiffer) {
+      for (let i = 0; i < baseWins.length; i += 1) {
+        if (baseWins[i] !== nextWins[i]) {
+          winsDiffer = true;
+          break;
+        }
+      }
+    }
+    if (winsDiffer) {
+      return "[diff fallback=context_changed]\n" + next.tree;
+    }
+
+    const res = renderCompactDiffBody(base.tree, next.tree);
+    if (res.added === 0 && res.removed === 0) {
+      return "[diff unchanged]";
+    }
+
+    const fullBytes = Math.max(1, utf8ByteLength(next.tree));
+    const provisionalHeader = "[diff +" + res.added + " -" + res.removed + " saved=00%]";
+    const diffBytes = utf8ByteLength(provisionalHeader + "\n" + res.body);
+    if (diffBytes > fullBytes * 0.65) {
+      return "[diff fallback=diff_too_large]\n" + next.tree;
+    }
+
+    const savedPercent = Math.max(0, Math.round((1 - diffBytes / fullBytes) * 100));
+    const header = "[diff +" + res.added + " -" + res.removed + " saved=" + savedPercent + "%]";
+    return header + "\n" + res.body;
+  }
+
   function UiTree() {}
-  UiTree.prototype.find = function find(predicate) {
-    return walkRoots(this.roots, predicate, "find");
+  UiTree.prototype.find = function find(matcher) {
+    return walkRoots(this.roots, matcher, "find");
   };
-  UiTree.prototype.filter = function filter(predicate) {
-    return walkRoots(this.roots, predicate, "filter");
+  UiTree.prototype.filter = function filter(matcher) {
+    return walkRoots(this.roots, matcher, "filter");
   };
-  UiTree.prototype.some = function some(predicate) {
-    return walkRoots(this.roots, predicate, "find") !== null;
+  UiTree.prototype.some = function some(matcher) {
+    return walkRoots(this.roots, matcher, "find") !== null;
   };
-  UiTree.prototype.every = function every(predicate) {
-    return walkRoots(this.roots, predicate, "every");
+  UiTree.prototype.every = function every(matcher) {
+    return walkRoots(this.roots, matcher, "every");
+  };
+  UiTree.prototype.byRef = function byRef(ref) {
+    if (typeof ref !== "string" || !ref.startsWith("@")) return null;
+    return getTreeRefMap(this).get(ref) || null;
+  };
+  UiTree.prototype.diff = function diff(base) {
+    return diffCompactTrees(base, this);
   };
 
   function makeBounds(left, top, right, bottom) {
@@ -312,6 +698,15 @@ const parseCompactTree = (function () {
     tree.height = null;
     tree.windows = [];
     tree.roots = [];
+    const fg =
+      input !== null && typeof input === "object"
+        ? typeof input.app === "string"
+          ? input.app
+          : typeof input.page === "string"
+            ? input.page
+            : null
+        : null;
+    parsedTreeMeta.set(tree, { tree: rawTree, fg });
 
     const stack = [];
     let currentWindow = null;
@@ -346,12 +741,8 @@ const parseCompactTree = (function () {
         continue;
       }
 
-      if (trimmed.startsWith("... truncated")) {
-        continue;
-      }
-
       // Support active depth-prefix format ('d0 ', 'd1 ', ...) and legacy 2-space indented '- ' format.
-      const depthMatch = /^d(\d+)\s+(?:(@e[1-9]\d*)\s+)?(\S+)(?:\s+(.*))?$/.exec(trimmed);
+      const depthMatch = /^d(\d+)\s+(?:(@[0-9a-z]{6,8})\s+)?(\S+)(?:\s+(.*))?$/.exec(trimmed);
       let depth;
       let ref;
       let tag;
@@ -362,7 +753,7 @@ const parseCompactTree = (function () {
         tag = depthMatch[3];
         rest = depthMatch[4] || "";
       } else {
-        const legacyMatch = /^( *)-\s+(?:(@e[1-9]\d*)\s+)?(\S+)(?:\s+(.*))?$/.exec(line);
+        const legacyMatch = /^( *)-\s+(?:(@[0-9a-z]{6,8})\s+)?(\S+)(?:\s+(.*))?$/.exec(line);
         if (!legacyMatch) continue;
         depth = Math.floor(legacyMatch[1].length / 2);
         ref = legacyMatch[2];
@@ -476,6 +867,7 @@ const parseCompactTree = (function () {
     return tree;
   }
 
+  parseCompactTree.diff = diffCompactTrees;
   return parseCompactTree;
 })();
 `;
@@ -483,10 +875,12 @@ const parseCompactTree = (function () {
 const compiledParseCompactTree = vm.runInThisContext(
   `(function(){\n"use strict";\n${TREE_PARSER_JS_SOURCE}\nreturn parseCompactTree;\n})()`,
   { filename: "tree-parser-runtime.js" },
-) as (
+) as ((
   input: string | { tree: string; page?: string | null; app?: string | null },
   opts?: ParseCompactTreeOptions,
-) => ParsedUiTree;
+) => ParsedUiTree) & {
+  diff: (base: DiffTreeInput, next: DiffTreeInput) => string;
+};
 
 /** Parses a compact UI tree string (or `{ tree }` result) into a hierarchical `ParsedUiTree`. */
 export function parseCompactTree(
@@ -494,4 +888,9 @@ export function parseCompactTree(
   opts?: ParseCompactTreeOptions,
 ): ParsedUiTree {
   return compiledParseCompactTree(input, opts);
+}
+
+/** Computes a compact line-level diff between two snapshots/trees (`base` -> `next`). */
+export function diffCompactTrees(base: DiffTreeInput, next: DiffTreeInput): string {
+  return compiledParseCompactTree.diff(base, next);
 }

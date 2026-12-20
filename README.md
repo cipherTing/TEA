@@ -51,7 +51,7 @@ const toast = await tea.waitTransient({ matchText: "已保存" });
 await tea.scroll({ direction: "down", distance: 45 });
 await new Promise((r) => setTimeout(r, 300));
 const snap = await tea.uiTree();
-const badges = parseTree(snap)
+const badges = snap
   .filter((n) => n.id?.includes("badge"))
   .map((n) => n.text);
 
@@ -139,7 +139,7 @@ App 档案以纯 Markdown 与 Wikilink 保存，可直接用 Obsidian 打开为�
 - **iOS**（暂只支持模拟器）：macOS + Xcode 及 iOS Simulator 运行时，并保持目标模拟器处于运行状态*（iOS 真机支持开发中）*
 
 > [!NOTE]
-> 设备端 Helper 的下载与安装会在首次测试时由 Agent 自动完成，无需手动安装 App、拉取源码或提前启动后台服务。
+> Android 与 iOS 模拟器两端的设备端 Helper 均已随 `tea-mcp` 主包内置，首次测试时由 Agent 自动解压安装，无需手动装包、拉取源码、访问外部下载源或提前启动后台服务。
 
 **1. 注册 MCP 服务**（Cursor / Antigravity / 标准 MCP 客户端）：
 
@@ -148,7 +148,7 @@ App 档案以纯 Markdown 与 Wikilink 保存，可直接用 Obsidian 打开为�
   "mcpServers": {
     "tea": {
       "command": "npx",
-      "args": ["-y", "tea-mcp@0.1.3"]
+      "args": ["-y", "tea-mcp@0.1.4"]
     }
   }
 }
@@ -175,19 +175,19 @@ App 档案以纯 Markdown 与 Wikilink 保存，可直接用 Obsidian 打开为�
 
 - **Claude Code**：
   ```bash
-  claude mcp add tea -- npx -y tea-mcp@0.1.3
+  claude mcp add tea -- npx -y tea-mcp@0.1.4
   ```
-  *（`-e` 需放在 `--` 之前：Android 显式指定 `adb` 用 `claude mcp add tea -e TEA_ADB=/path/to/adb -- npx -y tea-mcp@0.1.3`；启用视觉定位再在 `--` 前追加 `-e JEV_PROVIDER=typesafe -e JEV_API_KEY=your-api-key -e JEV_BASE_URL=https://api.typesafe.ai -e JEV_MODEL=jev-latest`）*
+  *（`-e` 需放在 `--` 之前：Android 显式指定 `adb` 用 `claude mcp add tea -e TEA_ADB=/path/to/adb -- npx -y tea-mcp@0.1.4`；启用视觉定位再在 `--` 前追加 `-e JEV_PROVIDER=typesafe -e JEV_API_KEY=your-api-key -e JEV_BASE_URL=https://api.typesafe.ai -e JEV_MODEL=jev-latest`）*
 - **VS Code**：
   ```bash
-  code --add-mcp '{"name":"tea","command":"npx","args":["-y","tea-mcp@0.1.3"]}'
+  code --add-mcp '{"name":"tea","command":"npx","args":["-y","tea-mcp@0.1.4"]}'
   ```
   *（Android 如需显式指定 `adb`，在对象内添加 `"env":{"TEA_ADB":"/path/to/adb"}`）*
 - **Codex CLI**（`~/.codex/config.toml`）：
   ```toml
   [mcp_servers.tea]
   command = "npx"
-  args = ["-y", "tea-mcp@0.1.3"]
+  args = ["-y", "tea-mcp@0.1.4"]
 
   # 按需启用环境变量：
   # [mcp_servers.tea.env]
@@ -203,7 +203,7 @@ App 档案以纯 Markdown 与 Wikilink 保存，可直接用 Obsidian 打开为�
     "mcp": {
       "tea": {
         "type": "local",
-        "command": ["npx", "-y", "tea-mcp@0.1.3"]
+        "command": ["npx", "-y", "tea-mcp@0.1.4"]
       }
     }
   }
@@ -214,10 +214,10 @@ App 档案以纯 Markdown 与 Wikilink 保存，可直接用 Obsidian 打开为�
 
 **2. 安装同版本配套 Skills**（开启开场方案确认、自主测试执行、实证报告与 App 档案维护）：
 
-前往 [GitHub Releases](https://github.com/cipherTing/TEA/releases) 下载对应版本的 `tea-skills-v0.1.3.zip`，解压到你的 Agent Skills 目录（例如 `~/.claude/skills/`）：
+前往 [GitHub Releases](https://github.com/cipherTing/TEA/releases) 下载对应版本的 `tea-skills-v0.1.4.zip`，解压到你的 Agent Skills 目录（例如 `~/.claude/skills/`）：
 
 ```bash
-unzip tea-skills-v0.1.3.zip -d ~/.claude/skills/
+unzip tea-skills-v0.1.4.zip -d ~/.claude/skills/
 ```
 
 **3. 发出第一条指令**（已连接 Android 设备/模拟器，或已启动一台 iOS 模拟器）：
@@ -234,8 +234,6 @@ unzip tea-skills-v0.1.3.zip -d ~/.claude/skills/
   ```text
   帮我巡检并整理当前工作区的 App 档案，修正错挂路由、梳理领域术语与规则并跑完格式校验。
   ```
-
-*如需从源码构建或参与开发，请参阅 [开发文档](docs/development/README.md)。*
 
 ---
 
@@ -268,19 +266,19 @@ unzip tea-skills-v0.1.3.zip -d ~/.claude/skills/
 > 测试账号与密码统一存放在工作区根目录的 `credentials.yaml` 中；档案与报告里只写 `credentials.yaml#/...` 字段引用，参考截图保留原图，并由 `check_archive.py` 自动反查明文凭据防线。
 
 <details>
-<summary>速查手册：5 个 MCP 工具与 <code>tea.*</code> 脚本 API</summary>
+<summary>速查手册：4 个 MCP 工具与 <code>tea.*</code> 脚本 API</summary>
 
-**MCP 工具**：`preflight`（校验 Helper 就绪并绑定设备）· `tea_get_api_reference`（获取平台 API 签名与编排范例）· `tea_run_code`（运行隔离持久 TS/JS 脚本）· `tea_reset`（重置脚本环境）· `landing`（结束会话并完整保留 `runs/`）
+**MCP 工具**：`preflight`（校验 Helper 就绪并绑定设备）· `tea_get_api_reference`（获取平台 API 签名与编排范例）· `tea_run_code`（运行隔离持久 TS/JS 脚本）· `landing`（结束会话并完整保留 `runs/`）
 
 | 分类 | `tea_run_code` 内部可用方法 |
 |---|---|
 | **会话信息** | `tea.getCapabilities()` |
 | **应用与链接** | `tea.listApps()`、`tea.openApp()`、`tea.openUrl()`、`tea.closeApp()` |
-| **观察与等待** | `tea.uiTree()`、`tea.findElements()`、`tea.screenshot()`、`tea.waitTransient()`、`tea.isAccessibilityReady()` *（仅 iOS）* |
-| **交互操作** | `tea.click()`、`tea.typeText()`、`tea.setClipboard()`、`tea.scroll()`、`tea.swipe()`、`tea.pressKey()` |
+| **观察与等待** | `tea.uiTree()`、`tea.screenshot()`、`tea.waitTransient()`、`tea.sleep()`、`tea.isAccessibilityReady()` *（仅 iOS）* |
+| **交互操作** | `tea.click()`、`tea.typeText()`、`tea.setClipboard()`、`tea.scroll()`、`tea.swipe()`、`tea.drag()`、`tea.pressKey()` |
 | **视觉定位** | `tea.fastFindByImage()` *（可选，需配置 `JEV_*`）* |
 | **档案查询** | `tea.map.overview()`、`tea.map.inspect()`、`tea.map.route()` |
-| **辅助函数** | `parseTree(snap)`、`inspect(...values)`、`console.*`、`setTimeout` / `clearTimeout` |
+| **辅助函数** | `inspect(...values)`、`console.*`、`setTimeout` / `clearTimeout` |
 
 </details>
 

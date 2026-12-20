@@ -71,14 +71,18 @@ export interface PlatformCapabilities {
   readonly supportsElementRef: boolean;
 }
 
+export interface PrepareOptions {
+  /** Optional run logs directory where the provider can persist helper stdout/stderr logs. */
+  logsDir?: string;
+}
+
 export interface PrepareResult {
   connection: Connection;
   warnings: string[];
 }
 
 export type DeviceOp =
-  | "find_elements"
-  | "resolve_ref"
+  | "resolve_target"
   | "click_element"
   | "click_screen"
   | "long_press"
@@ -322,14 +326,6 @@ export interface DisplayMetrics {
   height: number;
 }
 
-export interface FindElementsCaptureResult {
-  matches: string;
-  /** Foreground page/app identifier captured atomically with `matches`, if supplied by the provider. */
-  page?: string | null;
-  /** Display dimensions captured atomically with `matches`, if supplied by the provider. */
-  geometry?: DisplayMetrics | null;
-}
-
 export interface AccessibilityReadinessResult {
   ready: boolean;
   app: string | null;
@@ -350,14 +346,11 @@ export interface TreeCaptureResult {
 export interface DeviceProvider {
   readonly platform: TargetPlatform;
   capabilities(): PlatformCapabilities;
-  prepare(requested?: string | null): Promise<PrepareResult>;
+  prepare(requested?: string | null, opts?: PrepareOptions): Promise<PrepareResult>;
   dispose?(c: Connection): Promise<void>;
+  isHelperReachable?(c: Connection, timeoutMs?: number): Promise<boolean>;
   runtimeInfo?(c: Connection): Promise<ProviderRuntimeInfo | null>;
   displayMetrics?(c: Connection): Promise<DisplayMetrics | null>;
-  findElements?(
-    c: Connection,
-    body: Record<string, unknown>,
-  ): Promise<FindElementsCaptureResult>;
   drainBufferedEvents?(
     c: Connection,
     toDeviceEpochMs: (hostEpochMs: number) => number,

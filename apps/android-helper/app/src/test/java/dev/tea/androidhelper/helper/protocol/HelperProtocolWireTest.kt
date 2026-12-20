@@ -124,19 +124,44 @@ class HelperProtocolWireTest {
     }
 
     @Test
-    fun `find_elements decodes visible_only defaulting false`() {
-        val defaultFind = HelperJson.decodeFromString(
-            HelperCommand.FindElements.serializer(),
-            """{"selector":{"text":"Feed"}}""",
+    fun `resolve_target decodes ref and selector targets and omits null warning`() {
+        val refTarget = HelperJson.decodeFromString(
+            HelperCommand.ResolveTarget.serializer(),
+            """{"ref":"@abc123"}""",
         )
-        assertFalse(defaultFind.visibleOnly)
+        assertEquals("@abc123", refTarget.ref)
+        assertNull(refTarget.selector)
+        assertNull(refTarget.includeSystemUi)
 
-        val visibleFind = HelperJson.decodeFromString(
-            HelperCommand.FindElements.serializer(),
-            """{"selector":{"text":"Feed"},"visible_only":true,"limit":1}""",
+        val selectorTarget = HelperJson.decodeFromString(
+            HelperCommand.ResolveTarget.serializer(),
+            """{"selector":{"text":"Feed"},"include_system_ui":true}""",
         )
-        assertTrue(visibleFind.visibleOnly)
-        assertEquals(1, visibleFind.limit)
+        assertNull(selectorTarget.ref)
+        assertEquals("Feed", selectorTarget.selector?.text)
+        assertEquals(true, selectorTarget.includeSystemUi)
+
+        assertEquals(
+            """{"ok":true,"bounds":{"left":1,"top":2,"right":3,"bottom":4},"detail":"resolved @abc123"}""",
+            HelperJson.encodeToString(
+                ResolveTargetResponse.serializer(),
+                ResolveTargetResponse(
+                    bounds = BoundsDto(1, 2, 3, 4),
+                    detail = "resolved @abc123",
+                ),
+            ),
+        )
+        assertEquals(
+            """{"ok":true,"bounds":{"left":1,"top":2,"right":3,"bottom":4},"detail":"resolved Feed","warning":"ambiguous"}""",
+            HelperJson.encodeToString(
+                ResolveTargetResponse.serializer(),
+                ResolveTargetResponse(
+                    bounds = BoundsDto(1, 2, 3, 4),
+                    detail = "resolved Feed",
+                    warning = "ambiguous",
+                ),
+            ),
+        )
     }
 
     @Test

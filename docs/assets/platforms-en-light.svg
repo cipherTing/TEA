@@ -50,9 +50,9 @@
       <circle cx="24" cy="84" r="3" fill="#B86E11"/>
       <text x="36" y="88.5" fill="#23201D">macOS + Xcode Simulator (full test &amp; multi-step flow ready)</text>
       <circle cx="24" cy="109" r="3" fill="#B86E11"/>
-      <text x="36" y="113.5" fill="#635C54">Auto-downloads prebuilt Helper on first run — no local build</text>
+      <text x="36" y="113.5" fill="#635C54">Prebuilt Helper bundled in npm — zero extra download or build</text>
       <circle cx="24" cy="134" r="3" fill="#B86E11"/>
-      <text x="36" y="138.5" fill="#635C54">Supports @eN refs, multi-window occlusion, and crash logs</text>
+      <text x="36" y="138.5" fill="#635C54">Supports 6-char component refs, occlusion &amp; crash logs</text>
     </g>
 
     <rect x="18" y="150" width="458" height="24" rx="6" fill="#FFFBEB" stroke="#F59E0B" stroke-width="1.2"/>

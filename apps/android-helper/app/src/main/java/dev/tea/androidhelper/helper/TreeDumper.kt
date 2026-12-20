@@ -72,6 +72,10 @@ internal class UiNode(
     val offscreenDirection: String? = null,
     val visibleToUser: Boolean = true,
     val windowMeta: WindowMeta? = null,
+    val sourceWindowId: Int? = null,
+    val editable: Boolean = false,
+    var sourceNodeCopy: AccessibilityNodeInfo? = null,
+    var ref: String? = null,
 ) {
     val children: MutableList<UiNode> = mutableListOf()
 
@@ -106,6 +110,7 @@ object TreeDumper {
         includeSystem: Boolean = false,
         includeInvisible: Boolean = false,
         windowFilter: Set<String>? = null,
+        refRegistry: ElementRefRegistry<AccessibilityNodeInfo>? = null,
     ): String {
         val geometry = displayGeometry(service)
         val allWindows = try {
@@ -116,6 +121,7 @@ object TreeDumper {
         val selectedWindows = selectWindowsForInspection(allWindows, includeSystem)
         val screen = Rect(0, 0, geometry.width, geometry.height)
         val entries = mutableListOf<WindowDumpEntry>()
+        val collectCopies = refRegistry != null
         try {
             val rawMetas = ArrayList<WindowMeta>(selectedWindows.size)
             val clips = ArrayList<Rect>(selectedWindows.size)
@@ -146,6 +152,8 @@ object TreeDumper {
                         viewport = NodeViewport(root, clips[index]),
                         includeInvisible = includeInvisible,
                         windowMeta = meta,
+                        windowId = window.id,
+                        collectNodeCopies = collectCopies,
                     )
                     entries += WindowDumpEntry(meta = meta, root = uiRoot)
                 } finally {
@@ -155,83 +163,49 @@ object TreeDumper {
         } finally {
             allWindows.forEach(AccessibilityWindowInfo::recycleCompat)
         }
-        val finalEntries = if (entries.isNotEmpty()) {
-            entries
-        } else {
-            val active = runCatching { service.rootInActiveWindow }.getOrNull()
-            if (active == null) {
-                mutableListOf()
+        val finalEntries = try {
+            if (entries.isNotEmpty()) {
+                entries
             } else {
-                try {
-                    if (active.packageName != service.packageName) {
-                        val uiRoot = collectNode(
-                            node = active,
-                            viewport = NodeViewport(active, screen),
-                            includeInvisible = includeInvisible,
-                        )
-                        mutableListOf(WindowDumpEntry(meta = null, root = uiRoot))
-                    } else {
-                        mutableListOf()
+                val active = runCatching { service.rootInActiveWindow }.getOrNull()
+                if (active == null) {
+                    mutableListOf()
+                } else {
+                    try {
+                        if (active.packageName != service.packageName) {
+                            val uiRoot = collectNode(
+                                node = active,
+                                viewport = NodeViewport(active, screen),
+                                includeInvisible = includeInvisible,
+                                windowId = active.windowId.takeIf { it >= 0 },
+                                collectNodeCopies = collectCopies,
+                            )
+                            mutableListOf(WindowDumpEntry(meta = null, root = uiRoot))
+                        } else {
+                            mutableListOf()
+                        }
+                    } finally {
+                        active.recycleCompat()
                     }
-                } finally {
-                    active.recycleCompat()
                 }
             }
+        } catch (t: Throwable) {
+            recycleRemainingCopies(entries)
+            throw t
         }
-        return renderPreparedWindowEntries(
-            width = geometry.width,
-            height = geometry.height,
-            rotation = geometry.rotation,
-            entries = finalEntries,
-            includeInvisible = includeInvisible,
-            forceWindowHeaders = windowFilter != null,
-        )
-    }
-
-    /** Flat match-only snapshot using the same compact node lines; off-screen matches stay explicit. */
-    internal fun dumpMatches(
-        service: AccessibilityService,
-        matches: List<ElementMatch>,
-        width: Int,
-        height: Int,
-    ): String {
-        val nodes = matches.mapNotNull { match ->
-            if (match.node.packageName == service.packageName) {
-                null
-            } else {
-                toUiNode(match.node, match.viewport)
-            }
-        }
-        return formatMatches(
-            width = width,
-            height = height,
-            rotation = displayRotation(service),
-            matches = nodes,
-        )
-    }
-
-    internal fun formatMatches(
-        width: Int,
-        height: Int,
-        rotation: Int,
-        matches: List<UiNode>,
-    ): String {
-        val tags = computeTags(matches, includeChildren = false)
-        val out = StringBuilder(256)
-        out.append('[').append(width).append('x').append(height)
-            .append(" rotation=").append(rotation).append("]\n")
-        for (match in matches) {
-            writeCompactNode(
-                out = out,
-                node = match,
-                depth = 0,
-                tags = tags,
-                parentPackage = null,
-                includeInvisible = true,
-                includeChildren = false,
+        return try {
+            renderPreparedWindowEntries(
+                width = geometry.width,
+                height = geometry.height,
+                rotation = geometry.rotation,
+                entries = finalEntries,
+                includeInvisible = includeInvisible,
+                forceWindowHeaders = windowFilter != null,
+                refRegistry = refRegistry,
             )
+        } finally {
+            recycleRemainingCopies(finalEntries)
         }
-        return out.toString().trimEnd('\n')
     }
 
     internal fun renderPreparedTree(
@@ -257,6 +231,7 @@ object TreeDumper {
         entries: List<WindowDumpEntry>,
         includeInvisible: Boolean = false,
         forceWindowHeaders: Boolean = false,
+        refRegistry: ElementRefRegistry<AccessibilityNodeInfo>? = null,
     ): String {
         val activeRoots = mutableListOf<UiNode>()
         for (entry in entries) {
@@ -266,6 +241,9 @@ object TreeDumper {
             activeRoots.add(root)
         }
         deduplicateWindowRoots(activeRoots)
+        if (refRegistry != null) {
+            assignComponentRefs(activeRoots, refRegistry)
+        }
         val tags = computeTags(activeRoots)
         return formatCompactWindowEntries(
             width = width,
@@ -278,6 +256,51 @@ object TreeDumper {
         )
     }
 
+    private fun assignComponentRefs(
+        roots: List<UiNode>,
+        refRegistry: ElementRefRegistry<AccessibilityNodeInfo>,
+    ) {
+        fun visit(node: UiNode) {
+            val copy = node.sourceNodeCopy
+            if (copy != null && node.visibleToUser && !node.bounds.isEmpty && !node.isEffectivelyOffscreen) {
+                node.sourceNodeCopy = null
+                node.ref = refRegistry.register(
+                    windowId = node.sourceWindowId,
+                    nodeHashCode = copy.hashCode(),
+                    handle = copy,
+                    fingerprint = NodeSemanticFingerprint(
+                        className = node.fullClass,
+                        resourceId = node.resourceId,
+                        text = node.text,
+                        label = node.contentDesc,
+                        editable = node.editable,
+                    ),
+                )
+            }
+            for (child in node.children) {
+                visit(child)
+            }
+        }
+        for (root in roots) {
+            visit(root)
+        }
+    }
+
+    private fun recycleRemainingCopies(entries: List<WindowDumpEntry>) {
+        fun recycleTree(node: UiNode) {
+            node.sourceNodeCopy?.let {
+                node.sourceNodeCopy = null
+                it.recycleCompat()
+            }
+            for (child in node.children) {
+                recycleTree(child)
+            }
+        }
+        for (entry in entries) {
+            entry.root?.let(::recycleTree)
+        }
+    }
+
     // ----- acquisition -----
 
     private fun collectNode(
@@ -286,9 +309,25 @@ object TreeDumper {
         includeInvisible: Boolean,
         parentVisibleToUser: Boolean = true,
         windowMeta: WindowMeta? = null,
+        windowId: Int? = null,
+        collectNodeCopies: Boolean = false,
     ): UiNode {
         val effectiveVisibleToUser = parentVisibleToUser && node.isVisibleToUser
-        val ui = toUiNode(node, viewport, windowMeta, visibleToUser = effectiveVisibleToUser)
+        val shouldCopy = collectNodeCopies && effectiveVisibleToUser && !viewport.offscreen && !viewport.bounds.isEmpty
+        val nodeCopy = if (shouldCopy) {
+            @Suppress("DEPRECATION")
+            runCatching { AccessibilityNodeInfo.obtain(node) }.getOrNull()
+        } else {
+            null
+        }
+        val ui = toUiNode(
+            node = node,
+            viewport = viewport,
+            windowMeta = windowMeta,
+            visibleToUser = effectiveVisibleToUser,
+            sourceWindowId = windowId?.takeIf { it >= 0 } ?: node.windowId.takeIf { it >= 0 },
+            sourceNodeCopy = nodeCopy,
+        )
         if (!includeInvisible && viewport.childInheritedOffscreen) {
             return ui
         }
@@ -305,6 +344,8 @@ object TreeDumper {
                     viewport = childViewport,
                     includeInvisible = includeInvisible,
                     parentVisibleToUser = effectiveVisibleToUser,
+                    windowId = windowId,
+                    collectNodeCopies = collectNodeCopies,
                 ),
             )
         }
@@ -316,6 +357,8 @@ object TreeDumper {
         viewport: NodeViewport,
         windowMeta: WindowMeta? = null,
         visibleToUser: Boolean = node.isVisibleToUser,
+        sourceWindowId: Int? = null,
+        sourceNodeCopy: AccessibilityNodeInfo? = null,
     ): UiNode = UiNode(
         packageName = node.packageName?.toString(),
         fullClass = node.className?.toString().orEmpty().ifBlank { "android.view.View" },
@@ -340,6 +383,9 @@ object TreeDumper {
         offscreenDirection = viewport.offscreenDirection,
         visibleToUser = visibleToUser,
         windowMeta = windowMeta,
+        sourceWindowId = sourceWindowId,
+        editable = node.isEditable,
+        sourceNodeCopy = sourceNodeCopy,
     )
 
     internal fun buildWindowMeta(
@@ -396,6 +442,10 @@ object TreeDumper {
         for (child in node.children) {
             hoistSemanticEmpty(child)
             if (isSemanticEmpty(child)) {
+                child.sourceNodeCopy?.let {
+                    child.sourceNodeCopy = null
+                    it.recycleCompat()
+                }
                 kept.addAll(child.children)
             } else {
                 kept.add(child)
@@ -447,6 +497,10 @@ object TreeDumper {
             val key = ghostKeyOrNull(child)
             if (key != null && !seen.add(key)) {
                 deduplicateChildren(child, seen)
+                child.sourceNodeCopy?.let {
+                    child.sourceNodeCopy = null
+                    it.recycleCompat()
+                }
                 kept.addAll(child.children)
             } else {
                 deduplicateChildren(child, seen)
@@ -595,6 +649,9 @@ object TreeDumper {
             // Legacy 2-space indented `- ` format (retained behind USE_DEPTH_PREFIX_FORMAT).
             repeat(depth) { out.append("  ") }
             out.append("- ")
+        }
+        if (!node.ref.isNullOrEmpty()) {
+            out.append(node.ref).append(' ')
         }
         val tag = sanitizeTag(tags[node.fullClass] ?: shortClass(node.fullClass))
         out.append(tag)

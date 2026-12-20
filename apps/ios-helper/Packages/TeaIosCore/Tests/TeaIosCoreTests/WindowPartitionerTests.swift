@@ -215,7 +215,8 @@ final class WindowPartitionerTests: XCTestCase {
         let lines = tree.split(separator: "\n").map(String.init)
         XCTAssertEqual(lines[0], "[1179x2556 rotation=0]")
         XCTAssertEqual(lines[1], "[window id=w2001 type=app layer=1 bounds=[0,0][1179,2556] focused]")
-        XCTAssertEqual(lines[2], "d0 @e1 Window app-id=\"com.demo.chat\" [0,0][1179,2556]")
+        let expectedWinRef = ShortRefHash.encode(uid: windows[0].root.uid!)
+        XCTAssertEqual(lines[2], "d0 \(expectedWinRef) Window app-id=\"com.demo.chat\" [0,0][1179,2556]")
         XCTAssertFalse(tree.contains("d0 Application "))
         XCTAssertFalse(WindowPartitioner.hasVisibleKeyboard(in: windows, screenWidthPt: 393, screenHeightPt: 852))
     }
@@ -491,8 +492,10 @@ final class WindowPartitionerTests: XCTestCase {
             includeInvisible: false
         )
         XCTAssertTrue(formatted.tree.contains("[window id=w9090 type=system layer=100 bounds=[120,900][1059,1500] focused]"))
-        XCTAssertTrue(formatted.tree.contains("d0 @e1 Alert app-id=\"com.apple.springboard\" text=\"Allow Maps to use your location?\""))
-        XCTAssertTrue(formatted.tree.contains("d1 @e2 Button text=\"Allow Once\""))
+        let alertRef = ShortRefHash.encode(uid: tccAlert.root.uid!)
+        let btnRef = ShortRefHash.encode(uid: tccAlert.root.children[0].uid!)
+        XCTAssertTrue(formatted.tree.contains("d0 \(alertRef) Alert app-id=\"com.apple.springboard\" text=\"Allow Maps to use your location?\""))
+        XCTAssertTrue(formatted.tree.contains("d1 \(btnRef) Button text=\"Allow Once\""))
         XCTAssertTrue(formatted.tree.contains("[window id=w8080 type=system layer=80 bounds=[0,0][1179,2556] filtered]"))
         XCTAssertTrue(formatted.tree.contains("[window id=w2222 type=app layer=3 bounds=[0,0][1179,2556] filtered]"))
         XCTAssertTrue(formatted.tree.contains("[window id=w1111 type=app layer=1 bounds=[0,0][1179,2556] filtered]"))

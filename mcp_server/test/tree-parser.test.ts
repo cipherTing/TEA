@@ -327,10 +327,8 @@ describe("parseCompactTree", () => {
       "- RecyclerView [0,100][1080,2200]",
       '  - LinearLayout [0,100][1080,500]',
       '    - TextView text="Visible Item" [20,120][300,200]',
-      '    ... truncated (reason=depth nodes=120)',
       '  - LinearLayout [0,500][1080,900]',
       '    - TextView text="Second Group" [20,520][300,600]',
-      '... truncated (reason=nodes nodes=3000)',
       '- Button text="Outside" [0,2200][1080,2350]',
     ].join("\n");
 
@@ -403,13 +401,15 @@ describe("parseCompactTree", () => {
     expect(() => new vm.Script(WORKER_SOURCE, { filename: "worker-source.js" })).not.toThrow();
   });
 
-  it("runs parseTree in the sandbox realm so Array/Object/TypeError/EvalError instanceof checks succeed", async () => {
+  it("hydrates uiTree() snapshots in the sandbox realm so Array/Object/TypeError/EvalError instanceof checks succeed and removes global parseTree", async () => {
     const child = spawn(
       process.execPath,
       ["--no-warnings=ExperimentalWarning", "-e", WORKER_SOURCE],
       { stdio: ["ignore", "ignore", "pipe", "ipc"], env: {} },
     );
 
+    const sampleTree =
+      '[1080x2400 rotation=0]\n[window id=w1 type=app layer=1 bounds=[0,0][1080,2400] focused]\nd0 @rt0001 FrameLayout [0,0][1080,2400]\nd1 @hi0002 TextView text="Hi" id="greet" [10,20][110,80]';
     const outputs: string[] = [];
     const runResult = await new Promise<{ ok: boolean }>((resolve, reject) => {
       child.on("error", reject);
@@ -417,17 +417,23 @@ describe("parseCompactTree", () => {
         const msg = raw as Record<string, unknown>;
         if (msg.type === "ready") {
           const compiledJs = transpileUserCode(`
-            const parsed = parseTree('[1080x2400 rotation=0]\\n[window type=app layer=1 bounds=[0,0][1080,2400] focused]\\n- FrameLayout [0,0][1080,2400]\\n  - TextView text="Hi" [10,20][110,80]');
+            const parsed = await tea.uiTree();
             const win = parsed.windows[0];
             const root = parsed.roots[0];
-            const child = root.children[0];
-            let badInputTypeErr = false;
-            let badInputErr = false;
+            const node = root.children[0];
+            let badQueryTypeErr = false;
+            let badQueryErr = false;
             try {
-              parseTree(null as unknown as string);
+              parsed.find({ unknownKey: "x" } as unknown as { matchText?: string });
             } catch (err) {
-              badInputTypeErr = err instanceof TypeError;
-              badInputErr = err instanceof Error;
+              badQueryTypeErr = err instanceof TypeError;
+              badQueryErr = err instanceof Error;
+            }
+            let emptyQueryTypeErr = false;
+            try {
+              parsed.filter({} as { matchText?: string });
+            } catch (err) {
+              emptyQueryTypeErr = err instanceof TypeError;
             }
             let winPredTypeErr = false;
             let winPredErr = false;
@@ -445,9 +451,12 @@ describe("parseCompactTree", () => {
               evalErr = err instanceof EvalError;
               evalIsError = err instanceof Error;
             }
-            const winHits = win.filter((n) => n.tag === "TextView");
+            const winHits = win.filter({ matchType: "TextView" });
             const serialized = JSON.stringify(parsed);
             inspect(JSON.stringify({
+              hasGlobalParseTree: typeof (globalThis as { parseTree?: unknown }).parseTree !== "undefined",
+              hasTeaFindElements: typeof (tea as unknown as { findElements?: unknown }).findElements !== "undefined",
+              snapFrozen: Object.isFrozen(parsed),
               treeObj: parsed instanceof Object,
               rootsArr: parsed.roots instanceof Array,
               windowsArr: parsed.windows instanceof Array,
@@ -456,22 +465,40 @@ describe("parseCompactTree", () => {
               winHitsArr: winHits instanceof Array,
               winOwnsRoot: win.roots[0] === root,
               rootWinMatch: root.window === win,
-              childWinMatch: child.window === win,
-              winFindMatch: win.find((n) => n.text === "Hi") === child,
+              childWinMatch: node.window === win,
+              winFindMatch: win.find((n) => n.text === "Hi") === node,
+              queryFindMatch: parsed.find({ matchText: "hi", matchMode: "exact" }) === node,
+              byRefMatch: parsed.byRef("@hi0002") === node,
+              enumKeys: Object.keys(parsed).sort(),
               jsonCycleFree: !serialized.includes("[Circular]"),
               rootObj: root instanceof Object,
               childrenArr: root.children instanceof Array,
               clippedArr: root.clippedEdges instanceof Array,
               centerArr: root.bounds.center instanceof Array,
-              badInputTypeErr,
-              badInputErr,
+              badQueryTypeErr,
+              badQueryErr,
+              emptyQueryTypeErr,
               winPredTypeErr,
               winPredErr,
               evalErr,
               evalIsError,
             }));
           `);
-          child.send({ type: "run", runId: 1, compiledJs });
+          child.send({ type: "run", runId: 1, compiledJs, platform: "android" });
+          return;
+        }
+        if (msg.type === "rpc" && msg.method === "uiTree") {
+          child.send({
+            type: "rpc_result",
+            rpcId: msg.rpcId,
+            ok: true,
+            value: {
+              page: "com.demo/.Main",
+              tree: sampleTree,
+              savedPath: "runs/r1/trees/0001-uitree.txt",
+            },
+            treeWire: { platform: "android" },
+          });
           return;
         }
         if (msg.type === "output") {
@@ -488,6 +515,9 @@ describe("parseCompactTree", () => {
       expect(runResult.ok).toBe(true);
       expect(outputs).toHaveLength(1);
       expect(JSON.parse(outputs[0]!)).toEqual({
+        hasGlobalParseTree: false,
+        hasTeaFindElements: false,
+        snapFrozen: true,
         treeObj: true,
         rootsArr: true,
         windowsArr: true,
@@ -498,13 +528,17 @@ describe("parseCompactTree", () => {
         rootWinMatch: true,
         childWinMatch: true,
         winFindMatch: true,
+        queryFindMatch: true,
+        byRefMatch: true,
+        enumKeys: ["page", "savedPath", "tree"],
         jsonCycleFree: true,
         rootObj: true,
         childrenArr: true,
         clippedArr: true,
         centerArr: true,
-        badInputTypeErr: true,
-        badInputErr: true,
+        badQueryTypeErr: true,
+        badQueryErr: true,
+        emptyQueryTypeErr: true,
         winPredTypeErr: true,
         winPredErr: true,
         evalErr: true,
@@ -515,7 +549,7 @@ describe("parseCompactTree", () => {
     }
   }, 15_000);
 
-  it("runs global parseTree, setTimeout/clearTimeout, openUrl/paste/pressKey RPCs, and CUA-aligned inspect/console streaming inside the isolated worker", async () => {
+  it("hydrates uiTree() with pure diff(base), setTimeout/clearTimeout, openUrl/setClipboard/pressKey RPCs, and CUA-aligned inspect/console streaming inside the isolated worker", async () => {
     const child = spawn(
       process.execPath,
       ["--no-warnings=ExperimentalWarning", "-e", WORKER_SOURCE],
@@ -528,16 +562,20 @@ describe("parseCompactTree", () => {
       text: string;
       images: Array<{ id: string; num: number; relPath: string }>;
     }> = [];
+    const fullDiffTree =
+      '[1080x2400 rotation=0]\nd0 @rt0001 FrameLayout [0,0][1080,2400]\nd1 @py0002 TextView text="Pay" clickable [10,20][110,80]';
     const runResult = await new Promise<{ ok: boolean }>((resolve, reject) => {
       child.on("error", reject);
       child.on("message", (raw: unknown) => {
         const msg = raw as Record<string, unknown>;
         if (msg.type === "ready") {
           const compiledJs = transpileUserCode(`
-            const parsed = parseTree({
-              tree: '[1080x2400 rotation=0]\\n- FrameLayout [0,0][1080,2400]\\n  - TextView text="Pay" clickable [10,20][110,80]',
-            });
+            const parsed = await tea.uiTree();
             const pay = parsed.find((n) => n.clickable);
+            const selfDiff = parsed.diff(parsed);
+            if (selfDiff !== "[diff unchanged]") {
+              throw new Error("Expected unchanged diff, got: " + selfDiff);
+            }
             let cancelledFired = false;
             const cancelledId = setTimeout(() => { cancelledFired = true; }, 15);
             clearTimeout(cancelledId);
@@ -554,7 +592,7 @@ describe("parseCompactTree", () => {
             } catch (err) {
               nonFnThrew = err instanceof TypeError;
             }
-            console.log("frozen", Object.isFrozen(tea), Object.isFrozen(console), typeof (tea as unknown as { parseTree?: unknown }).parseTree, typeof (tea as unknown as { readTimeline?: unknown }).readTimeline);
+            console.log("frozen", Object.isFrozen(tea), Object.isFrozen(console), typeof (tea as unknown as { findElements?: unknown }).findElements, typeof (tea as unknown as { readTimeline?: unknown }).readTimeline);
             console.log();
             console.info("payCenter", pay?.bounds?.center);
             console.debug("dbg", 1);
@@ -570,17 +608,31 @@ describe("parseCompactTree", () => {
             inspect({ copy: { ...shot }, forged: { __teaImageId: "fake" } });
             await tea.fastFindByImage(shot, "Pay");
             await tea.fastFindByImage({ shot, target: "Pay" });
-            console.log(JSON.parse(JSON.stringify(parsed)).roots[0].children[0].text);
+            console.log(parsed.byRef("@py0002")?.text);
             console.log("timerChecks", fired, cancelledFired, nonFnThrew);
             await tea.openUrl("https://example.com");
             await tea.setClipboard("hello");
             await tea.pressKey("backspace", { count: 3 });
           `);
-          child.send({ type: "run", runId: 1, compiledJs });
+          child.send({ type: "run", runId: 1, compiledJs, platform: "android" });
           return;
         }
         if (msg.type === "rpc") {
           rpcs.push({ method: String(msg.method), args: msg.args as unknown[] });
+          if (msg.method === "uiTree") {
+            child.send({
+              type: "rpc_result",
+              rpcId: msg.rpcId,
+              ok: true,
+              value: {
+                page: "com.demo/.Main",
+                tree: fullDiffTree,
+                savedPath: "runs/r1/trees/0002-uitree.txt",
+              },
+              treeWire: { platform: "android" },
+            });
+            return;
+          }
           if (msg.method === "screenshot") {
             child.send({
               type: "rpc_result",
@@ -616,6 +668,7 @@ describe("parseCompactTree", () => {
     try {
       expect(runResult.ok).toBe(true);
       expect(rpcs.map((r) => r.method)).toEqual([
+        "uiTree",
         "screenshot",
         "fastFindByImage",
         "fastFindByImage",
@@ -623,13 +676,13 @@ describe("parseCompactTree", () => {
         "setClipboard",
         "pressKey",
       ]);
-      expect((rpcs[1]!.args[0] as { __teaImageId?: string }).__teaImageId).toBe("img-1");
-      expect("page" in (rpcs[1]!.args[0] as Record<string, unknown>)).toBe(false);
-      expect("app" in (rpcs[1]!.args[0] as Record<string, unknown>)).toBe(false);
-      expect(((rpcs[2]!.args[0] as { shot?: { __teaImageId?: string } }).shot)?.__teaImageId).toBe("img-1");
-      expect(rpcs[3]).toEqual({ method: "openUrl", args: ["https://example.com"] });
-      expect(rpcs[4]).toEqual({ method: "setClipboard", args: ["hello"] });
-      expect(rpcs[5]).toEqual({ method: "pressKey", args: ["backspace", { count: 3 }] });
+      expect((rpcs[2]!.args[0] as { __teaImageId?: string }).__teaImageId).toBe("img-1");
+      expect("page" in (rpcs[2]!.args[0] as Record<string, unknown>)).toBe(false);
+      expect("app" in (rpcs[2]!.args[0] as Record<string, unknown>)).toBe(false);
+      expect(((rpcs[3]!.args[0] as { shot?: { __teaImageId?: string } }).shot)?.__teaImageId).toBe("img-1");
+      expect(rpcs[4]).toEqual({ method: "openUrl", args: ["https://example.com"] });
+      expect(rpcs[5]).toEqual({ method: "setClipboard", args: ["hello"] });
+      expect(rpcs[6]).toEqual({ method: "pressKey", args: ["backspace", { count: 3 }] });
       const lines = outputs.map((o) => o.text);
       expect(lines[0]).toBe("frozen true true undefined undefined");
       expect(lines[1]).toContain("payCenter");
@@ -792,7 +845,6 @@ describe("parseCompactTree", () => {
       '  - Button text="Wi-Fi" id="wifi_cell" selected [60,300][1119,420]',
       '  - Switch text="Airplane Mode" value="1" checked [60,440][1119,540]',
       '  - SecureTextField hint="Passcode" focused password disabled [60,560][1119,660]',
-      "... truncated (reason=nodes nodes=4000)",
     ].join("\n");
 
     const parsed = parseCompactTree(
@@ -852,26 +904,26 @@ describe("parseCompactTree", () => {
     expect("ref" in tv).toBe(false);
   });
 
-  it("parses optional leading @eN short refs without altering tag or other fields and omits ref when absent", () => {
+  it("parses optional leading 6-8 char base36 short refs without altering tag or other fields and rejects legacy @eN", () => {
     const iosRefTree = [
       "[1206x2622 rotation=0]",
-      '- @e1 Application app-id="com.example.App" [0,0][1206,2622]',
-      '  - @e9 Link text="Diamonds" id="wallet_diamonds" [798,315][1011,375]',
+      '- @a00001 Application app-id="com.example.App" [0,0][1206,2622]',
+      '  - @7k2mpq Link text="Diamonds" id="wallet_diamonds" [798,315][1011,375]',
       '  - StaticText text="NoUidNode" [40,400][300,450]',
-      '  - @e102 Button label="Buy" disabled [100,500][500,600]',
-      '  - @e0 InvalidZeroRef text="KeepTag" [0,0][10,10]',
+      '  - @z9y8x7w Button label="Buy" disabled [100,500][500,600]',
+      '  - @e1 LegacyRef text="KeepTag" [0,0][10,10]',
     ].join("\n");
 
     const parsed = parseCompactTree(iosRefTree, { platform: "ios" });
     expect(parsed.roots).toHaveLength(1);
     const app = parsed.roots[0]!;
-    expect(app.ref).toBe("@e1");
+    expect(app.ref).toBe("@a00001");
     expect(app.tag).toBe("Application");
     expect(app.appId).toBe("com.example.App");
     expect(app.children).toHaveLength(4);
 
-    const [link, noUid, btn, badZero] = app.children;
-    expect(link!.ref).toBe("@e9");
+    const [link, noUid, btn, badLegacy] = app.children;
+    expect(link!.ref).toBe("@7k2mpq");
     expect(link!.tag).toBe("Link");
     expect(link!.text).toBe("Diamonds");
     expect(link!.id).toBe("wallet_diamonds");
@@ -890,35 +942,35 @@ describe("parseCompactTree", () => {
     expect(noUid!.tag).toBe("StaticText");
     expect(noUid!.text).toBe("NoUidNode");
 
-    expect(btn!.ref).toBe("@e102");
+    expect(btn!.ref).toBe("@z9y8x7w");
     expect(btn!.tag).toBe("Button");
     expect(btn!.label).toBe("Buy");
     expect(btn!.disabled).toBe(true);
 
-    // @e0 is not a positive-integer ref, so it stays as tag and ref is omitted
-    expect("ref" in badZero!).toBe(false);
-    expect(badZero!.tag).toBe("@e0");
+    // Legacy @e1 is not a 6-8 char base36 ref, so it stays as tag and ref is omitted
+    expect("ref" in badLegacy!).toBe(false);
+    expect(badLegacy!.tag).toBe("@e1");
   });
 
   it("parses multiple Z-ordered iOS [window type=app layer=N] and [window type=system] blocks cleanly", () => {
     const multiWindowIosTree = [
       "[1179x2556 rotation=0]",
       "[window type=system layer=100 bounds=[0,0][1179,2556] focused]",
-      '- @e1 Application app-id="com.apple.springboard" [0,0][1179,2556]',
-      '  - @e2 Alert text="Allow Notifications" [120,900][1059,1500]',
-      '    - @e3 Button text="Allow" [600,1360][1020,1480]',
+      '- @ref001 Application app-id="com.apple.springboard" [0,0][1179,2556]',
+      '  - @ref002 Alert text="Allow Notifications" [120,900][1059,1500]',
+      '    - @ref003 Button text="Allow" [600,1360][1020,1480]',
       "[window type=app layer=2 bounds=[0,1650][1179,2556]]",
-      '- @e4 Application app-id="com.example.App" [0,0][1179,2556]',
-      '  - @e5 Keyboard [0,1650][1179,2556]',
-      '    - @e6 Key label="A" [10,1700][120,1850]',
+      '- @ref004 Application app-id="com.example.App" [0,0][1179,2556]',
+      '  - @ref005 Keyboard [0,1650][1179,2556]',
+      '    - @ref006 Key label="A" [10,1700][120,1850]',
       "[window type=app layer=1 bounds=[0,0][1179,2556]]",
-      '- @e7 Application app-id="com.example.App" [0,0][1179,2556]',
-      '  - @e8 StaticText text="Voice Room Overlay" [40,200][500,280]',
-      '  - @e9 Button text="Close Room" [900,200][1140,280]',
+      '- @ref007 Application app-id="com.example.App" [0,0][1179,2556]',
+      '  - @ref008 StaticText text="Voice Room Overlay" [40,200][500,280]',
+      '  - @ref009 Button text="Close Room" [900,200][1140,280]',
       "[window type=app layer=0 bounds=[0,0][1179,2556] focused]",
-      '- @e10 Application app-id="com.example.App" [0,0][1179,2556]',
-      '  - @e11 StaticText text="Home Feed" [40,120][400,200]',
-      '  - @e12 Button text="Allow" [100,2100][400,2220]',
+      '- @ref010 Application app-id="com.example.App" [0,0][1179,2556]',
+      '  - @ref011 StaticText text="Home Feed" [40,120][400,200]',
+      '  - @ref012 Button text="Allow" [100,2100][400,2220]',
     ].join("\n");
 
     const parsed = parseCompactTree(multiWindowIosTree, { platform: "ios" });
@@ -948,18 +1000,18 @@ describe("parseCompactTree", () => {
       expect(root.parent).toBeNull();
       expect(root.depth).toBe(0);
     }
-    expect(parsed.roots[0]!.ref).toBe("@e1");
-    expect(parsed.roots[1]!.ref).toBe("@e4");
-    expect(parsed.roots[2]!.ref).toBe("@e7");
-    expect(parsed.roots[3]!.ref).toBe("@e10");
+    expect(parsed.roots[0]!.ref).toBe("@ref001");
+    expect(parsed.roots[1]!.ref).toBe("@ref004");
+    expect(parsed.roots[2]!.ref).toBe("@ref007");
+    expect(parsed.roots[3]!.ref).toBe("@ref010");
 
     // Pre-order DFS across roots respects descending Z-order (system alert button before underlying app button)
     const allowButtons = parsed.filter((n) => n.tag === "Button" && n.text === "Allow");
-    expect(allowButtons.map((n) => n.ref)).toEqual(["@e3", "@e12"]);
-    expect(parsed.find((n) => n.tag === "Button" && n.text === "Allow")?.ref).toBe("@e3");
-    expect(parsed.find((n) => n.tag === "Key" && n.label === "A")?.ref).toBe("@e6");
-    expect(parsed.find((n) => n.text === "Voice Room Overlay")?.parent?.ref).toBe("@e7");
-    expect(parsed.find((n) => n.text === "Home Feed")?.parent?.ref).toBe("@e10");
+    expect(allowButtons.map((n) => n.ref)).toEqual(["@ref003", "@ref012"]);
+    expect(parsed.find((n) => n.tag === "Button" && n.text === "Allow")?.ref).toBe("@ref003");
+    expect(parsed.find((n) => n.tag === "Key" && n.label === "A")?.ref).toBe("@ref006");
+    expect(parsed.find((n) => n.text === "Voice Room Overlay")?.parent?.ref).toBe("@ref007");
+    expect(parsed.find((n) => n.text === "Home Feed")?.parent?.ref).toBe("@ref010");
 
     // Window ownership: each window owns its roots, every descendant points back via non-enumerable .window,
     // and win.find() / win.filter() scope DFS strictly to that window.
@@ -969,17 +1021,17 @@ describe("parseCompactTree", () => {
     expect(overlayWin!.roots).toEqual([parsed.roots[2]]);
     expect(appWin!.roots).toEqual([parsed.roots[3]]);
 
-    expect(sysWin!.find((n) => n.tag === "Button" && n.text === "Allow")?.ref).toBe("@e3");
-    expect(appWin!.find((n) => n.tag === "Button" && n.text === "Allow")?.ref).toBe("@e12");
+    expect(sysWin!.find((n) => n.tag === "Button" && n.text === "Allow")?.ref).toBe("@ref003");
+    expect(appWin!.find((n) => n.tag === "Button" && n.text === "Allow")?.ref).toBe("@ref012");
     expect(overlayWin!.find((n) => n.tag === "Button" && n.text === "Allow")).toBeNull();
-    expect(overlayWin!.filter((n) => n.tag === "Button").map((n) => n.ref)).toEqual(["@e9"]);
-    expect(kbWin!.find((n) => n.tag === "Key")?.ref).toBe("@e6");
-    expect(kbWin!.filter((n) => Boolean(n.ref)).map((n) => n.ref)).toEqual(["@e4", "@e5", "@e6"]);
+    expect(overlayWin!.filter((n) => n.tag === "Button").map((n) => n.ref)).toEqual(["@ref009"]);
+    expect(kbWin!.find((n) => n.tag === "Key")?.ref).toBe("@ref006");
+    expect(kbWin!.filter((n) => Boolean(n.ref)).map((n) => n.ref)).toEqual(["@ref004", "@ref005", "@ref006"]);
 
     expect(allowButtons[0]!.window).toBe(sysWin);
     expect(allowButtons[1]!.window).toBe(appWin);
-    expect(parsed.find((n) => n.ref === "@e6")?.window).toBe(kbWin);
-    expect(parsed.find((n) => n.ref === "@e9")?.window).toBe(overlayWin);
+    expect(parsed.find((n) => n.ref === "@ref006")?.window).toBe(kbWin);
+    expect(parsed.find((n) => n.ref === "@ref009")?.window).toBe(overlayWin);
     expect(Object.keys(allowButtons[0]!)).not.toContain("window");
     expect(Object.getOwnPropertyDescriptor(allowButtons[0]!, "window")?.enumerable).toBe(false);
 
@@ -1061,8 +1113,8 @@ describe("parseCompactTree", () => {
     const iosSingleWindow = [
       "[1206x2622 rotation=0]",
       "[window id=w37384442 type=app layer=1 bounds=[0,0][1206,2622] focused]",
-      '- @e1 Window app-id="com.apple.Preferences" [0,0][1206,2622]',
-      '  - @e2 StaticText text="Settings" [60,200][400,280]',
+      '- @win001 Window app-id="com.apple.Preferences" [0,0][1206,2622]',
+      '  - @txt002 StaticText text="Settings" [60,200][400,280]',
     ].join("\n");
     const singleParsed = parseCompactTree(
       { app: "com.apple.Preferences", tree: iosSingleWindow },
@@ -1077,19 +1129,19 @@ describe("parseCompactTree", () => {
     expect(singleWin.filtered).toBe(false);
     expect(singleWin.roots).toHaveLength(1);
     expect(singleWin.roots[0]!.tag).toBe("Window");
-    expect(singleWin.roots[0]!.ref).toBe("@e1");
+    expect(singleWin.roots[0]!.ref).toBe("@win001");
     expect(singleWin.roots[0]!.window).toBe(singleWin);
-    expect(singleWin.find((n) => n.text === "Settings")?.ref).toBe("@e2");
+    expect(singleWin.find((n) => n.text === "Settings")?.ref).toBe("@txt002");
 
     // 2. iOS filtered multi-window tree with expanded system alert, expanded target window, and filtered placeholders (including fallback suffix IDs)
     const iosFiltered = [
       "[1206x2622 rotation=0]",
       "[window id=w9001 type=system layer=100 bounds=[0,0][1206,2622] focused]",
-      '- @e1 Window app-id="com.apple.springboard" [0,0][1206,2622]',
-      '  - @e2 Button text="Allow Once" [100,1500][1106,1620]',
+      '- @sys001 Window app-id="com.apple.springboard" [0,0][1206,2622]',
+      '  - @sys002 Button text="Allow Once" [100,1500][1106,1620]',
       "[window id=w37384442 type=app layer=3 bounds=[0,0][1206,2622] focused]",
-      '- @e3 Window app-id="com.example.demo" [0,0][1206,2622]',
-      '  - @e4 Button text="Gift" [900,2300][1050,2450]',
+      '- @app003 Window app-id="com.example.demo" [0,0][1206,2622]',
+      '  - @app004 Button text="Gift" [900,2300][1050,2450]',
       "[window id=w3534077207 type=app layer=1 bounds=[0,0][1206,2622] filtered]",
       "[window id=w0_2 type=app layer=2 bounds=[0,1700][1206,2622] filtered]",
     ].join("\n");
@@ -1195,25 +1247,41 @@ describe("parseCompactTree", () => {
     const iosDepth = [
       "[1206x2622 rotation=0]",
       "[window id=w9001 type=system layer=100 bounds=[120,900][1059,1500] focused]",
-      'd0 @e1 Alert app-id="com.apple.springboard" text="Allow?" [120,900][1059,1500]',
-      'd1 @e2 Button text="OK" [600,1320][1020,1452]',
+      'd0 @alr001 Alert app-id="com.apple.springboard" text="Allow?" [120,900][1059,1500]',
+      'd1 @btn002 Button text="OK" [600,1320][1020,1452]',
       "[window id=w37384442 type=app layer=3 bounds=[0,0][1206,2622] focused]",
-      'd0 @e3 Window app-id="com.demo.app" [0,0][1206,2622]',
-      'd1 @e4 Link text="Diamonds" id="diamond_icon@3x.png" [798,315][1011,375]',
+      'd0 @win003 Window app-id="com.demo.app" [0,0][1206,2622]',
+      'd1 @lnk004 Link text="Diamonds" id="diamond_icon@3x.png" [798,315][1011,375]',
       "[window id=w3534077207 type=app layer=1 bounds=[0,0][1206,2622] filtered]",
     ].join("\n");
     const parsedIos = parseCompactTree(iosDepth, { platform: "ios" });
     expect(parsedIos.windows).toHaveLength(3);
     expect(parsedIos.windows[2]!.filtered).toBe(true);
     const okBtn = parsedIos.find((n) => n.text === "OK");
-    expect(okBtn?.ref).toBe("@e2");
+    expect(okBtn?.ref).toBe("@btn002");
     expect(okBtn?.depth).toBe(1);
-    expect(okBtn?.parent?.ref).toBe("@e1");
+    expect(okBtn?.parent?.ref).toBe("@alr001");
     expect(okBtn?.window?.id).toBe("w9001");
     const diamonds = parsedIos.find((n) => n.text === "Diamonds");
-    expect(diamonds?.ref).toBe("@e4");
+    expect(diamonds?.ref).toBe("@lnk004");
     expect(diamonds?.depth).toBe(1);
-    expect(diamonds?.parent?.ref).toBe("@e3");
+    expect(diamonds?.parent?.ref).toBe("@win003");
     expect(diamonds?.window?.id).toBe("w37384442");
+
+    // Structured UiNodeQuery + byRef across tree/window/node
+    expect(parsedIos.find({ matchText: "diamonds", matchMode: "exact" })?.ref).toBe("@lnk004");
+    expect(parsedIos.filter({ matchType: "Link", matchId: "diamond_icon" }).map((n) => n.ref)).toEqual(["@lnk004"]);
+    expect(parsedIos.some({ matchText: "^ok$", matchMode: "regex", visible: true })).toBe(true);
+    expect(parsedIos.every({ visible: true })).toBe(true);
+    expect(parsedIos.byRef("@btn002")?.text).toBe("OK");
+    expect(parsedIos.byRef("btn002")).toBeNull();
+    expect(parsedIos.windows[0]!.byRef("@btn002")?.text).toBe("OK");
+    expect(parsedIos.windows[1]!.byRef("@btn002")).toBeNull();
+    expect(parsedIos.find({ matchText: "Diamonds" })?.byRef("@lnk004")?.tag).toBe("Link");
+    expect(() => parsedIos.find({} as { matchText?: string })).toThrow(TypeError);
+    expect(() => parsedIos.find({ matchMode: "glob" as "exact", matchText: "OK" })).toThrow(TypeError);
+    expect(() => parsedIos.find({ unknownField: "x" } as { matchText?: string })).toThrow(TypeError);
+    expect(() => parsedIos.find({ matchText: "   " })).toThrow(TypeError);
+    expect(() => parsedIos.find({ matchText: "[", matchMode: "regex" })).toThrow(TypeError);
   });
 });

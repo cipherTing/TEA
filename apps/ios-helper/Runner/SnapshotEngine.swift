@@ -15,15 +15,8 @@ internal func isFiniteRect(_ rect: CGRect) -> Bool {
 @MainActor
 internal final class SnapshotEngine {
     internal struct ConversionState {
-        var nodeCount: Int = 0
-        var truncation: TreeTruncationInfo? = nil
+        var timedOut: Bool = false
         var axElementsByUid: [String: AnyObject] = [:]
-
-        mutating func recordTruncation(reason: String) {
-            if truncation == nil {
-                truncation = TreeTruncationInfo(reason: reason, nodeCount: nodeCount)
-            }
-        }
     }
 
     init() {}
@@ -36,19 +29,13 @@ internal final class SnapshotEngine {
         parentWindowContextID: Int64? = nil,
         parentOwnerPid: Int32? = nil
     ) -> IosUiNode? {
-        if depth > SnapshotPolicy.maxTreeDepth {
-            state.recordTruncation(reason: "depth")
-            return nil
-        }
-        if state.nodeCount >= SnapshotPolicy.maxTreeNodes {
-            state.recordTruncation(reason: "nodes")
+        if depth > SnapshotPolicy.wdaCycleGuardMaxDepth {
             return nil
         }
         if Date() >= deadline {
-            state.recordTruncation(reason: "timeout")
+            state.timedOut = true
             return nil
         }
-        state.nodeCount += 1
 
         let rawFrame = snapshot.frame
         let frameFinite = isFiniteRect(rawFrame)
@@ -78,10 +65,10 @@ internal final class SnapshotEngine {
 
         var children: [IosUiNode] = []
         let rawChildren = snapshot.children
-        if depth < SnapshotPolicy.maxTreeDepth {
+        if depth < SnapshotPolicy.wdaCycleGuardMaxDepth {
             children.reserveCapacity(rawChildren.count)
-            // Traverse top-to-bottom under shared node/time budget so truncation sacrifices occluded
-            // background windows first, then restore back-to-front order for WindowPartitioner.
+            // Traverse top-to-bottom so deadline checks prioritize foreground windows first,
+            // then restore back-to-front order for WindowPartitioner.
             let traverseWindowsTopDown = depth == 0 &&
                 typeName == "Application" &&
                 rawChildren.count > 1 &&
@@ -90,12 +77,8 @@ internal final class SnapshotEngine {
                 ? Array(rawChildren.reversed())
                 : rawChildren
             for child in orderedChildren {
-                if state.nodeCount >= SnapshotPolicy.maxTreeNodes {
-                    state.recordTruncation(reason: "nodes")
-                    break
-                }
                 if Date() >= deadline {
-                    state.recordTruncation(reason: "timeout")
+                    state.timedOut = true
                     break
                 }
                 if let convertedChild = convertSnapshot(
@@ -112,8 +95,6 @@ internal final class SnapshotEngine {
             if traverseWindowsTopDown {
                 children.reverse()
             }
-        } else if !rawChildren.isEmpty {
-            state.recordTruncation(reason: "depth")
         }
 
         let hasArea = frameFinite && rawFrame.size.width > 0 && rawFrame.size.height > 0

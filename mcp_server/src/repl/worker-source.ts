@@ -1,3 +1,4 @@
+import { TEA_WORKER_MAP_METHODS, TEA_WORKER_TOP_METHODS } from "../protocol/schemas.js";
 import { TREE_PARSER_JS_SOURCE } from "../tree-parser.js";
 
 /**
@@ -101,8 +102,46 @@ function safeString(v) {
   }
 }
 
+function findNonFiniteNumber(value, fieldPath, seen) {
+  if (typeof value === "number") return Number.isFinite(value) ? null : { value: String(value), path: fieldPath };
+  if (!value || typeof value !== "object") return null;
+  if (screenshotRegistry.has(value)) return null;
+  if (seen.has(value)) return null;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      const bad = findNonFiniteNumber(value[i], fieldPath + "[" + i + "]", seen);
+      if (bad !== null) return bad;
+    }
+    return null;
+  }
+  const keys = Object.keys(value);
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i];
+    const nextPath = fieldPath ? fieldPath + "." + k : k;
+    const bad = findNonFiniteNumber(value[k], nextPath, seen);
+    if (bad !== null) return bad;
+  }
+  return null;
+}
+
 function rpcCall(method, args) {
   return new Promise((resolve, reject) => {
+    const encoded = encodeRpcArgs(args);
+    let badNum = null;
+    for (let i = 0; i < encoded.length; i += 1) {
+      const arg = encoded[i];
+      const base = Array.isArray(arg) ? "[" + i + "]" : "";
+      badNum = findNonFiniteNumber(arg, base, new WeakSet());
+      if (badNum !== null) break;
+    }
+    if (badNum !== null) {
+      const loc = badNum.path ? badNum.path + ": " : "";
+      const err = new SandboxTypeError("[invalid_argument] op=" + method + " | detail: " + method + ": " + loc + "Non-finite number (" + badNum.value + ") is not allowed. | next: Call \u0060tea_get_api_reference\u0060 for exact parameter names and bounds, then fix and retry.");
+      err.code = "invalid_argument";
+      reject(err);
+      return;
+    }
     if (!process.connected) {
       reject(new SandboxError("REPL IPC channel closed"));
       return;
@@ -110,7 +149,7 @@ function rpcCall(method, args) {
     const rpcId = nextRpcId++;
     pendingRpc.set(rpcId, { resolve, reject });
     try {
-      process.send({ type: "rpc", rpcId, method, args: encodeRpcArgs(args) });
+      process.send({ type: "rpc", rpcId, method, args: encoded });
     } catch (sendErr) {
       pendingRpc.delete(rpcId);
       reject(new SandboxError(safeString(sendErr)));
@@ -118,8 +157,39 @@ function rpcCall(method, args) {
   });
 }
 
-const parseCompactTree = vm.runInContext(
-  "(function(){\n" + ${JSON.stringify(TREE_PARSER_JS_SOURCE)} + "\nreturn parseCompactTree;\n})()",
+const createUiTreeSnapshot = vm.runInContext(
+  "(function(){\n" +
+    ${JSON.stringify(TREE_PARSER_JS_SOURCE)} +
+    "const snapshotState = new WeakMap();\n" +
+    "function getParsed(snap) {\n" +
+    "  const st = snapshotState.get(snap);\n" +
+    "  if (!st.parsed) {\n" +
+    "    st.parsed = parseCompactTree(snap, st.platform ? { platform: st.platform } : undefined);\n" +
+    "  }\n" +
+    "  return st.parsed;\n" +
+    "}\n" +
+    "function UiTreeSnapshot(fields, platform) {\n" +
+    "  Object.assign(this, fields);\n" +
+    "  snapshotState.set(this, { platform, parsed: null });\n" +
+    "  Object.freeze(this);\n" +
+    "}\n" +
+    "UiTreeSnapshot.prototype.find = function find(matcher) { return getParsed(this).find(matcher); };\n" +
+    "UiTreeSnapshot.prototype.filter = function filter(matcher) { return getParsed(this).filter(matcher); };\n" +
+    "UiTreeSnapshot.prototype.some = function some(matcher) { return getParsed(this).some(matcher); };\n" +
+    "UiTreeSnapshot.prototype.every = function every(matcher) { return getParsed(this).every(matcher); };\n" +
+    "UiTreeSnapshot.prototype.byRef = function byRef(ref) { return getParsed(this).byRef(ref); };\n" +
+    "UiTreeSnapshot.prototype.diff = function diff(base) { return parseCompactTree.diff(base, this); };\n" +
+    "for (const prop of ['width', 'height', 'rotation', 'windows', 'roots']) {\n" +
+    "  Object.defineProperty(UiTreeSnapshot.prototype, prop, {\n" +
+    "    enumerable: false,\n" +
+    "    configurable: true,\n" +
+    "    get: function () { return getParsed(this)[prop]; },\n" +
+    "  });\n" +
+    "}\n" +
+    "return function createUiTreeSnapshot(fields, platform) {\n" +
+    "  return new UiTreeSnapshot(fields, platform);\n" +
+    "};\n" +
+    "})()",
   context,
 );
 
@@ -130,38 +200,9 @@ function normalizeWorkerPlatform(raw) {
   return null;
 }
 
-function sandboxParseTree(input, opts) {
-  if (opts !== undefined) {
-    return parseCompactTree(input, opts);
-  }
-  const activePlatform = currentRun && normalizeWorkerPlatform(currentRun.platform);
-  if (activePlatform !== null) {
-    return parseCompactTree(input, { platform: activePlatform });
-  }
-  return parseCompactTree(input);
-}
-
 function makeTeaNamespace() {
-  const topMethods = [
-    "getCapabilities",
-    "listApps",
-    "openApp",
-    "closeApp",
-    "openUrl",
-    "isAccessibilityReady",
-    "uiTree",
-    "findElements",
-    "screenshot",
-    "click",
-    "typeText",
-    "setClipboard",
-    "scroll",
-    "swipe",
-    "pressKey",
-    "fastFindByImage",
-    "waitTransient",
-  ];
-  const mapMethods = ["overview", "inspect", "route"];
+  const topMethods = ${JSON.stringify(TEA_WORKER_TOP_METHODS)};
+  const mapMethods = ${JSON.stringify(TEA_WORKER_MAP_METHODS)};
   const api = Object.create(null);
   for (const m of topMethods) {
     api[m] = function (...args) {
@@ -291,12 +332,6 @@ Object.defineProperty(sandbox, "inspect", {
   configurable: false,
   enumerable: true,
 });
-Object.defineProperty(sandbox, "parseTree", {
-  value: sandboxParseTree,
-  writable: false,
-  configurable: false,
-  enumerable: true,
-});
 Object.defineProperty(sandbox, "setTimeout", {
   value: sandboxSetTimeout,
   writable: false,
@@ -404,6 +439,13 @@ process.on("message", (msg) => {
           relPath: String(msg.imageWire.relPath),
         });
         entry.resolve(handle);
+      } else if (msg.treeWire && msg.value && typeof msg.value === "object") {
+        entry.resolve(
+          createUiTreeSnapshot(
+            msg.value,
+            normalizeWorkerPlatform(msg.treeWire.platform),
+          ),
+        );
       } else {
         entry.resolve(msg.value);
       }

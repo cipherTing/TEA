@@ -50,6 +50,9 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign, readonly) CGRect frame;
 @property (nonatomic, assign, readonly) pid_t pid;
 @property (nonatomic, assign, readonly) int64_t windowContextID;
+@property (nonatomic, copy, readonly, nullable) NSString *elementTypeName;
+@property (nonatomic, copy, readonly, nullable) NSString *label;
+@property (nonatomic, copy, readonly, nullable) NSString *identifier;
 
 + (instancetype)invalidProbe;
 - (instancetype)initWithValid:(BOOL)valid
@@ -59,7 +62,10 @@ NS_ASSUME_NONNULL_BEGIN
                  visiblePoint:(CGPoint)visiblePoint
                         frame:(CGRect)frame
                           pid:(pid_t)pid
-              windowContextID:(int64_t)windowContextID NS_DESIGNATED_INITIALIZER;
+              windowContextID:(int64_t)windowContextID
+              elementTypeName:(nullable NSString *)elementTypeName
+                        label:(nullable NSString *)label
+                   identifier:(nullable NSString *)identifier NS_DESIGNATED_INITIALIZER;
 - (instancetype)init NS_UNAVAILABLE;
 
 @end
@@ -165,8 +171,7 @@ typedef TEAWDAHttpResponse * _Nonnull (^TEAWDAHttpRouteHandler)(TEAWDAHttpReques
 /// `AXTimeout = 4.0s` and `accessibilityDeadline = 1.0s`.
 @interface TEAWDABridge : NSObject
 
-+ (void)configureWithSnapshotMaxDepth:(NSInteger)maxDepth
-                  snapshotMaxChildren:(NSInteger)maxChildren;
++ (void)configureWithSnapshotMaxDepth:(NSInteger)maxDepth;
 
 + (BOOL)isScreenLocked;
 
@@ -243,6 +248,7 @@ typedef TEAWDAHttpResponse * _Nonnull (^TEAWDAHttpRouteHandler)(TEAWDAHttpReques
 + (BOOL)synthesizePointerGestureWithStartPoint:(CGPoint)startPoint
                                    hasEndPoint:(BOOL)hasEndPoint
                                       endPoint:(CGPoint)endPoint
+                            holdStartOffsetSec:(NSTimeInterval)holdStartOffsetSec
                                  moveOffsetSec:(NSTimeInterval)moveOffsetSec
                                  liftOffsetSec:(NSTimeInterval)liftOffsetSec
                                           name:(NSString *)name

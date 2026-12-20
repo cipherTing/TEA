@@ -126,29 +126,6 @@ final class ProtocolModelsTests: XCTestCase {
         let encoder = JSONEncoder()
         let decoder = JSONDecoder()
 
-        let findDefault = try decoder.decode(
-            FindElementsRequest.self,
-            from: Data(#"{"selector":{"text":"Settings"}}"#.utf8)
-        )
-        XCTAssertEqual(findDefault.selector.text, "Settings")
-        XCTAssertFalse(findDefault.include_system_ui)
-        XCTAssertNil(findDefault.limit)
-        XCTAssertNil(findDefault.visible_only)
-
-        let findFull = FindElementsRequest(
-            selector: ElementSelector(text: "Wi-Fi", element_type: "Switch", anchor_text: "Network", index: 0, match_mode: .contains, include_system_ui: true),
-            include_system_ui: true,
-            limit: 10,
-            visible_only: true
-        )
-        XCTAssertEqual(try decoder.decode(FindElementsRequest.self, from: try encoder.encode(findFull)), findFull)
-
-        let findVisibleFalse = try decoder.decode(
-            FindElementsRequest.self,
-            from: Data(#"{"selector":{"text":"Settings"},"visible_only":false}"#.utf8)
-        )
-        XCTAssertEqual(findVisibleFalse.visible_only, false)
-
         let setText = SetTextRequest(text: "hello@example.com")
         XCTAssertEqual(try decoder.decode(SetTextRequest.self, from: try encoder.encode(setText)), setText)
 
@@ -288,14 +265,14 @@ final class ProtocolModelsTests: XCTestCase {
         }
         let bothTarget = try decoder.decode(
             ElementActionRequest.self,
-            from: Data(#"{"ref":"@e1","selector":{"text":"Login"}}"#.utf8)
+            from: Data(#"{"ref":"@7k2mpq","selector":{"text":"Login"}}"#.utf8)
         )
         XCTAssertThrowsError(try bothTarget.validateTarget()) { error in
             XCTAssertEqual((error as? HelperCommandError)?.code, .invalidArgument)
         }
         let refWithSystemUi = try decoder.decode(
             ElementActionRequest.self,
-            from: Data(#"{"ref":"@e1","include_system_ui":true}"#.utf8)
+            from: Data(#"{"ref":"@7k2mpq","include_system_ui":true}"#.utf8)
         )
         XCTAssertThrowsError(try refWithSystemUi.validateTarget()) { error in
             XCTAssertEqual((error as? HelperCommandError)?.code, .invalidArgument)
@@ -307,13 +284,13 @@ final class ProtocolModelsTests: XCTestCase {
         // Optional pixel offsets decode/encode cleanly and reject non-finite values.
         let withOffset = try decoder.decode(
             ElementActionRequest.self,
-            from: Data(#"{"ref":"@e9","offset_x":12.5,"offset_y":-70}"#.utf8)
+            from: Data(#"{"ref":"@7k2mpq","offset_x":12.5,"offset_y":-70}"#.utf8)
         )
         XCTAssertEqual(withOffset.offset_x, 12.5)
         XCTAssertEqual(withOffset.offset_y, -70)
         XCTAssertNoThrow(try withOffset.validateTarget())
 
-        let nanOffsetRef = ElementActionRequest(ref: "@e9", offset_x: .nan, offset_y: 0)
+        let nanOffsetRef = ElementActionRequest(ref: "@7k2mpq", offset_x: .nan, offset_y: 0)
         XCTAssertThrowsError(try nanOffsetRef.validateTarget()) { error in
             XCTAssertEqual((error as? HelperCommandError)?.code, .invalidArgument)
         }
