@@ -2163,11 +2163,11 @@ describe("IosSimulatorProvider helpers and provider", () => {
       expect(cacheDir3).not.toBe(cacheDir2);
 
       // Edit ensure-wda.sh (pinned WDA version/script) -> source hash changes
-      fs.writeFileSync(path.join(helperRoot, "scripts/ensure-wda.sh"), "#!/usr/bin/env bash\nWDA_REF=v16.15.3\n");
+      fs.writeFileSync(path.join(helperRoot, "scripts/ensure-wda.sh"), "#!/usr/bin/env bash\nWDA_REF=fixture-a\n");
       const cacheDir4 = await resolveSimulatorCacheDir(makeBuildDeps(), helperRoot);
       expect(cacheDir4).not.toBe(cacheDir3);
 
-      fs.writeFileSync(path.join(helperRoot, "scripts/ensure-wda.sh"), "#!/usr/bin/env bash\nWDA_REF=v16.16.0\n");
+      fs.writeFileSync(path.join(helperRoot, "scripts/ensure-wda.sh"), "#!/usr/bin/env bash\nWDA_REF=fixture-b\n");
       const cacheDir5 = await resolveSimulatorCacheDir(makeBuildDeps(), helperRoot);
       expect(cacheDir5).not.toBe(cacheDir4);
 

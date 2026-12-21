@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Pinned Appium WebDriverAgent upstream source (BSD-3-Clause).
-# Used to build and embed WebDriverAgentLib.framework (without starting FBWebServer)
-# so TeaHelperUITests inherits WDA's battle-tested XCTest quiescence & snapshot swizzles.
-WDA_VERSION="v16.15.3"
-WDA_COMMIT="02cb92f0e93c8b021443bcbb8eeb80932c113220"
-WDA_TARBALL_URL="https://github.com/appium/WebDriverAgent/archive/${WDA_COMMIT}.tar.gz"
-WDA_TARBALL_SHA256="bd1e87fb3ca881b8f7fb657d94c3c71daa75bcb4af1b8d5bcedade4df978f48b"
+# appium/appium-ios now publishes packages/webdriveragent as appium-webdriveragent
+# (BSD-3-Clause). Extract the release directly, without running npm lifecycle scripts.
+WDA_VERSION="v17.3.0"
+WDA_COMMIT="e1fb7259e7bb63e07a28e12d67175573768b3870"
+WDA_TARBALL_URL="https://registry.npmjs.org/appium-webdriveragent/-/appium-webdriveragent-${WDA_VERSION#v}.tgz"
+WDA_TARBALL_SHA256="46cccffa4f07e7416032e3c91d357e0b2586b4e5823d4d4ef76ebd907f812fc8"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 IOS_HELPER_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -33,7 +32,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     -h|--help)
       echo "Usage: $(basename "$0") [--force] [--print-path]"
-      echo "Ensures pinned appium/WebDriverAgent (${WDA_VERSION} @ ${WDA_COMMIT}) is cached at:"
+      echo "Ensures pinned appium-webdriveragent (${WDA_VERSION} @ ${WDA_COMMIT}) is cached at:"
       echo "  \${TEA_WDA_CACHE_DIR:-~/.TEA/cache/WebDriverAgent/${WDA_VERSION}}"
       echo "Override with TEA_WDA_DIR=/path/to/WebDriverAgent to use a local checkout."
       exit 0
@@ -58,6 +57,7 @@ validate_wda_tree() {
   [[ -f "${dir}/WebDriverAgent.xcodeproj/project.pbxproj" ]] || return 1
   [[ -f "${dir}/WebDriverAgentLib/Utilities/FBConfiguration.h" ]] || return 1
   [[ -f "${dir}/WebDriverAgentLib/Categories/XCUIApplicationProcess+FBQuiescence.m" ]] || return 1
+  grep -q 'FBSnapshotHonorModalViewsKey' "${dir}/WebDriverAgentLib/Categories/XCAXClient_iOS+FBSnapshotReqParams.h" || return 1
   [[ -f "${dir}/LICENSE" ]] || return 1
   return 0
 }
@@ -75,7 +75,7 @@ if [[ -n "${TEA_WDA_DIR:-}" ]]; then
   fi
   RESOLVED_DIR="$(cd "${TEA_WDA_DIR}" && pwd)"
   if ! validate_wda_tree "${RESOLVED_DIR}"; then
-    echo "error: TEA_WDA_DIR is missing required WebDriverAgentLib files: ${RESOLVED_DIR}" >&2
+    echo "error: TEA_WDA_DIR lacks required WebDriverAgentLib files or modal snapshot support. Check ${WDA_VERSION} compatibility: ${RESOLVED_DIR}" >&2
     exit 1
   fi
   link_local_wda "${RESOLVED_DIR}"
@@ -122,7 +122,7 @@ TARBALL_PATH="${WORK_DIR}/WebDriverAgent-${WDA_COMMIT}.tar.gz"
 EXTRACT_DIR="${WORK_DIR}/src"
 mkdir -p "${EXTRACT_DIR}"
 
-log "Fetching appium/WebDriverAgent ${WDA_VERSION} (${WDA_COMMIT:0:12})..."
+log "Fetching appium-webdriveragent ${WDA_VERSION} (${WDA_COMMIT:0:12})..."
 curl -fL --retry 3 --retry-delay 2 --silent --show-error \
   "${WDA_TARBALL_URL}" -o "${TARBALL_PATH}"
 

@@ -76,6 +76,7 @@ export interface ParsedUiNode extends QueryableTree {
   readonly children: readonly ParsedUiNode[];
   readonly parent: ParsedUiNode | null;
   readonly window: ParsedUiWindow | null;
+  closest(matcher: UiNodeMatcher): ParsedUiNode | null;
 }
 
 export interface ParseCompactTreeOptions {
@@ -388,6 +389,14 @@ class UiNodeImpl implements ParsedUiNode {
   constructor(tag: string, depth: number) {
     this.tag = tag;
     this.depth = depth;
+  }
+
+  closest(matcher: UiNodeMatcher): ParsedUiNode | null {
+    const predicate = compileMatcher(matcher);
+    for (let node: ParsedUiNode | null = this; node !== null; node = node.parent) {
+      if (predicate(node)) return node;
+    }
+    return null;
   }
 
   find(matcher: UiNodeMatcher): ParsedUiNode | null {

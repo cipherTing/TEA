@@ -1,3 +1,4 @@
+import type { DisplayMetrics } from "../device/types.js";
 import { TeaError } from "../errors.js";
 import { describeCriteria, wireCriteria } from "../params.js";
 import type { Session } from "../session.js";
@@ -138,7 +139,7 @@ export function prepareDragEndpoint(
 }
 
 export async function resolveDragEndpoint(
-  ctx: KernelContext,
+  getGeometry: () => Promise<DisplayMetrics>,
   session: Session,
   prepared: PreparedDragEndpoint,
   unit: "px" | "percent",
@@ -154,7 +155,7 @@ export async function resolveDragEndpoint(
     case "coords": {
       let [px, py] = prepared.coords;
       if (unit === "percent") {
-        const dims = await ctx.ensureDisplayGeometry(session);
+        const dims = await getGeometry();
         px = (px / 100) * dims.width;
         py = (py / 100) * dims.height;
       }

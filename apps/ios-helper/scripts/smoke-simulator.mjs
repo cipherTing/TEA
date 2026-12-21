@@ -4,7 +4,7 @@
  *
  * Exercises the real production `IosSimulatorProvider` against any booted iOS Simulator
  * (zero third-party app dependency, zero UI mutations):
- *   prepare (/ping) -> /accessibility_ready -> /tree (real NSXPCDecoder) ->
+ *   prepare (/ping) -> /accessibility_ready -> /tree (full, selected window, full) ->
  *   /screenshot (real FBScreenshot) -> /state -> dispose (/landing + zero lingering Runner).
  *
  * Usage:
@@ -122,6 +122,9 @@ async function main() {
   }
 
   const { IosSimulatorProvider } = await import(pathToFileURL(SIM_PROVIDER_MODULE).href);
+  const { parseCompactTree } = await import(
+    pathToFileURL(path.join(REPO_ROOT, "mcp_server", "dist", "tree-parser.js")).href
+  );
   const provider = new IosSimulatorProvider();
   let conn = null;
 
@@ -153,8 +156,30 @@ async function main() {
     assert(/^\[[1-9]\d*x[1-9]\d*( rotation=(?:0|90|180|270))?\]/.test(treeText), `unexpected tree header: ${treeText.slice(0, 120)}`);
     assert(lineCount >= 2, `tree unexpectedly empty (${lineCount} lines)`);
     assert(!treeText.includes("/Users/"), "tree leaked host /Users/ path");
+    const parse = (capture) => parseCompactTree(capture.tree, { platform: "ios" });
+    const initial = parse(treeStep.value);
+    const target = initial.windows.find((win) => win.type === "app" && win.focused)
+      ?? initial.windows.find((win) => win.type === "app")
+      ?? initial.windows[0];
+    assert(target?.id, "missing native window ID");
+    // A shallow enumeration must not leave the process-wide WDA depth set to 2.
+    // Compare structure only: live text and element refs can change between reads.
+    const selected = parse(await provider.tree(conn, false, { windows: [target.id] }));
+    for (const win of selected.windows) {
+      if (win.id === target.id || (win.type === "system" && win.focused)) continue;
+      assert(win.filtered && win.roots.length === 0, `unexpected content in unselected window ${win.id}`);
+    }
+    const restored = parse(await provider.tree(conn, false));
+    for (const tree of [selected, restored]) {
+      const win = tree.windows.find((w) => w.id === target.id);
+      assert(win && !win.filtered && win.roots.length > 0, `window ${target.id} did not expand`);
+      if (target.some((node) => node.depth > 2)) {
+        assert(win.some((node) => node.depth > 2), `window ${target.id} lost deep descendants`);
+      }
+    }
+    assert(restored.windows.every((win) => !win.filtered), "window filter leaked into full tree");
     console.log(
-      `[3/6] GET /tree               ok (${treeStep.ms}ms)  app=${treeStep.value.page ?? "null"} lines=${lineCount}`,
+      `[3/6] GET /tree               ok (initial ${treeStep.ms}ms)  app=${treeStep.value.page ?? "null"} lines=${lineCount} window=${target.id} restored`,
     );
 
     const shotStep = await runStep("GET /screenshot", () => provider.shot(conn));

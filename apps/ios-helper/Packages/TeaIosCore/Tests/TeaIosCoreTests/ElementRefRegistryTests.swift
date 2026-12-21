@@ -150,6 +150,26 @@ final class ElementRefRegistryTests: XCTestCase {
         XCTAssertEqual(registry.count, 16)
     }
 
+    func testRequireEntryRefreshesRecencyButInspectionDoesNot() throws {
+        let registry = ElementRefRegistry(capacity: 16)
+        func entry(_ i: Int) -> RefEntry {
+            RefEntry(ref: String(format: "@%06d", i), uid: "uid-\(i)", normalizedType: "Button")
+        }
+        for i in 0..<registry.capacity {
+            registry.upsert([entry(i).ref: entry(i)])
+        }
+        XCTAssertEqual(try registry.requireEntry(for: entry(0).ref), entry(0))
+        XCTAssertEqual(registry.entry(for: entry(1).ref), entry(1))
+
+        let next = entry(registry.capacity)
+        XCTAssertEqual(registry.upsert([next.ref: next]), [entry(1).uid])
+        XCTAssertEqual(registry.count, registry.capacity)
+        XCTAssertNil(registry.entry(for: entry(1).ref))
+        XCTAssertNil(registry.existingUidToRef[entry(1).uid])
+        XCTAssertEqual(registry.entry(for: entry(0).ref), entry(0))
+        XCTAssertEqual(registry.entry(for: next.ref), next)
+    }
+
     func testDeterministicCollisionExtensionIsIndependentOfOrder() {
         let uidA = "uid-alpha"
         let baseRef = ShortRefHash.encode(uid: uidA)
@@ -340,6 +360,30 @@ final class ElementRefRegistryTests: XCTestCase {
             warning: "ambiguous"
         )
         XCTAssertEqual(try decoder.decode(ResolveTargetResponse.self, from: try encoder.encode(warnedResp)), warnedResp)
+    }
+
+    func testOffscreenRefRejectsTapWithoutInvalidationWhileInvalidOrRecycledRefsExpire() {
+        let entry = RefEntry(ref: "@abc123", uid: "cell", normalizedType: "Button", rawLabel: "Save")
+        func probe(valid: Bool = true, label: String = "Save") -> ElementProbeResult {
+            ElementProbeResult(
+                isValid: valid, isVisible: false, visiblePointPt: nil,
+                framePt: .zero, normalizedType: "Button", label: label
+            )
+        }
+        let offscreen = probe()
+        XCTAssertNil(entry.invalidationError(for: offscreen))
+        XCTAssertThrowsError(try OcclusionChecker.resolveTapPoint(
+            probe: offscreen, targetDescription: entry.summary,
+            targetOwnerPid: nil, targetWindowContextID: nil,
+            screenWidthPt: 393, screenHeightPt: 852,
+            screenWidthPx: 1179, screenHeightPx: 2556, scale: 3, isRef: true
+        )) { error in
+            XCTAssertEqual((error as? HelperCommandError)?.code, .staleElement)
+        }
+        XCTAssertEqual(entry.invalidationError(for: probe(valid: false))?.code, .staleElement)
+        let recycled = entry.invalidationError(for: probe(label: "Delete"))
+        XCTAssertEqual(recycled?.code, .staleElement)
+        XCTAssertTrue(recycled?.message.contains("identity changed") == true)
     }
 
     func testSemanticIdentityMutationGuardEnforcesS1aStrictSymmetryAndEditableExemption() {

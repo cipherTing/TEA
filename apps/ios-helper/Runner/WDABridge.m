@@ -9,6 +9,8 @@
 #import "FBElementTypeTransformer.h"
 #import "FBElementUtils.h"
 #import "FBHTTPServer.h"
+#import "FBImageProcessor.h"
+#import "FBImageUtils.h"
 #import "FBMathUtils.h"
 #import "FBScreen.h"
 #import "FBScreenshot.h"
@@ -20,7 +22,6 @@
 #import "XCAXClient_iOS+FBSnapshotReqParams.h"
 #import "XCPointerEventPath.h"
 #import "XCSynthesizedEventRecord.h"
-#import "XCTestPrivateSymbols.h"
 #import "XCUIApplication.h"
 #import "XCUIApplication+FBHelpers.h"
 #import "XCUIDevice.h"
@@ -548,6 +549,10 @@ static TEAWDAForegroundResolution *TEAResolveForegroundFromEntries(NSArray<TEAWD
   config.animationCoolOffTimeout = 0.0;
   config.accessibilityDeadline = TEAStartupAccessibilityDeadlineSec;
   config.snapshotMaxDepth = clampedDepth;
+  // Keep modal views and their siblings available to the caller. Our direct AX
+  // path can run before XCTest supplies query parameters. WDA's
+  // excludeNonModalElements = NO only removes the override.
+  FBSetCustomParameterForElementSnapshot(FBSnapshotHonorModalViewsKey, @NO);
   config.maxTypingFrequency = TEADefaultMaxTypingFrequency;
   config.shouldUseCompactResponses = YES;
   [config disableRemoteQueryEvaluation];
@@ -854,7 +859,7 @@ static TEAWDAForegroundResolution *TEAResolveForegroundFromEntries(NSArray<TEAWD
 
   NSError *snapError = nil;
   id<FBXCElementSnapshot> snapshot = [FBXCAXClientProxy.sharedClient snapshotForElement:(id<FBXCAccessibilityElement>)axElement
-                                                                             attributes:FBStandardAttributeNames()
+                                                                             attributes:nil
                                                                                 inDepth:YES
                                                                                   error:&snapError];
   if (snapshot != nil) {
@@ -870,54 +875,21 @@ static TEAWDAForegroundResolution *TEAResolveForegroundFromEntries(NSArray<TEAWD
   return nil;
 }
 
-static NSLock *TEASnapshotDepthLock(void)
-{
-  static NSLock *lock = nil;
-  static dispatch_once_t onceToken;
-  dispatch_once(&onceToken, ^{ lock = [[NSLock alloc] init]; });
-  return lock;
-}
-
 + (nullable id<XCUIElementSnapshot>)captureShallowSnapshotForAxElement:(id)axElement
                                                               bundleId:(NSString *)bundleId
                                                               maxDepth:(NSInteger)maxDepth
                                                                  error:(NSError * _Nullable * _Nullable)error
 {
   int clampedDepth = (int)MIN((NSInteger)62, MAX((NSInteger)1, maxDepth));
-  NSLock *lock = TEASnapshotDepthLock();
-  [lock lock];
+  // All hierarchy requests are serialized by AppAndAlertObserver on the main actor.
+  // WDA restores an absent override when passed nil.
   id previousCustomDepth = FBGetCustomParameterForElementSnapshot(FBSnapshotMaxDepthKey);
-  int previousConfigDepth = FBConfiguration.sharedInstance.snapshotMaxDepth;
-  id<XCUIElementSnapshot> snapshot = nil;
   @try {
     FBConfiguration.sharedInstance.snapshotMaxDepth = clampedDepth;
-    snapshot = [self captureSnapshotForAxElement:axElement bundleId:bundleId error:error];
+    return [self captureSnapshotForAxElement:axElement bundleId:bundleId error:error];
   } @finally {
-    if (previousCustomDepth != nil) {
-      FBSetCustomParameterForElementSnapshot(FBSnapshotMaxDepthKey, previousCustomDepth);
-    } else {
-      FBConfiguration.sharedInstance.snapshotMaxDepth = previousConfigDepth > 0 ? previousConfigDepth : 50;
-    }
-    [lock unlock];
+    FBSetCustomParameterForElementSnapshot(FBSnapshotMaxDepthKey, previousCustomDepth);
   }
-  return snapshot;
-}
-
-+ (nullable id<XCUIElementSnapshot>)captureWindowSnapshotForAxElement:(id)windowAxElement
-                                                             bundleId:(NSString *)bundleId
-                                                                error:(NSError * _Nullable * _Nullable)error
-{
-  if (windowAxElement == nil) {
-    if (error != NULL) {
-      *error = TEAMakeWDAError(
-        @"ElementNotActive",
-        NO,
-        [NSString stringWithFormat:@"Could not locate an active window accessibility element for '%@'.", bundleId]
-      );
-    }
-    return nil;
-  }
-  return [self captureSnapshotForAxElement:windowAxElement bundleId:bundleId error:error];
 }
 
 + (nullable id<XCUIElementSnapshot>)captureSpringBoardSnapshotWithError:(NSError * _Nullable * _Nullable)error
@@ -1010,14 +982,17 @@ static NSLock *TEASnapshotDepthLock(void)
     ]
                                                            error:&attrError];
   } @catch (NSException *exception) {
-    return [TEAWDAElementProbe invalidProbe];
+    attrError = TEAMakeWDAError(@"ElementProbeFailed", NO, exception.reason ?: exception.name);
   }
-  if (attrs == nil) {
-    if (TEAIsTimeoutError(attrError)) {
-      if (error != NULL) { *error = attrError; }
-      return nil;
+  // A failed AX read cannot establish that the cached element has been destroyed.
+  if (attrs == nil || attrError != nil) {
+    if (error != NULL) {
+      // Preserve timeouts even when AX only supplies a numeric error code.
+      *error = TEAIsTimeoutError(attrError)
+        ? TEAMakeWDAError(@"ElementProbeTimeout", YES, attrError.localizedDescription)
+        : (attrError ?: TEAMakeWDAError(@"ElementProbeFailed", NO, @"No live attributes returned."));
     }
-    return [TEAWDAElementProbe invalidProbe];
+    return nil;
   }
 
   CGRect frame = CGRectZero;
@@ -1032,8 +1007,13 @@ static NSLock *TEASnapshotDepthLock(void)
 
   NSNumber *isValidNum = [attrs[@"XC_kAXXCAttributeIsValid"] isKindOfClass:NSNumber.class]
     ? attrs[@"XC_kAXXCAttributeIsValid"] : nil;
-  BOOL isValid = (isValidNum != nil) ? isValidNum.boolValue : (hasFrame && frame.size.width > 0 && frame.size.height > 0);
-  if (!isValid) { return [TEAWDAElementProbe invalidProbe]; }
+  if (isValidNum != nil && !isValidNum.boolValue) { return [TEAWDAElementProbe invalidProbe]; }
+  if (isValidNum == nil && !(hasFrame && frame.size.width > 0 && frame.size.height > 0)) {
+    if (error != NULL) {
+      *error = TEAMakeWDAError(@"ElementProbeIncomplete", NO, @"No validity or usable frame returned.");
+    }
+    return nil;
+  }
 
   NSNumber *isVisibleNum = [attrs[@"XC_kAXXCAttributeIsVisible"] isKindOfClass:NSNumber.class]
     ? attrs[@"XC_kAXXCAttributeIsVisible"] : nil;
@@ -1176,9 +1156,7 @@ static NSLock *TEAScreenshotLock(void)
 static TEAJpegProps TEAReadJpegProps(NSData *data)
 {
   TEAJpegProps props = { NO, 1, 0, 0 };
-  if (data.length < 2) { return props; }
-  const uint8_t *b = (const uint8_t *)data.bytes;
-  if (b[0] != 0xFF || b[1] != 0xD8) { return props; }
+  if (!FBIsJpegImage(data)) { return props; }
 
   CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
   if (src == NULL) { return props; }
@@ -1225,24 +1203,17 @@ static TEAJpegProps TEAReadJpegProps(NSData *data)
           if (props.valid && props.orientation == 1) {
             captured = [[TEAWDACapturedJpeg alloc] initWithData:rawData widthPx:props.widthPx heightPx:props.heightPx];
           } else {
-            // Bake rotated EXIF / non-JPEG image upright using public UIKit renderer (no FBImageProcessor MJPEG queue).
-            UIImage *img = [UIImage imageWithData:rawData];
-            if (img != nil && img.size.width > 0 && img.size.height > 0) {
-              UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
-              fmt.scale = 1.0;
-              fmt.opaque = YES;
-              CGSize pxSize = CGSizeMake(round(img.size.width * img.scale), round(img.size.height * img.scale));
-              UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:pxSize format:fmt];
-              UIImage *upright = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
-                [img drawInRect:CGRectMake(0, 0, pxSize.width, pxSize.height)];
-              }];
-              NSData *baked = UIImageJPEGRepresentation(upright, q);
-              TEAJpegProps bakedProps = baked != nil ? TEAReadJpegProps(baked) : (TEAJpegProps){ NO, 1, 0, 0 };
-              if (baked != nil && bakedProps.valid && bakedProps.orientation == 1) {
-                captured = [[TEAWDACapturedJpeg alloc] initWithData:baked widthPx:bakedProps.widthPx heightPx:bakedProps.heightPx];
-              }
-            }
-            if (captured == nil) {
+            // Only normalize rotated or non-JPEG frames. The synchronous path preserves
+            // one response per request and does not enqueue work on WDA's MJPEG stream.
+            NSData *baked = [[[FBImageProcessor alloc] init] scaledImageWithData:rawData
+                                                                           uti:UTTypeJPEG
+                                                                 scalingFactor:1.0
+                                                            compressionQuality:q
+                                                                         error:&localError];
+            TEAJpegProps bakedProps = TEAReadJpegProps(baked);
+            if (bakedProps.valid && bakedProps.orientation == 1) {
+              captured = [[TEAWDACapturedJpeg alloc] initWithData:baked widthPx:bakedProps.widthPx heightPx:bakedProps.heightPx];
+            } else if (localError == nil) {
               localError = TEAMakeWDAError(@"ImageProcessingFailed", NO, @"Failed to normalize JPEG screenshot orientation.");
             }
           }

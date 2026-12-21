@@ -5376,6 +5376,47 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
     }
   }, 30_000);
 
+  it("uses one display size per percent drag and refreshes it on the next drag", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-drag-geometry-"));
+    const harness = createMockHarness();
+    const server = new TeaServer({ sessions: new SessionManager(() => harness.provider) });
+    const tools = createDirectToolHandlers(server);
+    try {
+      await tools.get("preflight")!({
+        platform: "android",
+        goal: "Verify per-drag display size",
+        workspace_root: tmp,
+      });
+      const metrics = vi.fn()
+        .mockResolvedValueOnce({ width: 1206, height: 2622 })
+        .mockResolvedValue({ width: 2622, height: 1206 });
+      harness.provider.displayMetrics = metrics;
+      const result = await tools.get("tea_run_code")!({
+        description: "Drag across a rotation, then mix coordinates and elements",
+        code: `
+          await tea.drag([24, 31], [72, 68], { unit: "percent" });
+          await tea.drag([24, 31], [72, 68], { unit: "percent" });
+          await tea.drag("@7k2mpq", [72, 68], { unit: "percent" });
+          await tea.drag([24, 31], { matchText: "Target" }, { unit: "percent" });
+          await tea.drag([10, 20], [30, 40]);
+          await tea.drag("@7k2mpq", "@9p4stv", { unit: "percent" });
+        `,
+      });
+      expect(result.isError, textOf(result)).toBe(false);
+      const swipes = harness.performs.filter((p) => p.op === "swipe").map((p) => p.body);
+      expect(swipes).toHaveLength(6);
+      expect(swipes[0]).toMatchObject({ x1: 289, y1: 813, x2: 868, y2: 1783 });
+      expect(swipes[1]).toMatchObject({ x1: 629, y1: 374, x2: 1888, y2: 820 });
+      expect(swipes[2]).toMatchObject({ x1: 170, y1: 450, x2: 1888, y2: 820 });
+      expect(swipes[3]).toMatchObject({ x1: 629, y1: 374, x2: 170, y2: 450 });
+      expect(swipes[4]).toMatchObject({ x1: 10, y1: 20, x2: 30, y2: 40 });
+      expect(metrics).toHaveBeenCalledTimes(4);
+    } finally {
+      await server.dispose();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 30_000);
+
   it("supports tea.drag (3-segment coords/refs/selectors), abortable tea.sleep, pure snap.diff(base) with legacy diff: true rejected, and live getCapabilities().helperReachable", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-v014-features-"));
     const harness = createMockHarness();
@@ -5570,6 +5611,70 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
     }
   }, 30_000);
 
+  it("runs the API reference example without clicking a different row or an ambiguous control", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-row-query-"));
+    const harness = createMockHarness();
+    const server = new TeaServer({ sessions: new SessionManager(() => harness.provider) });
+    const tools = createDirectToolHandlers(server);
+    const list = [
+      "[1080x2400 rotation=0]",
+      "d0 @list00 List [0,0][1080,600]",
+      "d1 @row001 Row [0,0][1080,200]",
+      'd2 @text01 Text text="Alpha" [0,0][400,200]',
+      'd2 @open01 Button text="Open" [500,0][700,200]',
+      "d1 @row002 Row [0,200][1080,600]",
+      'd2 @text02 Text text="Beta" [0,200][400,400]',
+      'd2 @open02 Button text="Open" [500,200][700,400]',
+    ].join("\n");
+    const childRow = [
+      "d2 @row003 Row [0,400][1080,600]",
+      'd3 @text03 Text text="Gamma" [0,400][400,600]',
+      'd3 @open03 Button text="Open" [500,400][700,600]',
+    ].join("\n");
+    const nested = [list, childRow].join("\n");
+    try {
+      await tools.get("preflight")!({
+        platform: "android",
+        goal: "Check the documented row query",
+        workspace_root: tmp,
+      });
+      const ref = textOf(await tools.get("tea_get_api_reference")!({}));
+      const example = ref
+        .split("```ts")
+        .map((block) => block.split("```")[0]!)
+        .find((block) => block.includes("<row type>"));
+      expect(example).toContain(".closest(");
+      const code = example!
+        .replaceAll("<title>", "Beta")
+        .replaceAll("<row type>", "Row")
+        .replaceAll("<control type>", "Button")
+        .replaceAll("<action>", "Open");
+      const cases: Array<[string, string | null]> = [
+        [nested.replace(/d2 @open02[^\n]*\n/, ""), null],
+        [nested, "@open02"],
+        [list.replace("Beta", "Gamma"), null],
+        [list.replace("Alpha", "Beta"), null],
+        [list.replace('@open02 Button text="Open"', '@open02 Button text="Open later"'), null],
+        [list.replace('@open02 Button text="Open"', '@open02 Button text="Open" disabled'), null],
+        [list.replace("@open02 ", ""), null],
+        [list + '\nd2 @open03 Button text="Open" [750,200][900,400]', null],
+        [list, "@open02"],
+      ];
+      for (const [tree, expectedRef] of cases) {
+        harness.trees = [tree];
+        harness.performs.length = 0;
+        const result = await tools.get("tea_run_code")!({ description: "Run row example", code });
+        expect(result.isError, textOf(result)).toBe(false);
+        expect(harness.performs.map((p) => [p.op, p.body.ref]), tree).toEqual(
+          expectedRef ? [["click_element", expectedRef]] : [],
+        );
+      }
+    } finally {
+      await server.dispose();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 15_000);
+
   it("hydrates diff uiTree snapshots with full-tree queries, separates queue_wait_ms in trace.jsonl, and avoids duplicate REPL-cleared reminders after timeout", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-hydration-bugs-"));
     const harness = createMockHarness();
@@ -5633,6 +5738,9 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
           const unchangedHeader = next.find({ matchText: "header", matchMode: "exact" });
           const saveByRef = next.byRef("@bt0003");
           const updatedCount = next.filter({ matchId: "cnt" });
+          const container = saveByRef.closest({ matchType: "FrameLayout", matchMode: "exact" });
+          let invalidClosest = false;
+          try { saveByRef.closest({}); } catch (e) { invalidClosest = e instanceof TypeError; }
           inspect(next);
           inspect(JSON.stringify({
             treeHasHeader: next.tree.includes("Header"),
@@ -5641,6 +5749,11 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
             deltaHasCount2: delta.includes("Count 2"),
             foundHeaderRef: unchangedHeader?.ref ?? null,
             saveText: saveByRef?.text ?? null,
+            closestSelf: saveByRef.closest(n => n === saveByRef) === saveByRef,
+            closestGroup: container === next.roots[0] && container.find({ matchId: "hdr" }) === unchangedHeader,
+            closestMiss: saveByRef.closest({ matchId: "hdr" }) === null,
+            nodeOnly: !("closest" in next) && !("closest" in next.windows[0]),
+            invalidClosest,
             countText: updatedCount[0]?.text ?? null,
             hasGlobalParseTree: typeof (globalThis as { parseTree?: unknown }).parseTree !== "undefined",
             hasTeaFindElements: typeof (tea as unknown as { findElements?: unknown }).findElements !== "undefined",
@@ -5659,6 +5772,11 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
         deltaHasCount2: true,
         foundHeaderRef: "@hd0002",
         saveText: "Save",
+        closestSelf: true,
+        closestGroup: true,
+        closestMiss: true,
+        nodeOnly: true,
+        invalidClosest: true,
         countText: "Count 2",
         hasGlobalParseTree: false,
         hasTeaFindElements: false,

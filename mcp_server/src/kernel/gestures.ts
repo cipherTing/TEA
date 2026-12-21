@@ -1,3 +1,4 @@
+import type { DisplayMetrics } from "../device/types.js";
 import { TeaError } from "../errors.js";
 import { describeCriteria, wireCriteria } from "../params.js";
 import {
@@ -315,8 +316,11 @@ export async function executeDrag(
     async () => {
       const resolved = await ctx.wrapDeviceCall("drag", async () => {
         throwIfCancelled(signal, session);
+        // Only percent coordinates need the display size. Both endpoints share this drag's reading.
+        let geometry: Promise<DisplayMetrics> | undefined;
+        const getGeometry = () => (geometry ??= ctx.ensureDisplayGeometry(session));
         const start = await resolveDragEndpoint(
-          ctx,
+          getGeometry,
           session,
           startPrepared,
           unit,
@@ -325,7 +329,7 @@ export async function executeDrag(
         );
         throwIfCancelled(signal, session);
         const end = await resolveDragEndpoint(
-          ctx,
+          getGeometry,
           session,
           endPrepared,
           unit,

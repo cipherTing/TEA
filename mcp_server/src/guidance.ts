@@ -42,11 +42,16 @@ function buildCoreSection(platform: TargetPlatform, visionConfigured: boolean): 
 ## Worker Globals
 - Top-level TS types erase; \`const\`/\`let\`/\`function\`/\`class\` persist (\`eval\`, \`new Function\`, \`import\`, \`export\`, \`enum\`, \`namespace\`, top-level \`return\` rejected). Use \`await tea.sleep(ms)\` for abortable delays (\`setTimeout\`/\`clearTimeout\` also available).
 - \`inspect(...values)\` emits text or attaches \`ScreenshotHandle\` images (\`uiTree()\`/\`screenshot()\` auto-save; omit \`.savedPath\`).
-- \`await tea.uiTree()\` returns a frozen \`UiTreeSnapshot\` (always full tree; non-enumerable lazy pre-order DFS where outer wrappers match before inner controls — constrain \`matchType\`/\`bounds\`). \`UiNode\`: \`.ref/.tag/.depth/.text/.label/.value/.id/.hint/.appId/.bounds\` (\`.left/.top/.right/.bottom/.width/.height/.center\`), \`.visible/.invisible/.offscreen/.offscreenDirection/.clipped/.clippedEdges/.disabled/.checked/.focused/.selected/.password\`, \`.parent/.window\`, plus \`Queryable\`. Prefer \`tea.click(node.ref)\` or \`Selector\` over \`node.bounds.center\`.
+
+## Query a snapshot
+- Query \`snap\` from \`await tea.uiTree()\` directly. Use \`snap.tree\` for display. Snapshots, windows and nodes support \`Queryable\` locally in pre-order DFS (self before children).
+- \`find\` and \`byRef\` return the first match. Use \`filter\` to check uniqueness.
+- \`node.closest(m: UiNodeMatcher): UiNode | null\` checks self then parents until a match. For example, \`label.closest({ matchType: "Button", matchMode: "exact" })\` finds the nearest button containing a label.
+- \`UiNode\` has \`.ref/.tag/.depth/.text/.label/.value/.id/.hint/.appId/.bounds\` (nullable, \`.left/.top/.right/.bottom/.width/.height/.center\`), \`.visible/.invisible/.offscreen/.offscreenDirection/.clipped/.clippedEdges/.disabled/.checked/.focused/.selected/.password\`, \`.parent/.children/.window\` (\`children\` is an array). Use \`matchType\` for the tag, a predicate for bounds.
 
 ## Compact UI Tree, Component Refs & Diffing
 - Header \`[WxH rotation=R]\` in physical px (1:1 with \`screenshot()\`); lines use depth prefix \`d<N>\`. Default omits invisible/off-screen nodes (\`includeInvisible: true\` tags them with \`[0,0][0,0]\`, no ref).
-- **Short refs (\`@[0-9a-z]{6}\`, 7–8 on collision)**: Component-identity hashes (e.g. \`d3 @7k2mpq Button text="OK"\`) in a 1024-entry LRU, live-verified before dispatch (throws \`stale_element\` if gone, off-screen, or recycled). Pass directly to \`click\`, \`drag\`, or \`scroll\`/\`swipe\` \`within\`.
+- **Short refs (\`@[0-9a-z]{6}\`, 7–8 on collision)**: A component ref (e.g. \`d3 @7k2mpq Button text="OK"\`) can repeat in a tree. Refs are cached (1024-entry LRU) and checked live. Using \`node.ref\` for \`click\`, \`drag\` or \`within\` can return \`stale_element\`.
 - **Windows & \`snap.diff(base)\`**: ${windowHeaderRule} Pass \`windows: ["w..."]\` to filter windows (focused system alerts still expand). Pure zero-IPC \`after.diff(before)\` emits compact \`+\`/\`-\` deltas (\`[diff unchanged]\`, or \`[diff fallback=context_changed|diff_too_large]\` + \`after.tree\` on app/window change or >65% size); \`snap.tree\` is always full.
 
 ## Core \`tea.*\` Signatures (All \`tea.*\` methods are async)
@@ -74,11 +79,11 @@ tea.closeApp(appId: string): Promise<ActionResult>
 tea.openUrl(url: string): Promise<ActionResult>
 
 // Observation
-type UiNodeQuery = { matchText?: string; matchLabel?: string; matchType?: string; matchId?: string; matchMode?: "contains" | "exact" | "regex"; visible?: boolean }; // use matchType, not tag/type
-type UiNodeMatcher = ((node: UiNode) => unknown) | UiNodeQuery;
+type UiNodeQuery = { matchText?: string; matchLabel?: string; matchType?: string; matchId?: string; matchMode?: "contains" | "exact" | "regex"; visible?: boolean }; // default matchMode "contains"
+type UiNodeMatcher = ((node: UiNode) => unknown) | UiNodeQuery; // synchronous predicates only
 type Queryable = { find(m: UiNodeMatcher): UiNode | null; filter(m: UiNodeMatcher): UiNode[]; some(m: UiNodeMatcher): boolean; every(m: UiNodeMatcher): boolean; byRef(ref: string): UiNode | null };
 type UiWindow = Queryable & { id?: string; type: string; layer: number | null; bounds: UiBounds | null; focused: boolean; filtered: boolean; roots: UiNode[] };
-type UiTreeSnapshot = Queryable & {
+type UiTreeSnapshot = Queryable & { // frozen, parsed lazily
   ${fgField}: string | null; tree: string; savedPath: string;
   readonly width: number | null; readonly height: number | null; readonly rotation?: number;
   readonly windows: UiWindow[]; readonly roots: UiNode[];
@@ -89,7 +94,7 @@ tea.uiTree(opts?: {
 }): Promise<UiTreeSnapshot>
 tea.screenshot(): Promise<ScreenshotHandle>
 
-// Actions (wait await tea.sleep(200) before uiTree/typeText; see platform section for typeText/pressKey)
+// Actions (see platform section for typeText/pressKey)
 tea.click(
   target: Target,
   opts?:
@@ -124,7 +129,7 @@ tea.map.route(opts: { workspaceRoot?: string; project?: string; from: string; to
 
 ### Selector & Offset Rules
 - Portable regex subset: literals, \`[]\`, \`()\`, \`|\`, quantifiers, \`^\`/\`$\`, ASCII \`\\d\`/\`\\w\`/\`\\s\` (lookarounds/backreferences/nested classes rejected).
-- Same-window identical-bounds duplicates auto-dedupe; remaining multi-match actions pick \`matchIndex=0\` with an \`ambiguous\` warning.
+- If a selector matches multiple targets, omitting \`matchIndex\` acts on the first with an \`ambiguous\` warning.
 - \`offset?: [dx, dy]\` shifts ref/selector taps by physical px from center (rejects out-of-screen without clamping; preserves occlusion guard).
 `;
 }
@@ -210,25 +215,33 @@ function buildOrchestrationPatterns(platform: TargetPlatform, visionConfigured: 
 
   return `
 ## Orchestration Principles & Minimal Skeletons
-1. **Act -> Settle -> Observe**: Pause \`await tea.sleep(200)\` after actions before reading \`uiTree()\` or calling \`typeText()\`; use \`after.diff(before)\` when inspecting same-page changes.
-2. **Prefer component refs / selectors**: Click by \`@<ref>\` from \`snap\` (or \`Selector\`) and reserve raw coordinates for custom-drawn controls.
-3. **Bound every loop**: Always pair scroll searches with a visible-text fingerprint break and async polls with a wall-clock deadline + \`tea.sleep(600)\`.
-4. **Handoff early on surprise**: When state diverges, \`inspect(...)\` the relevant tree/screenshot and return cleanly.${iosNote}${visualNote}
+- Prefer a ref or selector. Reserve coordinates for controls without a usable target.
+- Stop scrolling when visible text stops changing. Bound polls by time.
+- On unexpected state, inspect the relevant nodes or screenshot before acting again.${iosNote}${visualNote}
 
 \`\`\`ts
-// Paired action -> settle -> diff check
+// For repeated controls, match the title and button to the same nearest row.
 const before = await tea.uiTree();
-await tea.click(before.find({ matchText: "<action>", matchMode: "exact" })?.ref ?? { matchText: "<action>" });
-await tea.sleep(200);
-const after = await tea.uiTree();
-inspect(after.diff(before));
+const isRow = n => n.tag === "<row type>";
+const titles = before.filter(n => n.text === "<title>");
+const row = titles.length === 1 ? titles[0].closest(isRow) : null;
+const hits = row?.filter(n =>
+  n.tag === "<control type>" && n.text === "<action>" && n.closest(isRow) === row
+) ?? [];
+if (hits.length === 1 && hits[0].ref && !hits[0].disabled) {
+  await tea.click(hits[0].ref);
+  await tea.sleep(200);
+  inspect((await tea.uiTree()).diff(before));
+} else inspect(titles.length, hits.map(n => [n.ref, n.disabled]));
+\`\`\`
 
-// Bounded poll / scroll loop
+\`\`\`ts
+// Bounded poll
 const deadline = Date.now() + 10_000;
 while (Date.now() < deadline) {
   const cur = await tea.uiTree();
   if (cur.some({ matchText: "<ready>" })) break;
-  await tea.sleep(600);
+  await tea.sleep(500);
 }
 \`\`\`
 `;

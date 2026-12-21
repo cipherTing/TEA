@@ -166,9 +166,8 @@ typedef TEAWDAHttpResponse * _Nonnull (^TEAWDAHttpRouteHandler)(TEAWDAHttpReques
 
 @end
 
-/// Thin stateless Objective-C isolation wall over embedded `WebDriverAgentLib` (v16.15.3).
-/// Zero parallel PID/readiness caches; zero per-call `withAXTimeout:` wraps; startup-once
-/// `AXTimeout = 4.0s` and `accessibilityDeadline = 1.0s`.
+/// Objective-C bridge to WebDriverAgentLib (pinned in scripts/ensure-wda.sh).
+/// See configureWithSnapshotMaxDepth: for the process-wide XCTest settings.
 @interface TEAWDABridge : NSObject
 
 + (void)configureWithSnapshotMaxDepth:(NSInteger)maxDepth;
@@ -215,11 +214,6 @@ typedef TEAWDAHttpResponse * _Nonnull (^TEAWDAHttpRouteHandler)(TEAWDAHttpReques
                                                               maxDepth:(NSInteger)maxDepth
                                                                  error:(NSError * _Nullable * _Nullable)error
     NS_SWIFT_NAME(captureShallowSnapshot(forAxElement:bundleId:maxDepth:));
-
-+ (nullable id<XCUIElementSnapshot>)captureWindowSnapshotForAxElement:(id)windowAxElement
-                                                             bundleId:(NSString *)bundleId
-                                                                error:(NSError * _Nullable * _Nullable)error
-    NS_SWIFT_NAME(captureWindowSnapshot(forAxElement:bundleId:));
 
 + (nullable id<XCUIElementSnapshot>)captureSpringBoardSnapshotWithError:(NSError * _Nullable * _Nullable)error;
 

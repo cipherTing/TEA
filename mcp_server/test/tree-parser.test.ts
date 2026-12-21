@@ -379,6 +379,32 @@ describe("parseCompactTree", () => {
     expect(group1.filter((n) => n.clickable).map((n) => n.id)).toEqual(["group1", "item1"]);
   });
 
+  it("closest includes the node, stops at the nearest match and stays on its parent chain", () => {
+    const snap = parseCompactTree([
+      "[1080x2400 rotation=0]",
+      'd0 @rt0001 Group [0,0][1080,1000]',
+      'd1 @gr0002 Group [0,0][1080,500]',
+      'd2 @bt0003 Button [0,0][80,80]',
+      'd3 @tx0004 Text text="Label" [0,0][80,80]',
+      'd2 @bt0005 Button text="Menu" [80,0][160,80]',
+      'd0 @rt0006 Other [0,1000][1080,2000]',
+    ].join("\n"));
+    const label = snap.byRef("@tx0004")!;
+    const group = snap.byRef("@gr0002")!;
+    const visited: string[] = [];
+    expect(label.closest((node) => {
+      visited.push(node.tag);
+      return node.tag === "Group";
+    })).toBe(group);
+    expect(visited).toEqual(["Text", "Button", "Group"]);
+    expect(group.closest({ matchType: "Group" })).toBe(group);
+    expect(group.parent?.closest({ matchType: "Group" })).toBe(snap.roots[0]);
+    expect(label.closest({ matchType: "^group$", matchMode: "regex" })?.find({ matchText: "Menu" })).toBe(snap.byRef("@bt0005"));
+    expect(label.closest({ matchText: "Menu" })).toBeNull();
+    expect(label.closest({ matchType: "Other" })).toBeNull();
+    expect(() => label.closest({})).toThrow(TypeError);
+  });
+
   it("accepts both string and { tree: string } inputs and validates bad input", () => {
     const raw = '[1080x2400 rotation=0]\n- TextView text="Hello" [0,0][100,50]';
     const fromStr = parseCompactTree(raw);
@@ -1269,6 +1295,8 @@ describe("parseCompactTree", () => {
     expect(okBtn?.depth).toBe(1);
     expect(okBtn?.parent?.ref).toBe("@alr001");
     expect(okBtn?.window?.id).toBe("w9001");
+    expect(okBtn?.closest({ matchType: "Alert" })).toBe(okBtn?.parent);
+    expect(okBtn?.closest({ matchType: "Window" })).toBeNull();
     const diamonds = parsedIos.find((n) => n.text === "Diamonds");
     expect(diamonds?.ref).toBe("@lnk004");
     expect(diamonds?.depth).toBe(1);

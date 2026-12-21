@@ -358,7 +358,11 @@ internal final class XCTestDriver {
 
     // MARK: - Single-Element Ref Resolution & Element Tap Actions
 
-    private func probeLiveElement(_ axElement: AnyObject, description: String) throws -> ElementProbeResult {
+    private func probeLiveElement(
+        _ axElement: AnyObject,
+        description: String,
+        unavailableCode: HelperErrorCode
+    ) throws -> ElementProbeResult {
         let raw: TEAWDAElementProbe
         do {
             raw = try TEAWDABridge.probeAttributes(forAxElement: axElement)
@@ -366,7 +370,7 @@ internal final class XCTestDriver {
             let kind = SnapshotPolicy.classifySnapshotError(from: error)
             let shortName = SnapshotPolicy.extractShortErrorName(from: error)
             throw HelperCommandError(
-                code: kind == .timeout ? .timeout : .internalError,
+                code: kind == .timeout ? .timeout : unavailableCode,
                 message: "Failed to probe live attributes for [\(description)] (\(shortName))."
             )
         }
@@ -397,53 +401,32 @@ internal final class XCTestDriver {
         )
     }
 
-    private func verifyRefIdentity(ref: String, entry: RefEntry, probe: ElementProbeResult) throws {
-        guard entry.hasMutatedIdentity(
-            liveType: probe.normalizedType,
-            liveLabel: probe.label,
-            liveIdentifier: probe.identifier
-        ) else {
-            return
+    private func probeRef(_ entry: RefEntry) throws -> (ScreenMetrics, ElementProbeResult) {
+        try observer.ensureDeviceUnlocked()
+        guard let axElement = liveAxElements[entry.uid] else {
+            refRegistry.remove(ref: entry.ref)
+            throw HelperCommandError(
+                code: .staleElement,
+                message: "Element ref '\(entry.ref)' handle is no longer available in the latest uiTree snapshot."
+            )
         }
-        let nowSummary = entry.liveIdentitySummary(
-            liveType: probe.normalizedType,
-            liveLabel: probe.label,
-            liveIdentifier: probe.identifier
+        let metrics = try observer.readScreenMetrics(activePid: entry.ownerPid ?? 0)
+        let probe = try probeLiveElement(
+            axElement, description: "\(entry.ref) \(entry.summary)", unavailableCode: .staleElement
         )
-        throw HelperCommandError(
-            code: .staleElement,
-            message: "Element '\(ref)' identity changed in place (was: \(entry.summary); now: \(nowSummary))."
-        )
+        if let error = entry.invalidationError(for: probe) {
+            refRegistry.remove(ref: entry.ref)
+            liveAxElements.removeValue(forKey: entry.uid)
+            throw error
+        }
+        return (metrics, probe)
     }
 
     private func resolveTargetBounds(_ req: ResolveTargetRequest) throws -> ResolveTargetResponse {
         try req.validateTarget()
         if let ref = req.ref {
             let entry = try refRegistry.requireEntry(for: ref)
-            try observer.ensureDeviceUnlocked()
-            guard let axElement = liveAxElements[entry.uid] else {
-                throw HelperCommandError(
-                    code: .staleElement,
-                    message: "Element ref '\(ref)' handle is no longer available in the latest uiTree snapshot."
-                )
-            }
-            let metrics = try observer.readScreenMetrics(activePid: entry.ownerPid ?? 0)
-            let probe = try probeLiveElement(axElement, description: "\(ref) \(entry.summary)")
-            guard probe.isValid else {
-                refRegistry.remove(ref: ref)
-                liveAxElements.removeValue(forKey: entry.uid)
-                throw HelperCommandError(
-                    code: .staleElement,
-                    message: "Element '\(ref)' (\(entry.summary)) is no longer present in the current UI."
-                )
-            }
-            do {
-                try verifyRefIdentity(ref: ref, entry: entry, probe: probe)
-            } catch let err as HelperCommandError where err.code == .staleElement {
-                refRegistry.remove(ref: ref)
-                liveAxElements.removeValue(forKey: entry.uid)
-                throw err
-            }
+            let (metrics, probe) = try probeRef(entry)
             let boundsPx = OcclusionChecker.liveClippedBoundsPx(
                 framePt: probe.framePt,
                 screenWidthPt: metrics.widthPt,
@@ -487,26 +470,15 @@ internal final class XCTestDriver {
         let offsetPxX = req.offset_x ?? 0
         let offsetPxY = req.offset_y ?? 0
 
-        // Fast single-element path for `@<ref>` short-hash refs (~3–19 ms probe instead of ~3.15s full tree re-capture).
         if let ref = req.ref {
             let entry = try refRegistry.requireEntry(for: ref)
-            try observer.ensureDeviceUnlocked()
-            guard let axElement = liveAxElements[entry.uid] else {
-                throw HelperCommandError(
-                    code: .staleElement,
-                    message: "Element ref '\(ref)' handle is no longer available in the latest uiTree snapshot."
-                )
-            }
             let clampedTimeoutMs = min(500, max(0, req.timeout_ms ?? 0))
             let deadline = Date().addingTimeInterval(Double(clampedTimeoutMs) / 1000.0)
             while true {
-                let metrics = try observer.readScreenMetrics(activePid: entry.ownerPid ?? 0)
-                let probe = try probeLiveElement(axElement, description: "\(ref) \(entry.summary)")
+                let (metrics, probe) = try probeRef(entry)
+                let tapPoint: ResolvedTapPoint
                 do {
-                    if probe.isValid {
-                        try verifyRefIdentity(ref: ref, entry: entry, probe: probe)
-                    }
-                    let tapPoint = try resolveTapPointWithOccluder(
+                    tapPoint = try resolveTapPointWithOccluder(
                         probe: probe,
                         targetDescription: "\(ref) \(entry.summary)",
                         targetOwnerPid: entry.ownerPid,
@@ -516,22 +488,18 @@ internal final class XCTestDriver {
                         offsetPxX: offsetPxX,
                         offsetPxY: offsetPxY
                     )
-                    return try executeResolvedTap(
-                        tapPoint: tapPoint,
-                        metrics: metrics,
-                        durationMs: durationMs,
-                        warning: nil,
-                        targetLabel: "\(ref) \(entry.summary)"
-                    )
-                } catch let err as HelperCommandError where err.code == .staleElement {
-                    if Date() < deadline {
-                        runMainLoopPollInterval(min(0.1, max(0.0, deadline.timeIntervalSinceNow)))
-                    } else {
-                        refRegistry.remove(ref: ref)
-                        liveAxElements.removeValue(forKey: entry.uid)
-                        throw err
-                    }
+                } catch let err as HelperCommandError where err.code == .staleElement && Date() < deadline {
+                    // Wait only for the same element to come on screen. Never replay a dispatched tap.
+                    runMainLoopPollInterval(min(0.1, max(0.0, deadline.timeIntervalSinceNow)))
+                    continue
                 }
+                return try executeResolvedTap(
+                    tapPoint: tapPoint,
+                    metrics: metrics,
+                    durationMs: durationMs,
+                    warning: nil,
+                    targetLabel: "\(ref) \(entry.summary)"
+                )
             }
         }
 
@@ -546,7 +514,9 @@ internal final class XCTestDriver {
         recordObservations(from: ctx)
 
         if let uid = match.node.uid, let axElement = ctx.axElementsByUid[uid] {
-            let probe = try probeLiveElement(axElement, description: match.description)
+            let probe = try probeLiveElement(
+                axElement, description: match.description, unavailableCode: .elementNotFound
+            )
             let tapPoint = try resolveTapPointWithOccluder(
                 probe: probe,
                 targetDescription: match.description,

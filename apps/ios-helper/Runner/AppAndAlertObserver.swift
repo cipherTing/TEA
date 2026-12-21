@@ -556,7 +556,7 @@ internal final class AppAndAlertObserver {
             let winStart = Date()
             let winSnap: any XCUIElementSnapshot
             do {
-                winSnap = try TEAWDABridge.captureWindowSnapshot(
+                winSnap = try TEAWDABridge.captureSnapshot(
                     forAxElement: winAx,
                     bundleId: active.bundleId
                 )

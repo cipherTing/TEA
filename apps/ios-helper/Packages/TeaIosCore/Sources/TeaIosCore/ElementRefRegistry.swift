@@ -139,9 +139,6 @@ public struct RefEntry: Equatable, Sendable {
         return bits.joined(separator: " ")
     }
 
-    /// Checks whether a live single-element AX probe reveals in-place view recycling or mutation
-    /// (type mismatch, identifier swap when both non-empty, or non-counter label swap when both
-    /// non-empty). Missing/transiently-cleared live labels or identifiers (e.g. animated buttons
     /// OS-native editable input element types whose `label` may change while focusing/typing.
     public static let editableElementTypes: Set<String> = [
         "TextField",
@@ -178,6 +175,30 @@ public struct RefEntry: Equatable, Sendable {
             }
         }
         return false
+    }
+
+    /// Visibility and hit testing affect the current action only, not the binding.
+    public func invalidationError(for probe: ElementProbeResult) -> HelperCommandError? {
+        guard probe.isValid else {
+            return HelperCommandError(
+                code: .staleElement,
+                message: "Element '\(ref)' (\(summary)) is no longer present in the current UI."
+            )
+        }
+        guard hasMutatedIdentity(
+            liveType: probe.normalizedType,
+            liveLabel: probe.label,
+            liveIdentifier: probe.identifier
+        ) else { return nil }
+        let nowSummary = liveIdentitySummary(
+            liveType: probe.normalizedType,
+            liveLabel: probe.label,
+            liveIdentifier: probe.identifier
+        )
+        return HelperCommandError(
+            code: .staleElement,
+            message: "Element '\(ref)' identity changed in place (was: \(summary); now: \(nowSummary))."
+        )
     }
 
     /// Concise identity summary for a live probe result used in `stale_element` diagnostics.
@@ -303,6 +324,7 @@ public final class ElementRefRegistry {
         includeSystem = false
     }
 
+    /// Inspect a binding without marking it as used.
     public func entry(for ref: String) -> RefEntry? {
         refs[ref]
     }
@@ -321,6 +343,7 @@ public final class ElementRefRegistry {
                 message: "Element ref '\(ref)' is stale or unknown (not in the current session ref cache)."
             )
         }
+        touchOrder(ref)
         return entry
     }
 

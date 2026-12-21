@@ -241,6 +241,15 @@ export const SANDBOX_BOOTSTRAP_SOURCE = String.raw`(function bootstrapTeaSandbox
     enumerable: false, configurable: true, get() { return weakMapGet.call(nodeLinks, this).window; },
   });
   attachQueryMethods(UiNode.prototype, (self) => [self]);
+  objectDefineProperty(UiNode.prototype, "closest", {
+    value: function closest(m) {
+      const pred = compileMatcher(m);
+      for (let node = this; node !== null; node = weakMapGet.call(nodeLinks, node).parent) {
+        if (pred(node)) return node;
+      }
+      return null;
+    },
+  });
 
   function UiWindow(dto) {
     if (dto.id !== undefined) this.id = dto.id;

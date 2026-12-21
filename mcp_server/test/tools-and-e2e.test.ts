@@ -404,7 +404,8 @@ describe("4-tool surface contract, platform neutrality, API reference, and live 
       expect(ref).toContain("const deadline = Date.now() + 10_000;");
       expect(ref).toContain("await tea.sleep(200);");
       expect(ref).toContain("readonly windows: UiWindow[]; readonly roots: UiNode[];");
-      expect(ref).toContain("`.parent/.window`");
+      expect(ref).toContain("`.parent/.children/.window`");
+      expect(ref).toContain("node.closest(m: UiNodeMatcher): UiNode | null");
       expect(ref).not.toContain("relying on the 500ms");
       expect(ref).not.toContain("relies on 500ms");
       expect(ref).toContain("## Orchestration Principles & Minimal Skeletons");
