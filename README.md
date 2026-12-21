@@ -11,7 +11,7 @@
   <img src="https://img.shields.io/badge/MCP_SDK-v2-2E2B27?style=flat-square" alt="MCP SDK v2" />
   <img src="https://img.shields.io/badge/Android-已可用-24B463?style=flat-square&logo=android&logoColor=white" alt="Android 已可用" />
   <img src="https://img.shields.io/badge/iOS-暂只支持模拟器_(macOS)-D97706?style=flat-square&logo=apple&logoColor=white" alt="iOS 暂只支持模拟器 (macOS)" />
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-475569?style=flat-square" alt="License: Apache-2.0" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-475569?style=flat-square" alt="License: MITNC-1.0" /></a>
 </p>
 
 <p align="center">
@@ -299,4 +299,6 @@ unzip tea-skills-v0.1.4.zip -d ~/.claude/skills/
 
 **致谢**：特别感谢 **DSH 的 CUA（Computer Use Agent）** 项目，TEA 的 `run_code` 脚本编排与按需 `inspect(...)` 工作流深受其启发。
 
-**开源协议**：[Apache License 2.0](LICENSE)（iOS Helper 内嵌的第三方组件 `WebDriverAgentLib` 采用 [BSD-3-Clause](https://github.com/appium/WebDriverAgent/blob/master/LICENSE) 协议，Copyright © 2015-present Facebook, Inc.）
+**许可证** · [MIT + NO CLAUDE (MITNC-1.0)](LICENSE)
+
+iOS Helper 内嵌的第三方组件 `WebDriverAgentLib` 采用 [BSD-3-Clause](https://github.com/appium/WebDriverAgent/blob/master/LICENSE) 协议，Copyright © 2015-present Facebook, Inc.

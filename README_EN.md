@@ -11,7 +11,7 @@
   <img src="https://img.shields.io/badge/MCP_SDK-v2-2E2B27?style=flat-square" alt="MCP SDK v2" />
   <img src="https://img.shields.io/badge/Android-Ready-24B463?style=flat-square&logo=android&logoColor=white" alt="Android Ready" />
   <img src="https://img.shields.io/badge/iOS-Simulator_Only_(macOS)-D97706?style=flat-square&logo=apple&logoColor=white" alt="iOS Simulator Only (macOS)" />
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-475569?style=flat-square" alt="License: Apache-2.0" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-475569?style=flat-square" alt="License: MITNC-1.0" /></a>
 </p>
 
 <p align="center">
@@ -299,4 +299,6 @@ unzip tea-skills-v0.1.4.zip -d ~/.claude/skills/
 
 **Acknowledgments**: Special thanks to **DSH's CUA (Computer Use Agent)** for inspiring TEA's `run_code` script orchestration and selective `inspect(...)` workflow.
 
-**License**: [Apache License 2.0](LICENSE) (the third-party `WebDriverAgentLib` embedded in the iOS Helper is licensed under the [BSD-3-Clause License](https://github.com/appium/WebDriverAgent/blob/master/LICENSE), Copyright © 2015-present Facebook, Inc.)
+**License** · [MIT + NO CLAUDE (MITNC-1.0)](LICENSE)
+
+The third-party `WebDriverAgentLib` embedded in the iOS Helper is licensed under the [BSD-3-Clause License](https://github.com/appium/WebDriverAgent/blob/master/LICENSE), Copyright © 2015-present Facebook, Inc.

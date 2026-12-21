@@ -186,13 +186,14 @@ describe("release-utils.mjs release invariants", () => {
           '<img src="docs/assets/banner-zh-light.svg" />',
           '<a href="README_EN.md">English</a>',
           '<a href="#安装与上手">安装与上手</a>',
-          '<a href="LICENSE">Apache</a>',
+          '<a href="LICENSE">License</a>',
           "[`skills/tea`](skills/tea/SKILL.md)",
           "[GitHub](https://github.com/cipherTing/TEA/releases)",
-          "[Apache License 2.0](LICENSE)",
+          "[License](LICENSE)",
         ].join("\n")}\n`,
       );
-      fs.writeFileSync(path.join(repoDir, "LICENSE"), "Apache-2.0\n");
+      const license = fs.readFileSync(new URL("../../LICENSE", import.meta.url), "utf8");
+      fs.writeFileSync(path.join(repoDir, "LICENSE"), license);
 
       const apkPath = path.join(tmp, "app-release.apk");
       const metadataPath = path.join(tmp, "output-metadata.json");
@@ -213,7 +214,7 @@ describe("release-utils.mjs release invariants", () => {
       });
       expect(fs.existsSync(res.stagedApk)).toBe(true);
       expect(fs.existsSync(res.stagedMetadata)).toBe(true);
-      expect(fs.readFileSync(path.join(repoDir, "mcp_server", "LICENSE"), "utf8")).toBe("Apache-2.0\n");
+      expect(fs.readFileSync(path.join(repoDir, "mcp_server", "LICENSE"), "utf8")).toBe(license);
 
       // stageNpmPackageAssets must never copy any iOS .zip/.ipa artifacts into mcp_server/
       const collectFiles = (dir: string, base = dir): string[] => {
@@ -255,7 +256,7 @@ describe("release-utils.mjs release invariants", () => {
       );
       expect(stagedReadme).toContain("[GitHub](https://github.com/cipherTing/TEA/releases)");
       expect(stagedReadme).toContain(
-        "[Apache License 2.0](https://github.com/cipherTing/TEA/blob/v0.1.0/LICENSE)",
+        "[License](https://github.com/cipherTing/TEA/blob/v0.1.0/LICENSE)",
       );
       expect(fs.readFileSync(path.join(repoDir, "README.md"), "utf8")).toContain(
         'src="docs/assets/banner-zh-light.svg"',
