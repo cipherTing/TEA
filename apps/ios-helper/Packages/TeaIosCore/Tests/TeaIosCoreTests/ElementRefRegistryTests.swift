@@ -255,8 +255,7 @@ final class ElementRefRegistryTests: XCTestCase {
             screenHeightPt: 852,
             screenWidthPx: 1179,
             screenHeightPx: 2556,
-            scale: 3,
-            isRef: true
+            scale: 3
         )
         XCTAssertEqual(resolved.boundsPx, PixelBounds(left: 900, top: 1800, right: 1053, bottom: 1893))
 
@@ -279,8 +278,6 @@ final class ElementRefRegistryTests: XCTestCase {
             from: Data(#"{"ref":"@7k2mpq","timeout_ms":200}"#.utf8)
         )
         XCTAssertEqual(clickRef.ref, "@7k2mpq")
-        XCTAssertNil(clickRef.selector)
-        XCTAssertNil(clickRef.include_system_ui)
         XCTAssertEqual(clickRef.timeout_ms, 200)
         XCTAssertNoThrow(try clickRef.validateTarget())
         XCTAssertEqual(try decoder.decode(ElementActionRequest.self, from: try encoder.encode(clickRef)), clickRef)
@@ -290,7 +287,6 @@ final class ElementRefRegistryTests: XCTestCase {
             from: Data(#"{"ref":"@a1b2c3","duration_ms":700,"timeout_ms":0}"#.utf8)
         )
         XCTAssertEqual(longPressRef.ref, "@a1b2c3")
-        XCTAssertNil(longPressRef.selector)
         XCTAssertEqual(longPressRef.duration_ms, 700)
         XCTAssertEqual(longPressRef.timeout_ms, 0)
         XCTAssertNoThrow(try longPressRef.validateTarget())
@@ -298,6 +294,7 @@ final class ElementRefRegistryTests: XCTestCase {
 
         let invalidPayloads = [
             #"{}"#,
+            #"{"selector":{"text":"Feed"}}"#,
             #"{"ref":"   "}"#,
             #"{"ref":"@7k2mpq","include_system_ui":true}"#,
             #"{"ref":"@7k2mpq","include_system_ui":false}"#,
@@ -305,10 +302,7 @@ final class ElementRefRegistryTests: XCTestCase {
             #"{"ref":"@7k2mpq","selector":{}}"#,
         ]
         for payload in invalidPayloads {
-            let decoded = try decoder.decode(ElementActionRequest.self, from: Data(payload.utf8))
-            XCTAssertThrowsError(try decoded.validateTarget()) { err in
-                XCTAssertEqual((err as? HelperCommandError)?.code, .invalidArgument, "ElementActionRequest should reject: \(payload)")
-            }
+            XCTAssertThrowsError(try decoder.decode(ElementActionRequest.self, from: Data(payload.utf8)).validateTarget(), payload)
         }
     }
 
@@ -321,29 +315,17 @@ final class ElementRefRegistryTests: XCTestCase {
             from: Data(#"{"ref":"@7k2mpq"}"#.utf8)
         )
         XCTAssertEqual(refReq.ref, "@7k2mpq")
-        XCTAssertNil(refReq.selector)
         try refReq.validateTarget()
         XCTAssertEqual(try decoder.decode(ResolveTargetRequest.self, from: try encoder.encode(refReq)), refReq)
 
-        let selReq = try decoder.decode(
-            ResolveTargetRequest.self,
-            from: Data(#"{"selector":{"text":"Feed"},"include_system_ui":true}"#.utf8)
-        )
-        XCTAssertNil(selReq.ref)
-        XCTAssertEqual(selReq.selector?.text, "Feed")
-        XCTAssertEqual(selReq.include_system_ui, true)
-        try selReq.validateTarget()
-
         for invalid in [
             #"{}"#,
+            #"{"selector":{"text":"Feed"}}"#,
             #"{"ref":"  "}"#,
             #"{"ref":"@7k2mpq","selector":{"text":"Feed"}}"#,
             #"{"ref":"@7k2mpq","include_system_ui":false}"#,
         ] {
-            let decoded = try decoder.decode(ResolveTargetRequest.self, from: Data(invalid.utf8))
-            XCTAssertThrowsError(try decoded.validateTarget(), "Expected ResolveTargetRequest to reject: \(invalid)") { err in
-                XCTAssertEqual((err as? HelperCommandError)?.code, .invalidArgument)
-            }
+            XCTAssertThrowsError(try decoder.decode(ResolveTargetRequest.self, from: Data(invalid.utf8)).validateTarget(), invalid)
         }
 
         let cleanResp = ResolveTargetResponse(
@@ -353,13 +335,6 @@ final class ElementRefRegistryTests: XCTestCase {
         let cleanJson = String(data: try encoder.encode(cleanResp), encoding: .utf8) ?? ""
         XCTAssertFalse(cleanJson.contains("warning"), "nil warning must be omitted: \(cleanJson)")
         XCTAssertEqual(try decoder.decode(ResolveTargetResponse.self, from: try encoder.encode(cleanResp)), cleanResp)
-
-        let warnedResp = ResolveTargetResponse(
-            bounds: PixelBounds(left: 0, top: 1047, right: 1206, bottom: 1299),
-            detail: "resolved Feed",
-            warning: "ambiguous"
-        )
-        XCTAssertEqual(try decoder.decode(ResolveTargetResponse.self, from: try encoder.encode(warnedResp)), warnedResp)
     }
 
     func testOffscreenRefRejectsTapWithoutInvalidationWhileInvalidOrRecycledRefsExpire() {
@@ -376,7 +351,7 @@ final class ElementRefRegistryTests: XCTestCase {
             probe: offscreen, targetDescription: entry.summary,
             targetOwnerPid: nil, targetWindowContextID: nil,
             screenWidthPt: 393, screenHeightPt: 852,
-            screenWidthPx: 1179, screenHeightPx: 2556, scale: 3, isRef: true
+            screenWidthPx: 1179, screenHeightPx: 2556, scale: 3
         )) { error in
             XCTAssertEqual((error as? HelperCommandError)?.code, .staleElement)
         }

@@ -37,7 +37,6 @@ final class OcclusionCheckerTests: XCTestCase {
             screenWidthPx: 1179,
             screenHeightPx: 2556,
             scale: 3.0,
-            isRef: true,
             fetchOccluder: { _ in
                 occluderCalled = true
                 return HitTestObservation(pid: 100, windowContextID: 1001, bundleId: "com.example.app")
@@ -59,7 +58,6 @@ final class OcclusionCheckerTests: XCTestCase {
                 screenWidthPx: 1179,
                 screenHeightPx: 2556,
                 scale: 3.0,
-                isRef: true,
                 fetchOccluder: { _ in
                     HitTestObservation(pid: 100, windowContextID: 1002, bundleId: "com.example.app")
                 }
@@ -84,7 +82,6 @@ final class OcclusionCheckerTests: XCTestCase {
                 screenWidthPx: 1179,
                 screenHeightPx: 2556,
                 scale: 3.0,
-                isRef: false,
                 fetchOccluder: { _ in
                     HitTestObservation(pid: 50, windowContextID: 5001, bundleId: "com.apple.springboard")
                 }
@@ -108,7 +105,6 @@ final class OcclusionCheckerTests: XCTestCase {
             screenWidthPx: 1179,
             screenHeightPx: 2556,
             scale: 3.0,
-            isRef: true,
             fetchOccluder: { _ in nil }
         )
         XCTAssertEqual(allowedNilHit.tapPxX, 450)
@@ -136,7 +132,6 @@ final class OcclusionCheckerTests: XCTestCase {
             screenWidthPx: 1179,
             screenHeightPx: 2556,
             scale: 3.0,
-            isRef: true,
             fetchOccluder: { pt in
                 hitTestedPt = pt
                 return HitTestObservation(pid: 100, windowContextID: 1001, bundleId: "com.example.app")
@@ -161,7 +156,6 @@ final class OcclusionCheckerTests: XCTestCase {
                 screenWidthPx: 1179,
                 screenHeightPx: 2556,
                 scale: 3.0,
-                isRef: true,
                 fetchOccluder: { _ in
                     HitTestObservation(pid: 50, windowContextID: 5001, bundleId: "com.apple.springboard")
                 }
@@ -192,8 +186,7 @@ final class OcclusionCheckerTests: XCTestCase {
             screenHeightPt: 852,
             screenWidthPx: 1179,
             screenHeightPx: 2556,
-            scale: 3.0,
-            isRef: true
+            scale: 3.0
         )
         XCTAssertEqual(fallback.tapPxX, 450)
         XCTAssertEqual(fallback.tapPxY, 2016)
@@ -216,14 +209,13 @@ final class OcclusionCheckerTests: XCTestCase {
             screenHeightPt: 852,
             screenWidthPx: 1179,
             screenHeightPx: 2556,
-            scale: 3.0,
-            isRef: true
+            scale: 3.0
         )
         XCTAssertEqual(outsideFallback.tapPxX, 450)
         XCTAssertEqual(outsideFallback.tapPxY, 2016)
     }
 
-    func testResolveTapPointRejectsInvalidOrOffscreenElementsWithRefVsSelectorErrorCodes() {
+    func testResolveTapPointRejectsInvalidOrOffscreenElementsAsStale() {
         let invalidProbe = ElementProbeResult(
             isValid: false,
             isVisible: nil,
@@ -240,29 +232,11 @@ final class OcclusionCheckerTests: XCTestCase {
                 screenHeightPt: 852,
                 screenWidthPx: 1179,
                 screenHeightPx: 2556,
-                scale: 3.0,
-                isRef: true
+                scale: 3.0
             )
         ) { err in
             XCTAssertEqual((err as? HelperCommandError)?.code, .staleElement)
         }
-        XCTAssertThrowsError(
-            try OcclusionChecker.resolveTapPoint(
-                probe: invalidProbe,
-                targetDescription: "Button",
-                targetOwnerPid: 100,
-                targetWindowContextID: 1001,
-                screenWidthPt: 393,
-                screenHeightPt: 852,
-                screenWidthPx: 1179,
-                screenHeightPx: 2556,
-                scale: 3.0,
-                isRef: false
-            )
-        ) { err in
-            XCTAssertEqual((err as? HelperCommandError)?.code, .elementNotFound)
-        }
-
         let offscreenProbe = ElementProbeResult(
             isValid: true,
             isVisible: true,
@@ -279,8 +253,7 @@ final class OcclusionCheckerTests: XCTestCase {
                 screenHeightPt: 852,
                 screenWidthPx: 1179,
                 screenHeightPx: 2556,
-                scale: 3.0,
-                isRef: true
+                scale: 3.0
             )
         ) { err in
             XCTAssertEqual((err as? HelperCommandError)?.code, .staleElement)
@@ -384,8 +357,7 @@ final class OcclusionCheckerTests: XCTestCase {
             screenWidthPx: 2556,
             screenHeightPx: 1179,
             scale: 3.0,
-            rotation: 90,
-            isRef: true
+            rotation: 90
         )
         XCTAssertEqual(resolved90.boundsPx, PixelBounds(left: 1800, top: 150, right: 2160, bottom: 282))
         XCTAssertEqual(resolved90.screenPt, IosPointPt(x: 640, y: 70))
@@ -421,8 +393,7 @@ final class OcclusionCheckerTests: XCTestCase {
             screenWidthPx: 2556,
             screenHeightPx: 1179,
             scale: 3.0,
-            rotation: 270,
-            isRef: false
+            rotation: 270
         )
         XCTAssertEqual(resolved270.boundsPx, PixelBounds(left: 1800, top: 150, right: 2160, bottom: 282))
         XCTAssertEqual(resolved270.screenPt, IosPointPt(x: 640, y: 70))
@@ -476,7 +447,6 @@ final class OcclusionCheckerTests: XCTestCase {
             screenWidthPx: 1179,
             screenHeightPx: 2556,
             scale: 3.0,
-            isRef: true,
             offsetPxX: 0,
             offsetPxY: -70,
             fetchOccluder: { pt in
@@ -501,7 +471,6 @@ final class OcclusionCheckerTests: XCTestCase {
                 screenWidthPx: 1179,
                 screenHeightPx: 2556,
                 scale: 3.0,
-                isRef: false,
                 offsetPxX: 0,
                 offsetPxY: -70,
                 fetchOccluder: { _ in
@@ -526,7 +495,6 @@ final class OcclusionCheckerTests: XCTestCase {
                 screenWidthPx: 1179,
                 screenHeightPx: 2556,
                 scale: 3.0,
-                isRef: true,
                 offsetPxX: 0,
                 offsetPxY: 500
             )
@@ -596,7 +564,6 @@ final class OcclusionCheckerTests: XCTestCase {
                 screenWidthPx: 1179,
                 screenHeightPx: 2556,
                 scale: 3.0,
-                isRef: true,
                 offsetPxX: Double.nan,
                 offsetPxY: 0
             )
@@ -632,7 +599,6 @@ final class OcclusionCheckerTests: XCTestCase {
             screenWidthPx: 1179,
             screenHeightPx: 2556,
             scale: 3.0,
-            isRef: true,
             offsetPxX: 0,
             offsetPxY: 0
         )
@@ -659,7 +625,6 @@ final class OcclusionCheckerTests: XCTestCase {
             screenHeightPx: 1179,
             scale: 3.0,
             rotation: 90,
-            isRef: true,
             offsetPxX: 30,
             offsetPxY: -60
         )

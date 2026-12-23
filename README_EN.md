@@ -41,42 +41,40 @@
 <tr>
 <td width="52%" valign="top">
 
-**1. Agent batches actions and assertions in `tea_run_code`**
+**1. Open a product from the current list and verify its detail heading**
 
 ```ts
-await tea.openApp("com.example.shop");
-await tea.click({ matchText: "Save" });
-const toast = await tea.waitTransient({ matchText: "Saved" });
-
-await tea.scroll({ direction: "down", distance: 45 });
-await new Promise((r) => setTimeout(r, 300));
 const snap = await tea.uiTree();
-const badges = snap
-  .filter((n) => n.id?.includes("badge"))
-  .map((n) => n.text);
-
-const shot = await tea.screenshot();
-inspect({ toast, badges }, shot);
+const items = snap.filter(n => n.text === "Blue mug");
+if (items.length !== 1 || !items[0].ref || items[0].disabled) {
+  inspect(items.map(n => [n.tag, n.bounds?.center]));
+} else {
+  await items[0].click();
+  const heading = await tea.waitFor(s => {
+    const hits = s.filter(n =>
+      n.id === "detail_title" && n.text === "Blue mug"
+    );
+    return hits.length === 1 ? hits[0] : null;
+  }, { timeoutMs: 3000 });
+  if (heading) inspect(heading.text);
+  else inspect("Detail title missing", await tea.screenshot());
+}
 ```
 
 </td>
 <td width="48%" valign="top">
 
-**2. TEA returns one crisp `timeline:` + selected shots**
+**2. Example timeline for a successful run**
 
 ```text
-status: ok (2.6s)
+status: ok (0.9s)
 
 timeline:
-   +0.0s  >>> openApp(com.example.shop)  ok 0.5s
-   +0.5s  >>> click(text="Save")         ok 0.2s
-   +0.8s  toast                          "Saved"
-   +0.8s  waitTransient                  matched toast "Saved"  0.2s
-   +0.9s  page_changed                   .Edit -> .Home
-   +1.1s  >>> scroll(down)               ok 0.4s
-   +1.8s  uiTree                         runs/.../trees/0001-uitree.txt (48 lines)  0.3s
-   +2.2s  screenshot                     runs/.../shots/0001-screenshot.jpg (1080x2400)  0.2s
-   +2.4s  inspect                        { toast, badges: [ '3' ] } [image 1: runs/.../shots/0001-screenshot.jpg]
+   +0.0s  uiTree     runs/.../trees/0001-uitree.txt (32 lines)  0.2s
+   +0.2s  >>> click("@7k2mpq")  ok 0.3s
+   +0.5s  waitFor    runs/.../trees/0002-uitree.txt (38 lines)  0.2s
+   +0.7s  waitFor    runs/.../trees/0003-uitree.txt (46 lines)  0.2s
+   +0.9s  inspect    Blue mug
 ```
 
 </td>
@@ -274,8 +272,9 @@ unzip tea-skills-v0.1.4.zip -d ~/.claude/skills/
 |---|---|
 | **Session Info** | `tea.getCapabilities()` |
 | **Apps &amp; Links** | `tea.listApps()`, `tea.openApp()`, `tea.openUrl()`, `tea.closeApp()` |
-| **Observe &amp; Wait** | `tea.uiTree()`, `tea.screenshot()`, `tea.waitTransient()`, `tea.sleep()`, `tea.isAccessibilityReady()` *(iOS only)* |
-| **Interactions** | `tea.click()`, `tea.typeText()`, `tea.setClipboard()`, `tea.scroll()`, `tea.swipe()`, `tea.drag()`, `tea.pressKey()` |
+| **Observe &amp; Wait** | `tea.uiTree()`, `tea.screenshot()`, `tea.waitFor()`, `tea.waitTransient()`, `tea.sleep()`, `tea.isAccessibilityReady()` *(iOS only)* |
+| **Nodes &amp; positions** | Use `snap.filter(n => n.bounds?.contains([x, y]))` to list nodes covering a point in the snapshot. Once you identify the target, use `await node.click()`. |
+| **Interactions** | `tea.click(point)`, `tea.typeText()`, `tea.setClipboard()`, `tea.scroll()`, `tea.swipe()`, `tea.drag()`, `tea.pressKey()` |
 | **Visual Locate** | `tea.fastFindByImage()` *(optional, requires `JEV_*`)* |
 | **App Archive** | `tea.map.overview()`, `tea.map.inspect()`, `tea.map.route()` |
 | **Helpers** | `inspect(...values)`, `console.*`, `setTimeout` / `clearTimeout` |

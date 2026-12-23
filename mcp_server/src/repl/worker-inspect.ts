@@ -27,7 +27,7 @@ export function serializeParsedNode(node: ParsedUiNode): SerializedUiNode {
     offscreen: node.offscreen,
     clipped: node.clipped,
     clippedEdges: [...node.clippedEdges],
-    bounds: node.bounds ? { ...node.bounds, center: [...node.bounds.center] } : null,
+    bounds: node.bounds,
     visible: node.visible,
     children: node.children.map(serializeParsedNode),
   };

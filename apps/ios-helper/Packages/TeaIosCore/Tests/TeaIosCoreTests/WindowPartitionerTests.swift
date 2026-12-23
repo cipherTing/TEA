@@ -4,6 +4,40 @@ import XCTest
 final class WindowPartitionerTests: XCTestCase {
     private let screenRectPt = IosRectPt(x: 0, y: 0, width: 393, height: 852)
 
+    func testMeasuredEmptyWindowPreservesItsOriginWithoutClippingItsChild() throws {
+        let point = IosRectPt(x: 22, y: 150, width: 0, height: 0)
+        let icon = IosUiNode(elementType: "Image", frame: IosRectPt(x: 0, y: 110, width: 48, height: 46), uid: "icon")
+        let root = IosUiNode(elementType: "Window", frame: point, uid: "window", children: [icon])
+        let windows = WindowPartitioner.splitApplicationWindows(
+            from: IosUiNode(elementType: "Application", frame: screenRectPt, children: [root]),
+            appId: "com.example", screenRectPt: screenRectPt
+        )
+        var win = try XCTUnwrap(windows.first)
+        XCTAssertEqual(win.boundsPt, point)
+        func render(_ window: IosWindowSnapshot) -> FormattedTreeResult {
+            CompactTreeFormatter.formatWithRefs(
+                windows: [window], screenWidthPt: 393, screenHeightPt: 852, scale: 3, rotation: 0
+            )
+        }
+        let tree = render(win)
+        XCTAssertTrue(tree.tree.contains("bounds=[66,450][66,450] focused]"), tree.tree)
+        XCTAssertTrue(tree.tree.contains("d0 Window app-id=\"com.example\" [66,450][66,450]"))
+        XCTAssertEqual(tree.refs.values.map(\.uid), ["icon"])
+        XCTAssertTrue(tree.tree.contains("Image [0,330][144,468]"))
+        win.isFiltered = true
+        XCTAssertTrue(render(win).tree.contains("bounds=[66,450][66,450] focused filtered]"))
+        win.isFiltered = false
+        win.boundsPt = nil
+        XCTAssertFalse(render(win).tree.contains("bounds="))
+        XCTAssertEqual(render(win).refs.values.map(\.uid), ["icon"])
+        win.boundsPt = IosRectPt(x: .infinity, y: 0, width: 50, height: 40)
+        XCTAssertFalse(render(win).tree.contains("bounds="))
+        win.boundsPt = IosRectPt(x: 5, y: 6, width: 0, height: 9)
+        XCTAssertTrue(render(win).tree.contains("bounds=[15,18][15,45]"))
+        win.boundsPt = IosRectPt(x: 500, y: 0, width: 50, height: 40)
+        XCTAssertTrue(render(win).tree.contains("bounds=[0,0][0,0]"))
+    }
+
     func testPartitionSpringBoardSplitsAlertAndChrome() {
         let alert = IosUiNode(
             elementType: "Alert",
@@ -136,23 +170,10 @@ final class WindowPartitionerTests: XCTestCase {
         XCTAssertLessThan(voiceIdx!, homeIdx!)
         XCTAssertFalse(tree.contains("type=ime"))
 
-        // SelectorMatcher defaults matchIndex=0 to Voice Room (top window), NOT buried Home!
-        let outcome = SelectorMatcher.match(
-            selector: ElementSelector(text: "Join"),
-            windows: windows,
-            scale: 3,
-            screenWidthPx: 1179,
-            screenHeightPx: 2556
-        )
-        guard case .ambiguous(let matches) = outcome else {
-            return XCTFail("Expected ambiguous matches across 2 windows, got \(outcome)")
-        }
-        XCTAssertEqual(matches.count, 2)
-        XCTAssertEqual(matches[0].node.uid, "uid-voice-join")
-        XCTAssertEqual(matches[0].windowContextID, 1003)
-        XCTAssertEqual(matches[0].ownerPid, 420)
-        XCTAssertEqual(matches[1].node.uid, "uid-home-join")
-        XCTAssertEqual(matches[1].windowContextID, 1001)
+        let voiceRef = ShortRefHash.encode(uid: "uid-voice-join")
+        let homeRef = ShortRefHash.encode(uid: "uid-home-join")
+        XCTAssertTrue(tree[voiceIdx!..<homeIdx!].contains(voiceRef))
+        XCTAssertTrue(tree[homeIdx!...].contains(homeRef))
     }
 
     func testSplitApplicationWindowsEmitsSingleWindowHeaderWithDirectWindowRootAndPrunesOffscreenHardwareKeyboard() {
@@ -501,17 +522,7 @@ final class WindowPartitionerTests: XCTestCase {
         XCTAssertTrue(formatted.tree.contains("[window id=w1111 type=app layer=1 bounds=[0,0][1179,2556] filtered]"))
         XCTAssertEqual(formatted.refs.count, 2, "Only auto-expanded system alert nodes may receive refs")
 
-        // SelectorMatcher must skip filtered windows and only match expanded windows.
-        let hiddenOutcome = SelectorMatcher.match(
-            selector: ElementSelector(text: "Directions"),
-            windows: filteredClosed,
-            scale: 3,
-            screenWidthPx: 1179,
-            screenHeightPx: 2556
-        )
-        guard case .notFound = hiddenOutcome else {
-            return XCTFail("Filtered window content must not be matched by SelectorMatcher, got \(hiddenOutcome)")
-        }
+        XCTAssertFalse(formatted.tree.contains("Directions"))
 
         // Requesting one specific app window expands that window + focused alert while filtering others.
         let filteredOne = WindowPartitioner.applyWindowFilter(

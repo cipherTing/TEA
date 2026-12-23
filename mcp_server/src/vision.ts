@@ -32,14 +32,6 @@ export interface ResolvedShotInput {
   runRelPath?: string;
 }
 
-export interface LocateClickTarget {
-  x: number;
-  y: number;
-  expectedWidth?: number;
-  expectedHeight?: number;
-  description?: string;
-}
-
 export interface FastFindExecutionMetadata {
   mode: "single" | "batch";
   targetKeys: string[];
@@ -54,15 +46,14 @@ export function isScreenshotHandleValue(value: unknown): value is ScreenshotHand
   );
 }
 
-export function extractLocateClickTarget(
+export function extractVisualDragPoint(
   raw: Record<string, unknown>,
-  actionLabel = "click",
-): LocateClickTarget | null {
+): { x: number; y: number } | null {
   if (raw.kind !== "locate") return null;
   if (raw.ok === false || raw.refused === true) {
     throw TeaError.failure(
       "vision_target_not_found",
-      `Cannot ${actionLabel} visual target because localization was refused.`,
+      "Cannot drag visual target because localization was refused.",
     );
   }
   const center = isPlainObject(raw.center) ? raw.center : null;
@@ -77,34 +68,10 @@ export function extractLocateClickTarget(
         : "";
     throw TeaError.failure(
       "vision_target_not_found",
-      `Cannot ${actionLabel} visual target because it was not confidently present${prob}.`,
+      `Cannot drag visual target because it was not confidently present${prob}.`,
     );
   }
-  const expW =
-    typeof raw.expectedWidth === "number" &&
-    Number.isFinite(raw.expectedWidth) &&
-    raw.expectedWidth > 0
-      ? Math.round(raw.expectedWidth)
-      : undefined;
-  const expH =
-    typeof raw.expectedHeight === "number" &&
-    Number.isFinite(raw.expectedHeight) &&
-    raw.expectedHeight > 0
-      ? Math.round(raw.expectedHeight)
-      : undefined;
-  const desc =
-    typeof raw.description === "string" && raw.description.trim()
-      ? raw.description.trim()
-      : undefined;
-
-  return {
-    x: cx,
-    y: cy,
-    ...(expW !== undefined && expH !== undefined
-      ? { expectedWidth: expW, expectedHeight: expH }
-      : {}),
-    ...(desc ? { description: desc } : {}),
-  };
+  return { x: cx, y: cy };
 }
 
 function normalizeFastFindArgs(

@@ -38,6 +38,9 @@ import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
 import java.net.BindException
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
 
 /** Single dispatch entry for the helper command set. */
 fun interface CommandExecutor {
@@ -153,10 +156,10 @@ class CommandServer(
  *   GET  /state                    -> helper clock, keyboard visibility, and drained transient events
  *   POST /landing                  -> session-end cleanup
  *   POST /action_boundary          -> mark host-dispatched action boundary for wait_transient
- *   POST /click_element            -> fresh selector lookup + tap
+ *   POST /click_element            -> live ref lookup + tap
  *   POST /click_screen             -> explicit screen-coordinate tap or long-press
- *   POST /long_press_element       -> fresh selector or ref lookup + long-press
- *   POST /resolve_target           -> resolve ref or selector to live clipped pixel bounds
+ *   POST /long_press_element       -> live ref lookup + long-press
+ *   POST /resolve_target           -> resolve ref to live clipped pixel bounds
  *   POST /swipe                    -> two-point swipe (hold_end=false) or zero-inertia scroll (hold_end=true) in pixels
  *   POST /text                     -> set or append text on the focused editable field
  *   POST /clipboard                -> stage plain text onto the device clipboard
@@ -264,7 +267,7 @@ fun Application.helperApi(
         }
 
         post("/click_element") {
-            call.authed(onHostActivity) { call.respondResult(executor.execute(call.receive<HelperCommand.ClickElement>())) }
+            call.authed(onHostActivity) { call.respondResult(executor.execute(call.receiveRefCommand<HelperCommand.ClickElement>())) }
         }
 
         post("/click_screen") {
@@ -272,11 +275,11 @@ fun Application.helperApi(
         }
 
         post("/long_press_element") {
-            call.authed(onHostActivity) { call.respondResult(executor.execute(call.receive<HelperCommand.LongPressElement>())) }
+            call.authed(onHostActivity) { call.respondResult(executor.execute(call.receiveRefCommand<HelperCommand.LongPressElement>())) }
         }
 
         post("/resolve_target") {
-            call.authed(onHostActivity) { call.respondResult(executor.execute(call.receive<HelperCommand.ResolveTarget>())) }
+            call.authed(onHostActivity) { call.respondResult(executor.execute(call.receiveRefCommand<HelperCommand.ResolveTarget>())) }
         }
 
         post("/swipe") {
@@ -305,6 +308,19 @@ internal fun parseWindowFilterQuery(raw: String?): Set<String>? {
     if (raw.isNullOrBlank()) return null
     val ids = raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
     return ids.ifEmpty { null }
+}
+
+// HelperJson ignores extra keys. Do not silently act on a ref with conflicting target fields.
+private suspend inline fun <reified T : HelperCommand> ApplicationCall.receiveRefCommand(): T {
+    val body = receive<JsonObject>()
+    if ("selector" in body || "include_system_ui" in body) {
+        throw HelperCommandException(ErrorCode.INVALID_ARGUMENT, "Element actions accept only a ref as the target.")
+    }
+    return try {
+        HelperJson.decodeFromJsonElement<T>(body)
+    } catch (e: SerializationException) {
+        throw BadRequestException("Invalid element action body", e)
+    }
 }
 
 private suspend fun ApplicationCall.authed(

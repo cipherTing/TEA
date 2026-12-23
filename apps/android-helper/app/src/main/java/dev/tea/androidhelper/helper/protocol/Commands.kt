@@ -3,19 +3,7 @@ package dev.tea.androidhelper.helper.protocol
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
-@Serializable
-data class ElementSelector(
-    val id: String? = null,
-    val text: String? = null,
-    val label: String? = null,
-    @SerialName("element_type") val elementType: String? = null,
-    @SerialName("anchor_text") val anchorText: String? = null,
-    val index: Int? = null,
-    @SerialName("match_mode") val matchMode: MatchMode? = null,
-    @SerialName("include_system_ui") val includeSystemUi: Boolean = false,
-)
-
-/** How selector values are compared against node attributes. */
+/** Text matching for transient events. */
 @Serializable
 enum class MatchMode {
     @SerialName("exact")
@@ -33,12 +21,10 @@ sealed interface HelperCommand {
 
     data object Landing : HelperCommand
 
-    /** Resolve a selector or component ref in the live accessibility hierarchy, then tap its center. */
+    /** Resolve a component ref in the live accessibility hierarchy, then tap its center. */
     @Serializable
     data class ClickElement(
-        val selector: ElementSelector? = null,
-        val ref: String? = null,
-        @SerialName("include_system_ui") val includeSystemUi: Boolean? = null,
+        val ref: String,
         @SerialName("timeout_ms") val timeoutMs: Long? = null,
         @SerialName("offset_x") val offsetX: Float? = null,
         @SerialName("offset_y") val offsetY: Float? = null,
@@ -56,24 +42,20 @@ sealed interface HelperCommand {
         @SerialName("expected_height") val expectedHeight: Int? = null,
     ) : HelperCommand
 
-    /** Selector- or ref-based long press. */
+    /** Ref-based long press. */
     @Serializable
     data class LongPressElement(
-        val selector: ElementSelector? = null,
-        val ref: String? = null,
-        @SerialName("include_system_ui") val includeSystemUi: Boolean? = null,
+        val ref: String,
         @SerialName("duration_ms") val durationMs: Long? = null,
         @SerialName("timeout_ms") val timeoutMs: Long? = null,
         @SerialName("offset_x") val offsetX: Float? = null,
         @SerialName("offset_y") val offsetY: Float? = null,
     ) : HelperCommand
 
-    /** Resolve a component ref or selector into live clipped physical pixel bounds. */
+    /** Resolve a component ref into live clipped physical pixel bounds. */
     @Serializable
     data class ResolveTarget(
-        val ref: String? = null,
-        val selector: ElementSelector? = null,
-        @SerialName("include_system_ui") val includeSystemUi: Boolean? = null,
+        val ref: String,
     ) : HelperCommand
 
     /** Explicit two-point swipe, zero-inertia scroll (`hold_end=true`), or hold-and-drag (`hold_start_ms > 0`) in physical pixels. */

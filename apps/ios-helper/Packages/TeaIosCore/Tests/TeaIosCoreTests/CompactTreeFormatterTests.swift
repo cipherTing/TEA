@@ -1296,6 +1296,7 @@ final class CompactTreeFormatterTests: XCTestCase {
             elementType: "Cell",
             frame: .zero,
             isVisible: true,
+            uid: "uid-zero-cell",
             children: [
                 IosUiNode(
                     elementType: "StaticText",
@@ -1322,6 +1323,76 @@ final class CompactTreeFormatterTests: XCTestCase {
             includeInvisible: false
         )
         let childRef = ShortRefHash.encode(uid: "uid-zero-cell-child")
+        XCTAssertNil(formatted.refs[ShortRefHash.encode(uid: "uid-zero-cell")])
+        XCTAssertEqual(formatted.refs[childRef]?.uid, "uid-zero-cell-child")
+        XCTAssertTrue(formatted.tree.contains("Cell [0,0][0,0]"), formatted.tree)
         XCTAssertTrue(formatted.tree.contains("\(childRef) StaticText text=\"Inside Zero Cell\" [40,400][360,460]"), formatted.tree)
+    }
+
+    func testInputTitleFallbackLabelAndInvisibleNodes() {
+        let emailRow = IosUiNode(
+            elementType: "Cell",
+            frame: IosRectPt(x: 0, y: 100, width: 393, height: 60),
+            children: [
+                IosUiNode(
+                    elementType: "TextField",
+                    label: nil,
+                    title: "Email",
+                    placeholderValue: "you@example.com",
+                    identifier: "tf_primary_email",
+                    frame: IosRectPt(x: 16, y: 112, width: 280, height: 36)
+                ),
+                IosUiNode(
+                    elementType: "Button",
+                    label: "Clear",
+                    identifier: "btn_clear_email",
+                    frame: IosRectPt(x: 310, y: 115, width: 60, height: 30)
+                ),
+            ]
+        )
+        let dupField = IosUiNode(
+            elementType: "TextField",
+            label: nil,
+            title: "Email",
+            identifier: "tf_secondary_email",
+            frame: IosRectPt(x: 16, y: 180, width: 280, height: 36)
+        )
+        let hiddenField = IosUiNode(
+            elementType: "TextField",
+            label: nil,
+            title: "Secret Hidden",
+            identifier: "tf_hidden",
+            frame: IosRectPt(x: 16, y: 240, width: 280, height: 36),
+            isVisible: false
+        )
+        let nanField = IosUiNode(
+            elementType: "TextField",
+            label: nil,
+            title: "NaN Frame",
+            frame: IosRectPt(x: .nan, y: 300, width: 200, height: 36)
+        )
+        let win = IosWindowSnapshot(
+            appId: "com.demo.inputs",
+            type: .app,
+            layer: 1,
+            boundsPt: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+            focused: true,
+            root: IosUiNode(
+                elementType: "Application",
+                frame: IosRectPt(x: 0, y: 0, width: 393, height: 852),
+                children: [emailRow, dupField, hiddenField, nanField]
+            )
+        )
+
+        let formatted = CompactTreeFormatter.formatWithRefs(
+            windows: [win],
+            screenWidthPt: 393,
+            screenHeightPt: 852,
+            scale: 2,
+            rotation: 0,
+            includeInvisible: false
+        ).tree
+        XCTAssertTrue(formatted.contains("Email"))
+        XCTAssertFalse(formatted.contains("Secret Hidden"))
     }
 }

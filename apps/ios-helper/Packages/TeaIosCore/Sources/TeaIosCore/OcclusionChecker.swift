@@ -156,7 +156,7 @@ public enum OcclusionChecker {
     /// them into app-orientation coordinates via `OrientationGeometry.fromSpringboardPortrait*`
     /// whenever `rotation` is non-zero.
     ///
-    /// - Rejects invalid or off-screen elements with `.staleElement` (ref) / `.elementNotFound` (selector).
+    /// - Rejects invalid or off-screen elements with `.staleElement`.
     /// - When an explicit non-zero pixel offset (`offsetPxX` / `offsetPxY`) is supplied, taps `center + offset`
     ///   (validating screen bounds without clamping) and does not let Apple's `visiblePointPt` override it.
     /// - Otherwise uses Apple's exposed `visiblePointPt` (when `isVisible != false`, valid, and inside the element's
@@ -176,7 +176,6 @@ public enum OcclusionChecker {
         screenHeightPx: Int,
         scale: Double,
         rotation: Int? = nil,
-        isRef: Bool,
         offsetPxX: Double = 0,
         offsetPxY: Double = 0,
         fetchOccluder: ((_ tapScreenPt: IosPointPt) -> HitTestObservation?)? = nil
@@ -189,7 +188,7 @@ public enum OcclusionChecker {
         }
         guard probe.isValid else {
             throw HelperCommandError(
-                code: isRef ? .staleElement : .elementNotFound,
+                code: .staleElement,
                 message: "Target [\(targetDescription)] is no longer valid in the current UI."
             )
         }
@@ -205,7 +204,7 @@ public enum OcclusionChecker {
         )
         guard !boundsPx.isEmpty else {
             throw HelperCommandError(
-                code: isRef ? .staleElement : .elementNotFound,
+                code: .staleElement,
                 message: "Target [\(targetDescription)] is no longer visible within the screen bounds."
             )
         }

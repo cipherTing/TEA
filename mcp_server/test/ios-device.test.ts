@@ -1443,7 +1443,7 @@ describe("IosDeviceProvider", () => {
 
       // 3. POST /resolve_target round-trip
       const resolved = await provider.perform(connection, "resolve_target", {
-        selector: { label: "Buy" },
+        ref: "@buy001",
       });
       expect(JSON.parse(resolved)).toEqual({
         ok: true,

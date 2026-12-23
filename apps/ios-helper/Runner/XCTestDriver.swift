@@ -360,8 +360,7 @@ internal final class XCTestDriver {
 
     private func probeLiveElement(
         _ axElement: AnyObject,
-        description: String,
-        unavailableCode: HelperErrorCode
+        description: String
     ) throws -> ElementProbeResult {
         let raw: TEAWDAElementProbe
         do {
@@ -370,7 +369,7 @@ internal final class XCTestDriver {
             let kind = SnapshotPolicy.classifySnapshotError(from: error)
             let shortName = SnapshotPolicy.extractShortErrorName(from: error)
             throw HelperCommandError(
-                code: kind == .timeout ? .timeout : unavailableCode,
+                code: kind == .timeout ? .timeout : .staleElement,
                 message: "Failed to probe live attributes for [\(description)] (\(shortName))."
             )
         }
@@ -412,7 +411,7 @@ internal final class XCTestDriver {
         }
         let metrics = try observer.readScreenMetrics(activePid: entry.ownerPid ?? 0)
         let probe = try probeLiveElement(
-            axElement, description: "\(entry.ref) \(entry.summary)", unavailableCode: .staleElement
+            axElement, description: "\(entry.ref) \(entry.summary)"
         )
         if let error = entry.invalidationError(for: probe) {
             refRegistry.remove(ref: entry.ref)
@@ -424,44 +423,28 @@ internal final class XCTestDriver {
 
     private func resolveTargetBounds(_ req: ResolveTargetRequest) throws -> ResolveTargetResponse {
         try req.validateTarget()
-        if let ref = req.ref {
-            let entry = try refRegistry.requireEntry(for: ref)
-            let (metrics, probe) = try probeRef(entry)
-            let boundsPx = OcclusionChecker.liveClippedBoundsPx(
-                framePt: probe.framePt,
-                screenWidthPt: metrics.widthPt,
-                screenHeightPt: metrics.heightPt,
-                screenWidthPx: metrics.widthPx,
-                screenHeightPx: metrics.heightPx,
-                scale: metrics.scale,
-                rotation: metrics.rotation
-            )
-            guard !boundsPx.isEmpty else {
-                throw HelperCommandError(
-                    code: .staleElement,
-                    message: "Element '\(ref)' (\(entry.summary)) has no visible area in the current UI."
-                )
-            }
-            return ResolveTargetResponse(
-                ok: true,
-                bounds: boundsPx,
-                detail: "resolved \(ref) \(entry.summary)"
+        let ref = req.ref
+        let entry = try refRegistry.requireEntry(for: ref)
+        let (metrics, probe) = try probeRef(entry)
+        let boundsPx = OcclusionChecker.liveClippedBoundsPx(
+            framePt: probe.framePt,
+            screenWidthPt: metrics.widthPt,
+            screenHeightPt: metrics.heightPt,
+            screenWidthPx: metrics.widthPx,
+            screenHeightPx: metrics.heightPx,
+            scale: metrics.scale,
+            rotation: metrics.rotation
+        )
+        guard !boundsPx.isEmpty else {
+            throw HelperCommandError(
+                code: .staleElement,
+                message: "Element '\(ref)' (\(entry.summary)) has no visible area in the current UI."
             )
         }
-
-        guard var effectiveSelector = req.selector else {
-            throw HelperCommandError(code: .invalidArgument, message: "Provide either 'selector' or 'ref'.")
-        }
-        if let includeSystemUi = req.include_system_ui {
-            effectiveSelector.include_system_ui = includeSystemUi || effectiveSelector.include_system_ui
-        }
-        let (match, ctx, ambiguityWarning) = try awaitMatch(selector: effectiveSelector, timeoutMs: 0)
-        recordObservations(from: ctx)
         return ResolveTargetResponse(
             ok: true,
-            bounds: match.boundsPx,
-            detail: "resolved \(match.description)",
-            warning: ambiguityWarning
+            bounds: boundsPx,
+            detail: "resolved \(ref) \(entry.summary)"
         )
     }
 
@@ -470,128 +453,35 @@ internal final class XCTestDriver {
         let offsetPxX = req.offset_x ?? 0
         let offsetPxY = req.offset_y ?? 0
 
-        if let ref = req.ref {
-            let entry = try refRegistry.requireEntry(for: ref)
-            let clampedTimeoutMs = min(500, max(0, req.timeout_ms ?? 0))
-            let deadline = Date().addingTimeInterval(Double(clampedTimeoutMs) / 1000.0)
-            while true {
-                let (metrics, probe) = try probeRef(entry)
-                let tapPoint: ResolvedTapPoint
-                do {
-                    tapPoint = try resolveTapPointWithOccluder(
-                        probe: probe,
-                        targetDescription: "\(ref) \(entry.summary)",
-                        targetOwnerPid: entry.ownerPid,
-                        targetWindowContextID: entry.windowContextID,
-                        metrics: metrics,
-                        isRef: true,
-                        offsetPxX: offsetPxX,
-                        offsetPxY: offsetPxY
-                    )
-                } catch let err as HelperCommandError where err.code == .staleElement && Date() < deadline {
-                    // Wait only for the same element to come on screen. Never replay a dispatched tap.
-                    runMainLoopPollInterval(min(0.1, max(0.0, deadline.timeIntervalSinceNow)))
-                    continue
-                }
-                return try executeResolvedTap(
-                    tapPoint: tapPoint,
+        let ref = req.ref
+        let entry = try refRegistry.requireEntry(for: ref)
+        let clampedTimeoutMs = min(500, max(0, req.timeout_ms ?? 0))
+        let deadline = Date().addingTimeInterval(Double(clampedTimeoutMs) / 1000.0)
+        while true {
+            let (metrics, probe) = try probeRef(entry)
+            let tapPoint: ResolvedTapPoint
+            do {
+                tapPoint = try resolveTapPointWithOccluder(
+                    probe: probe,
+                    targetDescription: "\(ref) \(entry.summary)",
+                    targetOwnerPid: entry.ownerPid,
+                    targetWindowContextID: entry.windowContextID,
                     metrics: metrics,
-                    durationMs: durationMs,
-                    warning: nil,
-                    targetLabel: "\(ref) \(entry.summary)"
+                    offsetPxX: offsetPxX,
+                    offsetPxY: offsetPxY
                 )
+            } catch let err as HelperCommandError where err.code == .staleElement && Date() < deadline {
+                // Wait only for the same element to come on screen. Never replay a dispatched tap.
+                runMainLoopPollInterval(min(0.1, max(0.0, deadline.timeIntervalSinceNow)))
+                continue
             }
-        }
-
-        // Selector path: match in live snapshot, then verify liveness and cross-window/cross-process occlusion via single-element probe.
-        guard var effectiveSelector = req.selector else {
-            throw HelperCommandError(code: .invalidArgument, message: "Provide either 'selector' or 'ref'.")
-        }
-        if let includeSystemUi = req.include_system_ui {
-            effectiveSelector.include_system_ui = includeSystemUi || effectiveSelector.include_system_ui
-        }
-        let (match, ctx, ambiguityWarning) = try awaitMatch(selector: effectiveSelector, timeoutMs: req.timeout_ms ?? 0)
-        recordObservations(from: ctx)
-
-        if let uid = match.node.uid, let axElement = ctx.axElementsByUid[uid] {
-            let probe = try probeLiveElement(
-                axElement, description: match.description, unavailableCode: .elementNotFound
-            )
-            let tapPoint = try resolveTapPointWithOccluder(
-                probe: probe,
-                targetDescription: match.description,
-                targetOwnerPid: match.ownerPid,
-                targetWindowContextID: match.windowContextID,
-                metrics: ctx.metrics,
-                isRef: false,
-                offsetPxX: offsetPxX,
-                offsetPxY: offsetPxY
-            )
             return try executeResolvedTap(
                 tapPoint: tapPoint,
-                metrics: ctx.metrics,
+                metrics: metrics,
                 durationMs: durationMs,
-                warning: ambiguityWarning,
-                targetLabel: match.description
+                targetLabel: "\(ref) \(entry.summary)"
             )
         }
-
-        // Fallback when element has no live AX handle (cross-window hit-test guard).
-        guard !match.boundsPx.isEmpty else {
-            throw HelperCommandError(code: .elementNotFound, message: "The matched element has no visible area.")
-        }
-        let (centerPxX, centerPxY) = match.boundsPx.clampedCenterPx
-        let tapPxX: Int
-        let tapPxY: Int
-        let tapScreenPt: IosPointPt
-        if offsetPxX != 0 || offsetPxY != 0 {
-            let shifted = try OcclusionChecker.applyPixelOffset(
-                centerPxX: centerPxX,
-                centerPxY: centerPxY,
-                offsetPxX: offsetPxX,
-                offsetPxY: offsetPxY,
-                screenWidthPx: ctx.metrics.widthPx,
-                screenHeightPx: ctx.metrics.heightPx,
-                scale: ctx.metrics.scale
-            )
-            tapPxX = shifted.tapPxX
-            tapPxY = shifted.tapPxY
-            tapScreenPt = shifted.screenPt
-        } else {
-            tapPxX = centerPxX
-            tapPxY = centerPxY
-            tapScreenPt = IosPointPt(
-                x: OrientationGeometry.pxToPt(tapPxX, scale: ctx.metrics.scale),
-                y: OrientationGeometry.pxToPt(tapPxY, scale: ctx.metrics.scale)
-            )
-        }
-        let holdSec = durationMs.map { Double($0) / 1000.0 } ?? PointerGesturePlanner.defaultTapHoldSec
-        let plan = PointerGesturePlanner.planTap(
-            atScreenPt: tapScreenPt,
-            screenSizePt: ctx.metrics.sizePt,
-            rotation: ctx.metrics.rotation,
-            holdSec: holdSec
-        )
-        let hit = TEAWDABridge.hitTest(
-            atPortraitPoint: CGPoint(x: plan.startPt.x, y: plan.startPt.y),
-            expectedPid: match.ownerPid ?? 0
-        ).map { HitTestObservation(pid: $0.pid, windowContextID: $0.windowContextID, bundleId: $0.bundleId) }
-        try OcclusionChecker.evaluateHitTest(
-            targetOwnerPid: match.ownerPid,
-            targetWindowContextID: match.windowContextID,
-            targetDescription: match.description,
-            tapPxX: tapPxX,
-            tapPxY: tapPxY,
-            hitTest: hit
-        )
-        let resolved = ResolvedTapPoint(tapPxX: tapPxX, tapPxY: tapPxY, screenPt: tapScreenPt, boundsPx: match.boundsPx)
-        return try executeResolvedTap(
-            tapPoint: resolved,
-            metrics: ctx.metrics,
-            durationMs: durationMs,
-            warning: ambiguityWarning,
-            targetLabel: match.description
-        )
     }
 
     private func resolveTapPointWithOccluder(
@@ -600,7 +490,6 @@ internal final class XCTestDriver {
         targetOwnerPid: Int32?,
         targetWindowContextID: Int64?,
         metrics: ScreenMetrics,
-        isRef: Bool,
         offsetPxX: Double = 0,
         offsetPxY: Double = 0
     ) throws -> ResolvedTapPoint {
@@ -615,7 +504,6 @@ internal final class XCTestDriver {
             screenHeightPx: metrics.heightPx,
             scale: metrics.scale,
             rotation: metrics.rotation,
-            isRef: isRef,
             offsetPxX: offsetPxX,
             offsetPxY: offsetPxY,
             fetchOccluder: { tapScreenPt in
@@ -636,7 +524,6 @@ internal final class XCTestDriver {
         tapPoint: ResolvedTapPoint,
         metrics: ScreenMetrics,
         durationMs: Int?,
-        warning: String?,
         targetLabel: String
     ) throws -> SimpleResponse {
         let holdSec = durationMs.map { Double($0) / 1000.0 } ?? PointerGesturePlanner.defaultTapHoldSec
@@ -651,14 +538,12 @@ internal final class XCTestDriver {
         if let durationMs {
             return SimpleResponse(
                 ok: true,
-                detail: "long-pressed \(targetLabel) at \(tapPoint.tapPxX),\(tapPoint.tapPxY) for \(durationMs)ms",
-                warning: warning
+                detail: "long-pressed \(targetLabel) at \(tapPoint.tapPxX),\(tapPoint.tapPxY) for \(durationMs)ms"
             )
         }
         return SimpleResponse(
             ok: true,
-            detail: "clicked \(targetLabel) at \(tapPoint.tapPxX),\(tapPoint.tapPxY)",
-            warning: warning
+            detail: "clicked \(targetLabel) at \(tapPoint.tapPxX),\(tapPoint.tapPxY)"
         )
     }
 
@@ -859,34 +744,6 @@ internal final class XCTestDriver {
                 )
             }
             runMainLoopPollInterval(min(0.1, max(0.0, deadline - nowUptime)))
-        }
-    }
-
-    private func awaitMatch(
-        selector: ElementSelector,
-        timeoutMs: Int
-    ) throws -> (match: MatchedNode, ctx: SnapshotContext, warning: String?) {
-        let clampedTimeoutMs = min(500, max(0, timeoutMs))
-        let deadline = Date().addingTimeInterval(Double(clampedTimeoutMs) / 1000.0)
-
-        while true {
-            let ctx = try observer.captureSnapshotContext(includeSystem: selector.include_system_ui)
-            let outcome = SelectorMatcher.match(
-                selector: selector,
-                windows: ctx.windows,
-                scale: ctx.metrics.scale,
-                screenWidthPx: ctx.metrics.widthPx,
-                screenHeightPx: ctx.metrics.heightPx
-            )
-            switch SelectorMatcher.selectForAction(outcome: outcome, selector: selector) {
-            case .invalidSelector(let msg): throw HelperCommandError(code: .invalidSelector, message: msg)
-            case .selected(let matched, let warning): return (matched, ctx, warning)
-            case .retryableIndexOutOfRange(let msg):
-                if Date() >= deadline { throw HelperCommandError(code: .elementIndexOutOfRange, message: msg) }
-            case .retryableNotFound(let msg):
-                if Date() >= deadline { throw HelperCommandError(code: .elementNotFound, message: msg) }
-            }
-            runMainLoopPollInterval(min(0.1, max(0.0, deadline.timeIntervalSinceNow)))
         }
     }
 

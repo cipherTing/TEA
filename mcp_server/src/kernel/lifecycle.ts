@@ -1,9 +1,5 @@
 import { abortableSleep } from "../abort.js";
-import {
-  currentForegroundField,
-  isIosPlatform,
-  type ProviderRuntimeInfo,
-} from "../device/types.js";
+import { isIosPlatform, type ProviderRuntimeInfo } from "../device/types.js";
 import { TeaError } from "../errors.js";
 import { validateOpenUrl } from "../params.js";
 import {
@@ -128,14 +124,12 @@ export async function executeGetCapabilities(ctx: KernelContext, traceCtx?: Trac
     helperReachable = probes.reachable;
   }
 
-  const fgField = active ? currentForegroundField(active.platform, active.currentPage) : {};
   const hardwareKeyboardConnected = runtimeInfo?.hardwareKeyboardConnected;
   const hasHardwareKeyboardConnected = hardwareKeyboardConnected !== undefined;
   const out = {
     platform: active?.platform ?? null,
     activeSession: active !== null,
     helperReachable,
-    ...fgField,
     runDir: active?.runDir.relative ?? null,
     visionConfigured: ctx.host.hasJevService(),
     supportedKeys: caps ? [...caps.supportedKeys] : ([] as PressKey[]),

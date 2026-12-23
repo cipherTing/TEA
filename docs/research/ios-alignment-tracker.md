@@ -5,7 +5,7 @@
 > - 生态全景：[ios-automation-ecosystem-survey.md](ios-automation-ecosystem-survey.md)
 > - 模拟器 4 路深度调研（Context7 + 源码实证）：[ios-deep-dive-mechanisms-distribution-tree.md](ios-deep-dive-mechanisms-distribution-tree.md)
 > - 真机方案深度剖析与评估（Mobile-MCP vs Appium 及其他大项目）：[ios-real-device-architecture-comparison.md](ios-real-device-architecture-comparison.md)  
-> **最后更新**：2026-12-21
+> **最后更新**：2026-12-23
 
 ---
 
@@ -30,9 +30,10 @@
 | **瞬态提示与系统事件** | 仅监听**系统通知横幅**，系统能提供什么事件就记什么。 |
 | **人工触控监听（`user_interaction`）** | 忽略，不做。 |
 | **容器吞并子节点（`isAccessibilityElement = true`）** | 暂不管，由截图/视觉兜底。 |
+| **元素定位与动作** | 当前取舍见[统一在 UI 树中选择操作目标](../../.agents/notes/implemented/simplification/2026-12-23-tree-only-element-queries.md)。下文关于选择器动作和多匹配告警的内容仅记录当时实现。 |
 | **抓树深度与频率** | 当前深度保护和转换预算见 [SnapshotPolicy.swift](../../apps/ios-helper/Packages/TeaIosCore/Sources/TeaIosCore/SnapshotPolicy.swift)，调用频率由 [观察接口](../../mcp_server/src/kernel/observe.ts) 控制。 |
 | **模拟器商店包与硬件外设限制** | 跳过，作为纯模拟器既有前提。 |
-| **节点状态字段与遮挡边界** | 双端共有状态定稿为 **`focused`、`selected`、`checked`、`disabled`（沿用现行规则：正常不输出、禁用才输出 `disabled`）与 `password`**；Android 保持既有 `clickable` 等扩展不动；**iOS 节点经 `parseTree` 解析后严禁塞入 `clickable: false` 等 Android 专属假字段**。抓树不输出 `hittable`。点击前对跨进程、跨窗口遮挡的判定见 [OcclusionChecker.swift](../../apps/ios-helper/Packages/TeaIosCore/Sources/TeaIosCore/OcclusionChecker.swift)。同一窗口内有多个控件重叠时，派发成功无法证明目标控件收到触摸。 |
+| **节点状态字段与遮挡边界** | 双端共有状态定稿为 **`focused`、`selected`、`checked`、`disabled`（沿用现行规则：正常不输出、禁用才输出 `disabled`）与 `password`**；Android 保持既有 `clickable` 等扩展不动；**iOS 节点经 `parseTree` 解析后严禁塞入 `clickable: false` 等 Android 专属假字段**。抓树不输出 `hittable`。点击前对跨进程、跨窗口遮挡的判定见 [OcclusionChecker.swift](../../apps/ios-helper/Packages/TeaIosCore/Sources/TeaIosCore/OcclusionChecker.swift)。同窗遮挡的取舍及误点风险见 [Agent Note](../../.agents/notes/implemented/architecture/2026-12-08-ios-same-window-occlusion.md)。 |
 | **设备运行日志主动捕获** | **暂不做**（维持现有后台自动 Crash / ANR / Watchdog 落盘诊断即可）。 |
 | **输入、剪贴板、粘贴、系统键与 `WKWebView`** | 按 DSH 单原语彻底正交拆解（方案 B）：废弃两步合体 `tea.paste`，文本输入定稿为纯已聚焦单步原语 **`tea.typeText`**（Android 支持 `append?` 与 `""` 原子清空，单次 `findFocusedInput()` + `ACTION_SET_TEXT`；iOS 仅接受文本字符串/对象并委托 WDA `FBTypeText` 向当前焦点一次性派发键盘事件，拒绝 `append` 与 `""`，双端均彻底移除选择器、隐藏点击与焦点轮询）；新增全端通用纯单原语 **`tea.setClipboard(text)`**（Android 复用 `/clipboard`，`ios-simulator` 走 `simctl pbcopy`，`ios-device` 走设备内 Helper `POST /clipboard` 委托 WDA `FBPasteboard` 纯派发写入剪贴板，零 UI 副作用）；**`tea.pressKey("paste")`** 仅在 Android 支持（`KEYCODE_PASTE 279`），iOS 保持 `home`/`enter`/`backspace`（调 `"paste"` 直报 `unsupported_key`）。Android 文档引导 `setClipboard` 衔接 `pressKey("paste")`；iOS 文档按自身独立视角说明 `typeText` / `pressKey` 仅负责派发键盘事件（不保证一定生效，动作后通过观察确认）以及 `setClipboard` 配合点击/长按输入框点 `"Paste"` / `"粘贴"` 完成粘贴。不管 `WKWebView` `isInspectable`。 |
 

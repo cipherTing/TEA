@@ -39,14 +39,13 @@ internal final class SnapshotEngine {
 
         let rawFrame = snapshot.frame
         let frameFinite = isFiniteRect(rawFrame)
-        let framePt = frameFinite
-            ? IosRectPt(
-                x: Double(rawFrame.origin.x),
-                y: Double(rawFrame.origin.y),
-                width: Double(rawFrame.size.width),
-                height: Double(rawFrame.size.height)
-            )
-            : .zero
+        // Keep unavailable measurements distinct from a real zero-size frame at the origin.
+        let framePt = IosRectPt(
+            x: Double(rawFrame.origin.x),
+            y: Double(rawFrame.origin.y),
+            width: Double(rawFrame.size.width),
+            height: Double(rawFrame.size.height)
+        )
 
         let typeName = TEAWDABridge.shortElementTypeName(snapshot.elementType)
         let identifier = CompactTreeFormatter.nonBlank(snapshot.identifier)

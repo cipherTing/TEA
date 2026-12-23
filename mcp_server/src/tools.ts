@@ -395,7 +395,7 @@ export function registerTeaTools(
     {
       title: "Get TEA Runtime API Reference",
       description:
-        "Return the complete `tea.*` runtime API reference for `tea_run_code`: signatures, return types, parameter bounds, runtime invariants (timing and wait rules, `waitTransient`, queryable `uiTree()` snapshots, visual localization, `inspect`), and orchestration principles for the active session's platform (or the requested `platform`). `tea.map.*` queries do not require calling this first; call `tea_get_api_reference({})` after `preflight` before your first device-driving `tea_run_code` program, after switching platforms, and whenever it is no longer in context.",
+        "Return the runtime API reference and examples for the active or requested platform. Read after `preflight` before device interaction, on platform changes or when the reference leaves context.",
       inputSchema: toPortableMcpSchema(TeaGetApiReferenceParamsSchema),
       annotations: {
         title: "Get TEA Runtime API Reference",
@@ -413,7 +413,7 @@ export function registerTeaTools(
     {
       title: "Run TEA Orchestration Code",
       description:
-        "Execute persistent async TS/JS using pre-injected `tea.*` (where `tea.uiTree()` returns a queryable snapshot directly) and `inspect(...values)` (for selected text/images). Top-level bindings persist across calls. `tea.map.*` and `tea.getCapabilities()` work before `preflight` without calling `tea_get_api_reference` first; call `tea_get_api_reference({})` after `preflight` (and on platform switch) before device-driving code for exact signatures, return types, and runtime rules.",
+        "Execute TS/JS with the TEA API. Top-level bindings persist across calls. `tea.map.*` and `tea.getCapabilities()` work before `preflight`. See `tea_get_api_reference` for the runtime contract.",
       inputSchema: toPortableMcpSchema(TeaRunCodeParamsSchema),
       annotations: {
         title: "Run TEA Orchestration Code",

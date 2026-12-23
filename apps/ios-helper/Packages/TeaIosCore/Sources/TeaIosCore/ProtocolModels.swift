@@ -12,7 +12,6 @@ public enum HelperErrorCode: String, Codable, Equatable, Sendable, CaseIterable 
     case internalError = "internal"
     case invalidSelector = "invalid_selector"
     case elementNotFound = "element_not_found"
-    case elementIndexOutOfRange = "element_index_out_of_range"
     case staleElement = "stale_element"
     case targetOccluded = "target_occluded"
     case screenshotFailed = "screenshot_failed"
@@ -28,8 +27,7 @@ public enum HelperErrorCode: String, Codable, Equatable, Sendable, CaseIterable 
         case .badRequest,
              .invalidArgument,
              .invalidSelector,
-             .unsupportedKey,
-             .elementIndexOutOfRange:
+             .unsupportedKey:
             return 400
         case .timeout:
             return 408
@@ -87,166 +85,80 @@ public enum MatchMode: String, Codable, Equatable, Sendable {
     case regex
 }
 
-/// Platform-neutral selector sent to helper routes (`/click_element`, `/resolve_target`, etc.).
-public struct ElementSelector: Codable, Equatable, Sendable {
-    public var text: String?
-    public var label: String?
-    public var element_type: String?
-    public var id: String?
-    public var anchor_text: String?
-    public var index: Int?
-    public var match_mode: MatchMode?
-    private var _include_system_ui: Bool?
-
-    public var include_system_ui: Bool {
-        get { _include_system_ui ?? false }
-        set { _include_system_ui = newValue }
-    }
-
-    public init(
-        text: String? = nil,
-        label: String? = nil,
-        element_type: String? = nil,
-        id: String? = nil,
-        anchor_text: String? = nil,
-        index: Int? = nil,
-        match_mode: MatchMode? = nil,
-        include_system_ui: Bool = false
-    ) {
-        self.text = text
-        self.label = label
-        self.element_type = element_type
-        self.id = id
-        self.anchor_text = anchor_text
-        self.index = index
-        self.match_mode = match_mode
-        self._include_system_ui = include_system_ui
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case text, label, element_type, id, anchor_text, index, match_mode
-        case _include_system_ui = "include_system_ui"
-    }
-
-    public static func == (lhs: ElementSelector, rhs: ElementSelector) -> Bool {
-        lhs.text == rhs.text &&
-            lhs.label == rhs.label &&
-            lhs.element_type == rhs.element_type &&
-            lhs.id == rhs.id &&
-            lhs.anchor_text == rhs.anchor_text &&
-            lhs.index == rhs.index &&
-            lhs.match_mode == rhs.match_mode &&
-            lhs.include_system_ui == rhs.include_system_ui
-    }
-}
-
 // MARK: - Route Request DTOs
 
 /// Shared request payload for `POST /click_element` and `POST /long_press_element`.
 public struct ElementActionRequest: Codable, Equatable, Sendable {
-    public var selector: ElementSelector?
-    public var ref: String?
-    public var include_system_ui: Bool?
+    public var ref: String
     public var duration_ms: Int?
     public var timeout_ms: Int?
     public var offset_x: Double?
     public var offset_y: Double?
 
     public init(
-        selector: ElementSelector? = nil,
-        ref: String? = nil,
-        include_system_ui: Bool? = nil,
+        ref: String,
         duration_ms: Int? = nil,
         timeout_ms: Int? = nil,
         offset_x: Double? = nil,
         offset_y: Double? = nil
     ) {
-        self.selector = selector
         self.ref = ref
-        self.include_system_ui = include_system_ui
         self.duration_ms = duration_ms
         self.timeout_ms = timeout_ms
         self.offset_x = offset_x
         self.offset_y = offset_y
     }
 
-    /// Validates mutual exclusivity between `ref` and `selector` / `include_system_ui`, and finite pixel offsets.
+    public init(from decoder: Decoder) throws {
+        try rejectConflictingTargetFields(decoder)
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        ref = try values.decode(String.self, forKey: .ref)
+        duration_ms = try values.decodeIfPresent(Int.self, forKey: .duration_ms)
+        timeout_ms = try values.decodeIfPresent(Int.self, forKey: .timeout_ms)
+        offset_x = try values.decodeIfPresent(Double.self, forKey: .offset_x)
+        offset_y = try values.decodeIfPresent(Double.self, forKey: .offset_y)
+    }
+
     public func validateTarget() throws {
+        try validateRef(ref)
         if let ox = offset_x, !ox.isFinite {
-            throw HelperCommandError(
-                code: .invalidArgument,
-                message: "offset_x must be a finite number."
-            )
+            throw HelperCommandError(code: .invalidArgument, message: "offset_x must be a finite number.")
         }
         if let oy = offset_y, !oy.isFinite {
-            throw HelperCommandError(
-                code: .invalidArgument,
-                message: "offset_y must be a finite number."
-            )
+            throw HelperCommandError(code: .invalidArgument, message: "offset_y must be a finite number.")
         }
-        try validateTargetSpec(
-            ref: ref,
-            selector: selector,
-            includeSystemUi: include_system_ui
-        )
     }
 }
 
-private func validateTargetSpec(
-    ref: String?,
-    selector: ElementSelector?,
-    includeSystemUi: Bool?
-) throws {
-    if let ref {
-        if ref.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            throw HelperCommandError(
-                code: .invalidArgument,
-                message: "ref must be a non-empty string."
-            )
-        }
-        if selector != nil {
-            throw HelperCommandError(
-                code: .invalidArgument,
-                message: "ref is mutually exclusive with selector fields."
-            )
-        }
-        if includeSystemUi != nil {
-            throw HelperCommandError(
-                code: .invalidArgument,
-                message: "include_system_ui is not supported with ref targets; ref uses the window scope of the latest uiTree snapshot."
-            )
-        }
-        return
+private func validateRef(_ ref: String) throws {
+    guard !ref.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        throw HelperCommandError(code: .invalidArgument, message: "ref must be a non-empty string.")
     }
-    guard selector != nil else {
-        throw HelperCommandError(
-            code: .invalidArgument,
-            message: "Provide either 'selector' or 'ref'."
-        )
+}
+
+// Codable normally ignores extra keys. Never dispatch a ref paired with conflicting targeting instructions.
+private func rejectConflictingTargetFields(_ decoder: Decoder) throws {
+    enum Field: String, CodingKey { case selector, include_system_ui }
+    let fields = try decoder.container(keyedBy: Field.self)
+    guard fields.allKeys.isEmpty else {
+        throw HelperCommandError(code: .invalidArgument, message: "Element actions accept only a ref as the target.")
     }
 }
 
 public struct ResolveTargetRequest: Codable, Equatable, Sendable {
-    public var ref: String?
-    public var selector: ElementSelector?
-    public var include_system_ui: Bool?
+    public var ref: String
 
-    public init(
-        ref: String? = nil,
-        selector: ElementSelector? = nil,
-        include_system_ui: Bool? = nil
-    ) {
+    public init(ref: String) {
         self.ref = ref
-        self.selector = selector
-        self.include_system_ui = include_system_ui
+    }
+
+    public init(from decoder: Decoder) throws {
+        try rejectConflictingTargetFields(decoder)
+        ref = try decoder.container(keyedBy: CodingKeys.self).decode(String.self, forKey: .ref)
     }
 
     public func validateTarget() throws {
-        try validateTargetSpec(
-            ref: ref,
-            selector: selector,
-            includeSystemUi: include_system_ui
-        )
+        try validateRef(ref)
     }
 }
 
@@ -506,18 +418,15 @@ public struct ResolveTargetResponse: Codable, Equatable, Sendable {
     public var ok: Bool
     public var bounds: PixelBounds
     public var detail: String?
-    public var warning: String?
 
     public init(
         ok: Bool = true,
         bounds: PixelBounds,
-        detail: String? = nil,
-        warning: String? = nil
+        detail: String? = nil
     ) {
         self.ok = ok
         self.bounds = bounds
         self.detail = detail
-        self.warning = warning
     }
 }
 
@@ -619,16 +528,18 @@ public struct PixelBounds: Codable, Equatable, Sendable {
     }
 
     public static func fromPt(_ rect: IosRectPt, scale: Double) -> PixelBounds {
-        guard !rect.isEmpty, scale.isFinite, scale > 0 else { return .empty }
-        guard
-            let l = safeRoundedInt(rect.x * scale),
-            let t = safeRoundedInt(rect.y * scale),
-            let r = safeRoundedInt((rect.x + rect.width) * scale),
-            let b = safeRoundedInt((rect.y + rect.height) * scale)
-        else {
-            return .empty
-        }
-        return (l < r && t < b) ? PixelBounds(left: l, top: t, right: r, bottom: b) : .empty
+        measured(rect, scale: scale) ?? .empty
+    }
+
+    // Preserve a measured point or line. Only an invalid measurement is unknown.
+    static func measured(_ rect: IosRectPt, scale: Double) -> PixelBounds? {
+        guard rect.isFinite, rect.width >= 0, rect.height >= 0, scale.isFinite, scale > 0,
+              let l = safeRoundedInt(rect.x * scale),
+              let t = safeRoundedInt(rect.y * scale),
+              let r = safeRoundedInt((rect.x + rect.width) * scale),
+              let b = safeRoundedInt((rect.y + rect.height) * scale)
+        else { return nil }
+        return PixelBounds(left: l, top: t, right: r, bottom: b)
     }
 }
 

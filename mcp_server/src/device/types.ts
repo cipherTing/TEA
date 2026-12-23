@@ -52,13 +52,6 @@ export function foregroundField(
   return isIosPlatform(platform) ? { app: value } : { page: value };
 }
 
-export function currentForegroundField(
-  platform: TargetPlatform,
-  value: string | null,
-): { currentApp: string | null } | { currentPage: string | null } {
-  return isIosPlatform(platform) ? { currentApp: value } : { currentPage: value };
-}
-
 export function normalizeOsFamily(raw: string | null | undefined): OsFamily | null {
   const trimmed = raw?.trim().toLowerCase();
   if (!trimmed) return null;

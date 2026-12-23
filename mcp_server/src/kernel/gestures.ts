@@ -1,9 +1,8 @@
 import type { DisplayMetrics } from "../device/types.js";
 import { TeaError } from "../errors.js";
-import { describeCriteria, wireCriteria } from "../params.js";
 import {
-  ActionTargetSchema,
   DragOptionsSchema,
+  DragTargetSchema,
   parseOrThrow,
   ScrollOptionsSchema,
   SwipeOptionsSchema,
@@ -140,35 +139,9 @@ export async function executeDirectionalOrExplicitGesture(
   const { direction, within } = data;
   const distance = data.distance ?? 50;
   const explicitDuration = data.durationMs !== undefined ? Math.round(data.durationMs) : undefined;
-  const includeSystemUi = data.includeSystemUi ?? false;
 
-  if (typeof within === "string") {
-    if (!session.provider.capabilities().supportsElementRef) {
-      throw ctx.invalidArg(
-        opName,
-        `Element ref targeting is not supported on ${session.platform}.`,
-      );
-    }
-    if (data.includeSystemUi !== undefined) {
-      throw ctx.invalidArg(
-        opName,
-        "includeSystemUi is not supported when `within` is an element ref.",
-      );
-    }
-  }
-
-  let selectorInfo: { wired: Record<string, unknown>; desc: string } | null = null;
-  if (within && typeof within === "object" && !("left" in within)) {
-    const desc = describeCriteria(within);
-    try {
-      selectorInfo = { wired: wireCriteria(within), desc };
-    } catch (err) {
-      throw ctx.kernelError(
-        TeaError.failure("invalid_selector", err instanceof Error ? err.message : String(err)),
-        opName,
-        desc,
-      );
-    }
+  if (typeof within === "string" && !session.provider.capabilities().supportsElementRef) {
+    throw ctx.invalidArg(opName, `Element ref targeting is not supported on ${session.platform}.`);
   }
 
   if (traceCtx) {
@@ -176,17 +149,11 @@ export async function executeDirectionalOrExplicitGesture(
       direction,
       distance,
       ...(explicitDuration !== undefined ? { durationMs: explicitDuration } : {}),
-      ...(typeof within === "string"
-        ? { within }
-        : selectorInfo
-          ? { within: selectorInfo.desc, includeSystemUi }
-          : within && "left" in within
-            ? { within }
-            : {}),
+      ...(within !== undefined ? { within } : {}),
     };
   }
 
-  const selectorNote = typeof within === "string" ? within : selectorInfo?.desc;
+  const targetHint = typeof within === "string" ? within : undefined;
   return ctx.serializeSession(
     session,
     async () => {
@@ -195,39 +162,21 @@ export async function executeDirectionalOrExplicitGesture(
         async () => {
           throwIfCancelled(signal, session);
           let box: CompactBounds;
-          let withinWarning: string | undefined;
           if (within === undefined) {
             const dims = await ctx.ensureDisplayGeometry(session);
             box = { left: 0, top: 0, right: dims.width, bottom: dims.height };
           } else if (typeof within === "string") {
-            box = (await resolveTargetBounds(session, { ref: within }, within)).bounds;
-          } else if ("left" in within) {
-            if (within.unit === "percent") {
-              const dims = await ctx.ensureDisplayGeometry(session);
-              box = {
-                left: (within.left / 100) * dims.width,
-                top: (within.top / 100) * dims.height,
-                right: (within.right / 100) * dims.width,
-                bottom: (within.bottom / 100) * dims.height,
-              };
-            } else {
-              box = {
-                left: within.left,
-                top: within.top,
-                right: within.right,
-                bottom: within.bottom,
-              };
-            }
-          } else if (selectorInfo) {
-            const resolved = await resolveTargetBounds(
-              session,
-              { selector: selectorInfo.wired, include_system_ui: includeSystemUi },
-              selectorInfo.desc,
-            );
-            withinWarning = resolved.warning;
-            box = resolved.bounds;
+            box = await resolveTargetBounds(session, within);
+          } else if (within.unit === "percent") {
+            const dims = await ctx.ensureDisplayGeometry(session);
+            box = {
+              left: (within.left / 100) * dims.width,
+              top: (within.top / 100) * dims.height,
+              right: (within.right / 100) * dims.width,
+              bottom: (within.bottom / 100) * dims.height,
+            };
           } else {
-            throw TeaError.failure("invalid_selector", `${opName}: invalid \`within\` selector.`);
+            box = within;
           }
           throwIfCancelled(signal, session);
           const pts = computeGesturePoints(box, direction, distance, opName);
@@ -236,14 +185,12 @@ export async function executeDirectionalOrExplicitGesture(
           const label =
             typeof within === "string"
               ? `${opName}(${direction}, within=${JSON.stringify(within)})`
-              : selectorInfo
-                ? `${opName}(${direction}, within=${selectorInfo.desc})`
-                : within
-                  ? `${opName}(${direction}, ${pts.x1},${pts.y1}->${pts.x2},${pts.y2})`
-                  : `${opName}(${direction})`;
-          return { ...pts, duration, label, withinWarning };
+              : within
+                ? `${opName}(${direction}, ${pts.x1},${pts.y1}->${pts.x2},${pts.y2})`
+                : `${opName}(${direction})`;
+          return { ...pts, duration, label };
         },
-        { selectorNote },
+        { targetHint },
       );
 
       throwIfCancelled(signal, session);
@@ -263,9 +210,8 @@ export async function executeDirectionalOrExplicitGesture(
             hold_end: holdEnd,
           },
         },
-        selectorInfo?.desc,
+        targetHint,
         traceCtx,
-        plan.withinWarning,
       );
     },
     traceCtx,
@@ -282,8 +228,8 @@ export async function executeDrag(
   const session = ctx.requireSession();
   ctx.markTouched();
 
-  const fromData = parseArgOrThrow(ctx, ActionTargetSchema, rawFrom, "drag.from");
-  const toData = parseArgOrThrow(ctx, ActionTargetSchema, rawTo, "drag.to");
+  const fromData = parseArgOrThrow(ctx, DragTargetSchema, rawFrom, "drag.from");
+  const toData = parseArgOrThrow(ctx, DragTargetSchema, rawTo, "drag.to");
   const opts = parseArgOrThrow(ctx, DragOptionsSchema, rawOpts ?? {}, "drag");
 
   const unit = opts.unit ?? "px";
@@ -295,7 +241,6 @@ export async function executeDrag(
   const holdStartMs = opts.holdStartMs ?? DEFAULT_DRAG_HOLD_START_MS;
   const durationMs = opts.durationMs ?? DEFAULT_DRAG_DURATION_MS;
   const holdEndMs = opts.holdEndMs ?? DEFAULT_DRAG_HOLD_END_MS;
-  const includeSystemUi = opts.includeSystemUi ?? false;
 
   if (traceCtx) {
     traceCtx.args = {
@@ -324,7 +269,6 @@ export async function executeDrag(
           session,
           startPrepared,
           unit,
-          includeSystemUi,
           opts.fromOffset,
         );
         throwIfCancelled(signal, session);
@@ -333,18 +277,15 @@ export async function executeDrag(
           session,
           endPrepared,
           unit,
-          includeSystemUi,
           opts.toOffset,
         );
         throwIfCancelled(signal, session);
-        const warnings = [start.warning, end.warning].filter((w): w is string => Boolean(w));
         return {
           x1: start.x,
           y1: start.y,
           x2: end.x,
           y2: end.y,
           label: `drag(${start.label}->${end.label})`,
-          warning: warnings.length > 0 ? warnings.join(" | ") : undefined,
         };
       });
       throwIfCancelled(signal, session);
@@ -368,7 +309,6 @@ export async function executeDrag(
         },
         undefined,
         traceCtx,
-        resolved.warning,
       );
     },
     traceCtx,

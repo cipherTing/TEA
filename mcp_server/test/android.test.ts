@@ -270,7 +270,6 @@ describe("Android adapter parsers and guards", () => {
   it("helper_codes_survive_translation_without_matching_english_messages", () => {
     for (const code of [
       "element_not_found",
-      "element_index_out_of_range",
       "target_occluded",
       "no_focus",
     ]) {
@@ -2177,26 +2176,23 @@ describe("Android adapter parsers and guards", () => {
             ok: true,
             bounds: { left: 10, top: 20, right: 300, bottom: 80 },
             detail: "resolved Login",
-            warning: "ambiguous: matched 2 elements",
           }),
           { status: 200, headers: { "Content-Type": "application/json" } },
         ),
       );
       const res = await provider.perform(conn, "resolve_target", {
-        selector: { text: "Login" },
-        include_system_ui: true,
+        ref: "@login1",
       });
       expect(JSON.parse(res)).toEqual({
         ok: true,
         bounds: { left: 10, top: 20, right: 300, bottom: 80 },
         detail: "resolved Login",
-        warning: "ambiguous: matched 2 elements",
       });
       expect(fetchSpy).toHaveBeenLastCalledWith(
         "http://127.0.0.1:41888/resolve_target",
         expect.objectContaining({
           method: "POST",
-          body: JSON.stringify({ selector: { text: "Login" }, include_system_ui: true }),
+          body: JSON.stringify({ ref: "@login1" }),
         }),
       );
     } finally {

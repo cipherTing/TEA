@@ -35,7 +35,7 @@ data class DisplayGeometry(
 internal data class WindowMeta(
     val type: String,
     val layer: Int,
-    val bounds: BoundsBox,
+    val bounds: BoundsBox?,
     val focused: Boolean,
     val id: String = "",
     val filtered: Boolean = false,
@@ -124,12 +124,16 @@ object TreeDumper {
         val collectCopies = refRegistry != null
         try {
             val rawMetas = ArrayList<WindowMeta>(selectedWindows.size)
-            val clips = ArrayList<Rect>(selectedWindows.size)
+            val screenBox = BoundsBox.fromRect(screen)
             val rawIds = ArrayList<Int>(selectedWindows.size)
             for (window in selectedWindows) {
-                val clip = windowClip(screen, window)
-                clips.add(clip)
-                rawMetas.add(buildWindowMeta(window, BoundsBox.fromRect(clip)))
+                val raw = try {
+                    val rect = Rect().also(window::getBoundsInScreen)
+                    BoundsBox(rect.left, rect.top, rect.right, rect.bottom)
+                } catch (_: RuntimeException) {
+                    null
+                }
+                rawMetas.add(buildWindowMeta(window, measuredWindowBounds(raw, screenBox)))
                 rawIds.add(window.id)
             }
             val assignedMetas = assignStableWindowIds(rawMetas, rawIds)
@@ -149,7 +153,10 @@ object TreeDumper {
                     if (root.packageName == service.packageName) continue
                     val uiRoot = collectNode(
                         node = root,
-                        viewport = NodeViewport(root, clips[index]),
+                        viewport = NodeViewport(
+                            root,
+                            meta.bounds?.takeUnless { it.isEmpty }?.let { Rect(it.left, it.top, it.right, it.bottom) } ?: screen,
+                        ),
                         includeInvisible = includeInvisible,
                         windowMeta = meta,
                         windowId = window.id,
@@ -390,7 +397,7 @@ object TreeDumper {
 
     internal fun buildWindowMeta(
         window: AccessibilityWindowInfo,
-        bounds: BoundsBox,
+        bounds: BoundsBox?,
     ): WindowMeta {
         val type = when (window.type) {
             AccessibilityWindowInfo.TYPE_APPLICATION -> "app"
@@ -606,7 +613,7 @@ object TreeDumper {
         }
         out.append(" type=").append(meta.type)
             .append(" layer=").append(meta.layer)
-            .append(" bounds=").append(meta.bounds)
+        meta.bounds?.let { out.append(" bounds=").append(it) }
         if (meta.focused) out.append(" focused")
         if (meta.filtered) out.append(" filtered")
         out.append("]\n")

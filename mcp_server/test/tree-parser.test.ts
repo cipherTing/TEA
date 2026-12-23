@@ -228,7 +228,7 @@ describe("parseCompactTree", () => {
       bottom: 0,
       width: 0,
       height: 0,
-      center: [0, 0],
+      center: null,
     });
     expect(n1.visible).toBe(false);
 
@@ -243,6 +243,29 @@ describe("parseCompactTree", () => {
       center: [7, 13],
     });
     expect(n2.visible).toBe(true);
+  });
+
+  it("keeps centers inside one-pixel nodes and windows, with no point for empty bounds", () => {
+    const tree = [
+      "[100x200 rotation=0]",
+      "[window type=app layer=0 bounds=[99,0][100,200] focused]",
+      "d0 Button clipped=bottom [0,199][100,200]",
+      "d0 View [99,199][100,200]",
+      "d0 View [5,7][5,8]",
+      "d0 View [1,2][8,2]",
+      "d0 View [1,2][5,1]",
+    ].join("\n");
+    for (const platform of ["android", "ios-simulator"] as const) {
+      const parsed = parseCompactTree(tree, { platform });
+      expect(parsed.windows[0]?.bounds?.center).toEqual([99, 100]);
+      expect(parsed.roots.map((node) => node.bounds?.center)).toEqual([
+        [50, 199],
+        [99, 199],
+        null,
+        null,
+        null,
+      ]);
+    }
   });
 
   it("parses cross-platform app-id, label, and value while dropping legacy package/contentDesc and retired hittable", () => {

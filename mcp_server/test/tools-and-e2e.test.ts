@@ -19,7 +19,7 @@ import { SERVER_INFO } from "../src/mcp.js";
 import { filterAppsByQuery } from "../src/reply.js";
 import { TeaServer } from "../src/server.js";
 import { SessionManager } from "../src/session.js";
-import { extractLocateClickTarget } from "../src/vision.js";
+import { extractVisualDragPoint } from "../src/vision.js";
 import type { DeviceProvider, TargetPlatform } from "../src/device/types.js";
 import { connectInMemoryMcpClient, createDirectToolHandlers } from "./helpers/tea-tools.js";
 import { createSolidPng } from "./png-fixture.js";
@@ -363,14 +363,21 @@ describe("4-tool surface contract, platform neutrality, API reference, and live 
       expect(ref).toContain("tea.fastFindByImage");
       expect(ref).toContain("vision_not_configured");
       expect(ref).not.toContain("FastFindResult");
+      expect(ref).not.toContain("found.bounds");
       expect(ref).not.toContain("## Error-Code Recovery Quick Table");
     }
     for (const ref of [refAndroidConfigured, refIosSimConfigured, refIosDevConfigured]) {
       expect(ref).toContain("tea.fastFindByImage(");
       expect(ref).toContain("FastFindResult");
+      expect(ref).toContain("found.bounds.center");
+      expect(ref).toContain("bounds?: Bounds");
+      expect(ref).toContain("center?: { x: number; y: number }");
+      expect(ref).toContain("found.ok && found.present && found.bounds?.center");
+      expect(ref).toContain("await tea.click(found.bounds.center)");
+      expect(ref).not.toContain("tea.click(found)");
       expect(ref).not.toContain("vision_not_configured");
       expect(ref).not.toContain("## Error-Code Recovery Quick Table");
-      expect(ref).toContain("<1s");
+      expect(ref).toContain("Pass the full result");
       expect(ref).toContain("inspect(shot)");
     }
 
@@ -401,28 +408,55 @@ describe("4-tool surface contract, platform neutrality, API reference, and live 
       expect(ref).toContain("500ms");
       expect(ref).not.toContain("actions do not reset");
       expect(ref).toContain("actions except `setClipboard`");
-      expect(ref).toContain("const deadline = Date.now() + 10_000;");
-      expect(ref).toContain("await tea.sleep(200);");
+      expect(ref).toContain("await tea.waitFor(s => {");
+      expect(ref).toContain("return matches.length === 1 ? matches[0] : null");
+      expect(ref).toContain("n.closest(p => p.id ===");
+      expect(ref).toContain('inspect("Timed out"');
+      expect(ref).not.toContain("await tea.sleep(");
       expect(ref).toContain("readonly windows: UiWindow[]; readonly roots: UiNode[];");
-      expect(ref).toContain("`.parent/.children/.window`");
-      expect(ref).toContain("node.closest(m: UiNodeMatcher): UiNode | null");
+      expect(ref).toContain("type UiNode = Queryable &");
+      expect(ref).toContain("readonly parent: UiNode | null");
+      expect(ref).toContain("closest(m: UiNodeMatcher): UiNode | null");
+      expect(ref).toContain("click(opts?: NodeClick): Promise<ActionResult>");
+      expect(ref).toContain("tea.click(point: Point, opts?: PointClick)");
+      expect(ref).not.toMatch(/tea\.click\((?:target|found\)|node|["']@)|LRU|65%/);
+      expect(ref).toContain("JS RegExp (flags `is`)");
+      expect(ref).toContain("ASCII \\d \\w \\s");
+      expect(ref.match(/waitTransient/g)).toHaveLength(1);
+      expect(ref).toContain("await hits[0].click()");
+      expect(ref).toContain("center: Point | null");
+      expect(ref).toContain("corners: readonly [Point, Point]");
+      expect(ref).toContain("point(offset: Point): Point | null");
+      expect(ref).toContain("contains(p: Point): boolean");
+      expect(ref).toContain("within?: UiNode | string | Rect | Bounds");
+      expect(ref).toContain("Explicit undefined is invalid");
+      expect(ref).toContain("Unknown window bounds are omitted (`null`)");
+      expect(ref).toContain("Empty bounds retain measured origins");
+      expect(ref).not.toContain("bounds.click(");
       expect(ref).not.toContain("relying on the 500ms");
       expect(ref).not.toContain("relies on 500ms");
-      expect(ref).toContain("## Orchestration Principles & Minimal Skeletons");
+      expect(ref).toContain("## Selecting and waiting");
       expect(ref).toContain("matchLabel");
       expect(ref).toContain("matchType");
       expect(ref).toContain("tea.typeText(");
       expect(ref).toContain("focused input");
-      expect(ref).toContain("ambiguous");
+      expect(ref).toContain("from: DragTarget,");
+      expect(ref).toContain("to: DragTarget,");
+      expect(ref).not.toMatch(/selector|anchorText|matchIndex/i);
+      expect(ref.match(/includeSystemUi\?:/g)).toHaveLength(1);
       expect(ref).toContain("includeInvisible?: boolean");
-      expect(ref).toContain(".invisible");
-      expect(ref).toContain(".offscreen");
-      expect(ref).toContain(".offscreenDirection");
+      expect(ref).toContain("invisible: boolean");
+      expect(ref).toContain("offscreen: boolean");
+      expect(ref).toContain("offscreenDirection?: string");
       expect(ref).toContain("type ActionResult = { dispatched: true; detail?: string; warning?: string };");
       expect(ref).toContain(
         "type ScreenshotHandle = { width: number; height: number; format: string; savedPath: string };",
       );
       const invariantsSection = ref.slice(0, ref.indexOf("## Worker Globals"));
+      expect(invariantsSection).toContain("inspect(snap.tree)");
+      expect(invariantsSection).toContain("await node.click()");
+      expect(invariantsSection).toContain("await tea.click([x,y])");
+      expect(invariantsSection).not.toMatch(/waitTransient|sleep\(|LRU/);
       expect(invariantsSection).not.toContain("settle(");
       for (const legacy of [
         "inputText",
@@ -466,12 +500,13 @@ describe("4-tool surface contract, platform neutrality, API reference, and live 
       ]) {
         expect(ref, `API reference leaked legacy term ${legacy}`).not.toContain(legacy);
       }
-      expect(ref).toContain("defaults to `0ms` (max `500ms`)");
+      expect(ref).toContain("original target only, 0..500, default 0");
       expect(ref).toContain("pre-order DFS");
       expect(ref).toContain("supportsElementRef: boolean");
       expect(ref).toContain("helperReachable: boolean");
+      expect(ref).not.toMatch(/\bcurrent(?:Page|App)\b/);
       expect(ref).toContain("stale_element");
-      expect(ref).toContain("d3 @7k2mpq");
+      expect(ref).toContain("readonly ref?: string");
       expect(ref).toContain("node.ref");
       expect(ref).not.toContain("@eN");
       expect(ref).not.toContain("@e9");
@@ -493,7 +528,7 @@ describe("4-tool surface contract, platform neutrality, API reference, and live 
       expect(ref).toContain('"toast" | "notification"');
       expect(ref).toContain("clickable");
       expect(ref).toContain("inputType");
-      expect(ref).toContain("currentPage");
+      expect(ref).toContain("page: string | null; tree: string");
       expect(ref).toContain("[window id=w... type=<app|ime|system|...>");
       expect(ref).toContain("windows?: string[]");
       expect(ref).toContain("offset?: [dx, dy]");
@@ -522,12 +557,15 @@ describe("4-tool surface contract, platform neutrality, API reference, and live 
       refIosDevConfigured,
     ]) {
       expect(ref).toContain("bundle ID");
+      expect(ref).toContain("System notification banners only.");
+      expect(ref).not.toMatch(/toast/i);
+      expect(ref).toContain('kind: "notification"');
       expect(ref).toContain('"home" | "enter" | "backspace"');
       expect(ref).toContain("tea.setClipboard(");
       expect(ref).toContain("Paste");
       expect(ref).not.toContain("粘贴");
       expect(ref).toContain("longPress: true");
-      expect(ref).toContain("currentApp");
+      expect(ref).toContain("app: string | null; tree: string");
       expect(ref).toContain("[window id=w... type=<app|system|...>");
       expect(ref).toContain("windows?: string[]");
       expect(ref).toContain("elapsedMs?: number");
@@ -564,7 +602,6 @@ describe("4-tool surface contract, platform neutrality, API reference, and live 
         "Chinese",
         "CJK",
         "page_changed",
-        "currentPage",
         "snap.page",
         "append?: boolean",
         "entry?: string",
@@ -590,7 +627,6 @@ describe("4-tool surface contract, platform neutrality, API reference, and live 
     for (const simRef of [refIosSimUnconfigured, refIosSimConfigured]) {
       expect(simRef).toContain('platform: "ios-simulator"');
       expect(simRef).toContain("Platform Specification: iOS");
-      expect(simRef).toContain("within?: string | Selector | Rect");
       expect(simRef).toContain("hardwareKeyboardConnected?: boolean | null");
       expect(simRef).not.toContain("Shift+Cmd+K");
       expect(simRef).not.toContain("simctl");
@@ -821,10 +857,10 @@ describe("4-tool surface contract, platform neutrality, API reference, and live 
     expect(filterAppsByQuery(sample, "不存在的应用xyz")).toEqual([]);
   });
 
-  it("extractLocateClickTarget maps pixel locate answers and blocks absent or refused targets", () => {
-    expect(extractLocateClickTarget({ matchText: "Save" })).toBeNull();
+  it("extractVisualDragPoint maps pixel locate answers and blocks absent or refused targets", () => {
+    expect(extractVisualDragPoint({ matchText: "Save" })).toBeNull();
 
-    const parsed = extractLocateClickTarget({
+    const parsed = extractVisualDragPoint({
       ok: true,
       kind: "locate",
       present: true,
@@ -834,16 +870,10 @@ describe("4-tool surface contract, platform neutrality, API reference, and live 
       expectedHeight: 2000,
       description: "Save button",
     });
-    expect(parsed).toEqual({
-      x: 250,
-      y: 600,
-      expectedWidth: 1000,
-      expectedHeight: 2000,
-      description: "Save button",
-    });
+    expect(parsed).toEqual({ x: 250, y: 600 });
 
     expect(() =>
-      extractLocateClickTarget({
+      extractVisualDragPoint({
         ok: true,
         kind: "locate",
         present: false,
@@ -852,7 +882,7 @@ describe("4-tool surface contract, platform neutrality, API reference, and live 
     ).toThrow(/not confidently present/);
 
     expect(() =>
-      extractLocateClickTarget({
+      extractVisualDragPoint({
         ok: false,
         kind: "locate",
         refused: true,

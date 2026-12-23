@@ -24,6 +24,7 @@ import {
   executeFastFindByImage,
   executeScreenshot,
   executeUiTree,
+  executeWaitForRead,
   executeWaitTransient,
 } from "./observe.js";
 import { KernelRunScope, type TraceCallContext } from "./scope.js";
@@ -102,11 +103,11 @@ export class TeaKernel implements KernelContext {
   kernelError(
     devErr: TeaError,
     opName: string,
-    selectorNote?: string,
+    targetHint?: string,
     opts?: { includeInvisible?: boolean },
   ): Error {
     const err = new Error(
-      errorDetail(devErr, opName, selectorNote, {
+      errorDetail(devErr, opName, targetHint, {
         visionConfigured: this.host.hasJevService(),
         ...(opts?.includeInvisible !== undefined
           ? { includeInvisible: opts.includeInvisible }
@@ -125,6 +126,7 @@ export class TeaKernel implements KernelContext {
     session: Session,
     fn: () => Promise<T>,
     traceCtx?: TraceCallContext,
+    signal = this.activeScope?.signal,
   ): Promise<T> {
     const enqueuedAt = Date.now();
     return session.serialize(() => {
@@ -135,14 +137,14 @@ export class TeaKernel implements KernelContext {
         if (waitMs > 0) traceCtx.queueWaitMs = waitMs;
       }
       return fn();
-    }, this.activeScope?.signal);
+    }, signal);
   }
 
   async wrapDeviceCall<T>(
     opName: string,
     fn: () => Promise<T>,
     opts?: {
-      selectorNote?: string;
+      targetHint?: string;
       includeInvisible?: boolean;
       defaultError?: (msg: string) => TeaError;
       onError?: (devErr: TeaError) => void;
@@ -158,7 +160,7 @@ export class TeaKernel implements KernelContext {
               err instanceof Error ? err.message : String(err),
             );
       opts?.onError?.(devErr);
-      throw this.kernelError(devErr, opName, opts?.selectorNote, {
+      throw this.kernelError(devErr, opName, opts?.targetHint, {
         ...(opts?.includeInvisible !== undefined
           ? { includeInvisible: opts.includeInvisible }
           : {}),
@@ -188,9 +190,8 @@ export class TeaKernel implements KernelContext {
     opName: string,
     actionLabel: string,
     action: KernelActionSpec,
-    selectorNote?: string,
+    targetHint?: string,
     traceCtx?: TraceCallContext,
-    extraWarning?: string,
   ): Promise<ActionResult> {
     if (traceCtx) traceCtx.actionLabel = actionLabel;
 
@@ -268,22 +269,18 @@ export class TeaKernel implements KernelContext {
           detail = trimmed;
         }
 
-        const mergedWarnings = [extraWarning?.trim(), warning].filter(
-          (w): w is string => typeof w === "string" && w.length > 0,
-        );
-        const finalWarning = mergedWarnings.length > 0 ? mergedWarnings.join(" | ") : undefined;
-        if (traceCtx && finalWarning !== undefined) {
-          traceCtx.actionWarning = finalWarning;
+        if (traceCtx && warning !== undefined) {
+          traceCtx.actionWarning = warning;
         }
 
         return {
           dispatched: true as const,
           ...(detail !== undefined ? { detail } : {}),
-          ...(finalWarning !== undefined ? { warning: finalWarning } : {}),
+          ...(warning !== undefined ? { warning } : {}),
         };
       },
       {
-        selectorNote,
+        targetHint,
         onError: (devErr) => {
           if (devErr.code === "screen_geometry_changed") {
             session.clearGeometry();
@@ -417,10 +414,12 @@ export class TeaKernel implements KernelContext {
         return executeIsAccessibilityReady(this, args, traceCtx);
       case "uiTree":
         return executeUiTree(this, args[0], traceCtx);
+      case "waitFor":
+        return executeWaitForRead(this, args[0], traceCtx);
       case "screenshot":
         return executeScreenshot(this, args[0], traceCtx);
       case "click":
-        return executeClick(this, args[0], args[1], traceCtx);
+        return executeClick(this, args[0], traceCtx);
       case "typeText":
         return executeTypeText(this, args[0], args[1], traceCtx);
       case "setClipboard":

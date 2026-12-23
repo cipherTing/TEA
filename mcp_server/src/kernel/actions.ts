@@ -1,24 +1,17 @@
 import { HOLD_MS, isIosPlatform } from "../device/types.js";
 import { TeaError } from "../errors.js";
-import { describeCriteria, PressKeySchema, wireCriteria } from "../params.js";
+import { PressKeySchema } from "../params.js";
 import {
-  ActionTargetSchema,
-  CoordClickOptionsSchema,
-  CoordTupleSchema,
-  ElementRefSchema,
-  formatZodError,
+  type ClickRequest,
+  ClickRequestSchema,
   PressKeyArgsSchema,
   parseOrThrow,
-  RefClickOptionsSchema,
-  SelectorClickOptionsSchema,
-  SelectorSchema,
   SetClipboardArgsSchema,
   TypeTextArgsSchema,
 } from "../protocol/index.js";
 import type { Session } from "../session.js";
-import { extractLocateClickTarget } from "../vision.js";
 import type { TraceCallContext } from "./scope.js";
-import { assertCoordRange, type KernelContext, sanitizeTraceValue } from "./types.js";
+import { assertCoordRange, type KernelContext } from "./types.js";
 
 function parseArgOrThrow<T>(
   ctx: KernelContext,
@@ -49,17 +42,9 @@ function throwIfCancelled(signal: AbortSignal | undefined, session: Session): vo
 async function dispatchCoordinateClick(
   ctx: KernelContext,
   session: Session,
-  x: number,
-  y: number,
-  rawOpts: unknown,
-  visionDefaults?: {
-    description?: string;
-    expectedWidth?: number;
-    expectedHeight?: number;
-  },
+  { point: [x, y], options: opts = {} }: Extract<ClickRequest, { kind: "point" }>,
   traceCtx?: TraceCallContext,
 ) {
-  const opts = parseArgOrThrow(ctx, CoordClickOptionsSchema, rawOpts ?? {}, "click");
   const unit = opts.unit;
   assertCoordRange(ctx, [x, y], unit, "click");
 
@@ -68,24 +53,16 @@ async function dispatchCoordinateClick(
     opts.durationMs !== undefined ? Math.round(opts.durationMs) : longPress ? HOLD_MS : undefined;
 
   let expectedWidth =
-    opts.expectedWidth !== undefined
-      ? Math.round(opts.expectedWidth)
-      : visionDefaults?.expectedWidth !== undefined
-        ? Math.round(visionDefaults.expectedWidth)
-        : session.geometry?.width;
+    opts.expectedWidth === undefined ? session.geometry?.width : Math.round(opts.expectedWidth);
   let expectedHeight =
-    opts.expectedHeight !== undefined
-      ? Math.round(opts.expectedHeight)
-      : visionDefaults?.expectedHeight !== undefined
-        ? Math.round(visionDefaults.expectedHeight)
-        : session.geometry?.height;
+    opts.expectedHeight === undefined ? session.geometry?.height : Math.round(opts.expectedHeight);
   if (!(expectedWidth && expectedHeight && expectedWidth > 0 && expectedHeight > 0)) {
     expectedWidth = undefined;
     expectedHeight = undefined;
   }
 
   const coordText = `${Math.round(x * 100) / 100},${Math.round(y * 100) / 100}${unit === "percent" ? "%" : ""}`;
-  const rawDesc = opts.description ?? visionDefaults?.description;
+  const rawDesc = opts.description;
   const description =
     rawDesc && rawDesc.trim().length > 0 ? rawDesc.trim() : `point (${coordText})`;
   const label = `${longPress ? "longPress" : "click"}(${coordText})`;
@@ -130,189 +107,56 @@ async function dispatchCoordinateClick(
   );
 }
 
-export async function executeClick(
-  ctx: KernelContext,
-  rawTarget: unknown,
-  rawOpts?: unknown,
-  traceCtx?: TraceCallContext,
-) {
+export async function executeClick(ctx: KernelContext, raw: unknown, traceCtx?: TraceCallContext) {
   const session = ctx.requireSession();
   ctx.markTouched();
+  const request = parseArgOrThrow(ctx, ClickRequestSchema, raw, "click");
+  if (request.kind === "point") return dispatchCoordinateClick(ctx, session, request, traceCtx);
+  const { ref, options: opts = {} } = request;
+  if (!session.provider.capabilities().supportsElementRef) {
+    throw ctx.invalidArg("click", `Element ref targeting is not supported on ${session.platform}.`);
+  }
+  const longPress = opts.longPress ?? false;
+  const timeoutMs = opts.timeoutMs ?? 0;
+  const offset = opts.offset;
+  const hasNonZeroOffset = offset !== undefined && (offset[0] !== 0 || offset[1] !== 0);
+  const op = longPress ? "long_press" : "click_element";
+  const offsetPart = hasNonZeroOffset ? `, offset=[${offset[0]},${offset[1]}]` : "";
+  const label = `${longPress ? "longPress" : "click"}(${JSON.stringify(ref)}${offsetPart})`;
 
-  // 1. Coordinate tuple: tea.click([x, y], opts?)
-  if (Array.isArray(rawTarget)) {
-    const coords = parseArgOrThrow(ctx, CoordTupleSchema, rawTarget, "click");
-    return dispatchCoordinateClick(
-      ctx,
-      session,
-      coords[0],
-      coords[1],
-      rawOpts,
-      undefined,
-      traceCtx,
-    );
+  if (traceCtx) {
+    traceCtx.args = {
+      ref,
+      longPress,
+      ...(opts.timeoutMs !== undefined ? { timeoutMs } : {}),
+      ...(offset !== undefined ? { offset } : {}),
+    };
   }
 
-  // 2. Component short-hash ref: tea.click("@7k2mpq", opts?)
-  if (typeof rawTarget === "string") {
-    if (!session.provider.capabilities().supportsElementRef) {
-      throw ctx.invalidArg(
-        "click",
-        `Element ref targeting is not supported on ${session.platform}.`,
-      );
-    }
-    const ref = parseArgOrThrow(ctx, ElementRefSchema, rawTarget, "click");
-    const opts = parseArgOrThrow(ctx, RefClickOptionsSchema, rawOpts ?? {}, "click");
-    const longPress = opts.longPress ?? false;
-    const timeoutMs = opts.timeoutMs ?? 0;
-    const offset = opts.offset;
-    const hasNonZeroOffset = offset !== undefined && (offset[0] !== 0 || offset[1] !== 0);
-    const op = longPress ? "long_press" : "click_element";
-    const offsetPart = hasNonZeroOffset ? `, offset=[${offset[0]},${offset[1]}]` : "";
-    const label = `${longPress ? "longPress" : "click"}(${JSON.stringify(ref)}${offsetPart})`;
-
-    if (traceCtx) {
-      traceCtx.args = {
-        ref,
-        longPress,
-        ...(opts.timeoutMs !== undefined ? { timeoutMs } : {}),
-        ...(offset !== undefined ? { offset } : {}),
-      };
-    }
-
-    const signal = ctx.activeScope?.signal;
-    return ctx.serializeSession(
-      session,
-      () => {
-        throwIfCancelled(signal, session);
-        return ctx.runAction(
-          session,
-          "click",
-          label,
-          {
-            kind: "device",
-            op,
-            body: {
-              ref,
-              timeout_ms: timeoutMs,
-              ...(longPress ? { duration_ms: Math.round(opts.durationMs ?? HOLD_MS) } : {}),
-              ...(hasNonZeroOffset ? { offset_x: offset[0], offset_y: offset[1] } : {}),
-            },
-          },
-          ref,
-          traceCtx,
-        );
-      },
-      traceCtx,
-    );
-  }
-
-  // 3. Vision locate output OR Selector object
-  if (rawTarget !== null && typeof rawTarget === "object") {
-    const obj = rawTarget as Record<string, unknown>;
-    let located: ReturnType<typeof extractLocateClickTarget> = null;
-    try {
-      located = extractLocateClickTarget(obj);
-    } catch (err) {
-      const devErr =
-        err instanceof TeaError
-          ? err
-          : TeaError.failure(
-              "vision_target_not_found",
-              err instanceof Error ? err.message : String(err),
-            );
-      throw ctx.kernelError(devErr, "click");
-    }
-    if (located) {
-      return dispatchCoordinateClick(
-        ctx,
+  const signal = ctx.activeScope?.signal;
+  return ctx.serializeSession(
+    session,
+    () => {
+      throwIfCancelled(signal, session);
+      return ctx.runAction(
         session,
-        located.x,
-        located.y,
-        rawOpts,
+        "click",
+        label,
         {
-          description: located.description,
-          expectedWidth: located.expectedWidth,
-          expectedHeight: located.expectedHeight,
+          kind: "device",
+          op,
+          body: {
+            ref,
+            timeout_ms: timeoutMs,
+            ...(longPress ? { duration_ms: Math.round(opts.durationMs ?? HOLD_MS) } : {}),
+            ...(hasNonZeroOffset ? { offset_x: offset[0], offset_y: offset[1] } : {}),
+          },
         },
+        ref,
         traceCtx,
       );
-    }
-
-    const parsedSel = SelectorSchema.safeParse(obj);
-    if (!parsedSel.success) {
-      const hasUnknownKeys = parsedSel.error.issues.some((i) => i.code === "unrecognized_keys");
-      const msg = formatZodError(obj, parsedSel.error, "click");
-      if (hasUnknownKeys) throw ctx.invalidArg("click", msg);
-      throw ctx.kernelError(TeaError.failure("invalid_selector", msg), "click");
-    }
-    const opts = parseArgOrThrow(ctx, SelectorClickOptionsSchema, rawOpts ?? {}, "click");
-
-    const criteria = parsedSel.data;
-    const desc = describeCriteria(criteria);
-    let wired: Record<string, unknown>;
-    try {
-      wired = wireCriteria(criteria);
-    } catch (err) {
-      throw ctx.kernelError(
-        TeaError.failure("invalid_selector", err instanceof Error ? err.message : String(err)),
-        "click",
-        desc,
-      );
-    }
-
-    const includeSystemUi = opts.includeSystemUi ?? false;
-    const longPress = opts.longPress ?? false;
-    const timeoutMs = opts.timeoutMs ?? 0;
-    const offset = opts.offset;
-    const hasNonZeroOffset = offset !== undefined && (offset[0] !== 0 || offset[1] !== 0);
-    const op = longPress ? "long_press" : "click_element";
-    const offsetPart = hasNonZeroOffset ? `, offset=[${offset[0]},${offset[1]}]` : "";
-    const label = `${longPress ? "longPress" : "click"}(${desc}${offsetPart})`;
-
-    if (traceCtx) {
-      traceCtx.args = {
-        selector: sanitizeTraceValue(criteria),
-        includeSystemUi,
-        longPress,
-        ...(opts.timeoutMs !== undefined ? { timeoutMs } : {}),
-        ...(offset !== undefined ? { offset } : {}),
-      };
-    }
-
-    const signal = ctx.activeScope?.signal;
-    return ctx.serializeSession(
-      session,
-      () => {
-        throwIfCancelled(signal, session);
-        return ctx.runAction(
-          session,
-          "click",
-          label,
-          {
-            kind: "device",
-            op,
-            body: {
-              selector: { ...wired, include_system_ui: includeSystemUi },
-              timeout_ms: timeoutMs,
-              ...(longPress ? { duration_ms: Math.round(opts.durationMs ?? HOLD_MS) } : {}),
-              ...(hasNonZeroOffset ? { offset_x: offset[0], offset_y: offset[1] } : {}),
-            },
-          },
-          desc,
-          traceCtx,
-        );
-      },
-      traceCtx,
-    );
-  }
-
-  const fallback = ActionTargetSchema.safeParse(rawTarget);
-  throw ctx.invalidArg(
-    "click",
-    fallback.success
-      ? "click requires target (@ref, [x, y], Selector, or vision match)."
-      : formatZodError(rawTarget, fallback.error, "click"),
+    },
+    traceCtx,
   );
 }
 

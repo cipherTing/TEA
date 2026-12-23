@@ -1,3 +1,5 @@
+import { WAIT_FOR_SOURCE } from "./worker-wait.js";
+
 /**
  * Realm-isolated bootstrap evaluated inside `vm.runInContext` so EVERY object,
  * wrapper function, class, Promise, and Error exposed to `tea_run_code` belongs
@@ -28,6 +30,7 @@ export const SANDBOX_BOOTSTRAP_SOURCE = String.raw`(function bootstrapTeaSandbox
 
   const objectCreate = SandboxObject.create;
   const objectFreeze = SandboxObject.freeze;
+  const objectPreventExtensions = SandboxObject.preventExtensions;
   const objectKeys = SandboxObject.keys;
   const objectDefineProperty = SandboxObject.defineProperty;
   const objectGetPrototypeOf = SandboxObject.getPrototypeOf;
@@ -37,6 +40,7 @@ export const SANDBOX_BOOTSTRAP_SOURCE = String.raw`(function bootstrapTeaSandbox
   const weakMapSet = SandboxWeakMap.prototype.set;
   const weakMapHas = SandboxWeakMap.prototype.has;
   const isArray = SandboxArray.isArray;
+  const isFiniteNumber = Number.isFinite;
   const sandboxGlobal = globalThis;
   const def = (obj, key, val, enumerable = true) =>
     objectDefineProperty(obj, key, { value: val, writable: false, configurable: false, enumerable });
@@ -130,6 +134,55 @@ export const SANDBOX_BOOTSTRAP_SOURCE = String.raw`(function bootstrapTeaSandbox
   const snapshotState = new SandboxWeakMap();
   const nodeLinks = new SandboxWeakMap();
 
+  function checkPoint(p) {
+    if (!isArray(p) || p.length !== 2 || !isFiniteNumber(p[0]) || !isFiniteNumber(p[1])) {
+      throw new SandboxTypeError("Expected a pair of finite numbers [x, y].");
+    }
+  }
+
+  // Coordinates come from the shared host pixel calculation. Copy only primitives
+  // into this realm, and keep derived properties out of the serialized snapshot.
+  class Bounds {
+    #brand;
+    constructor(box, center) {
+      this.left = box.left;
+      this.top = box.top;
+      this.right = box.right;
+      this.bottom = box.bottom;
+      this.width = box.right - box.left;
+      this.height = box.bottom - box.top;
+      this.center = center ? objectFreeze([center[0], center[1]]) : null;
+      objectFreeze(this);
+    }
+    static is(value) { return value !== null && typeof value === "object" && #brand in value; }
+    get corners() {
+      return objectFreeze([objectFreeze([this.left, this.top]), objectFreeze([this.right, this.bottom])]);
+    }
+    point(offset) {
+      checkPoint(offset);
+      return this.center ? [this.center[0] + offset[0], this.center[1] + offset[1]] : null;
+    }
+    contains(p) {
+      checkPoint(p);
+      return this.left <= p[0] && p[0] < this.right && this.top <= p[1] && p[1] < this.bottom;
+    }
+  }
+  objectFreeze(Bounds.prototype);
+  objectFreeze(Bounds);
+
+  function addVisionBounds(hit) {
+    if (hit?.kind === "locate" && hit.ok && hit.present && hit.box && hit.center) {
+      def(hit, "bounds", new Bounds(hit.box, [hit.center.x, hit.center.y]), false);
+    }
+  }
+
+  function wrapVision(value) {
+    const result = cloneToSandbox(value);
+    if (result.kind === "locate") addVisionBounds(result);
+    else for (const key of objectKeys(result)) addVisionBounds(result[key]);
+    return result;
+  }
+
   function compileStringCriterion(key, raw, mode) {
     if (typeof raw !== "string") throw new SandboxTypeError(key + " must be a string");
     const needle = raw.trim();
@@ -221,19 +274,36 @@ export const SANDBOX_BOOTSTRAP_SOURCE = String.raw`(function bootstrapTeaSandbox
     proto.byRef = function byRef(ref) { return findByRef(getRoots(this), ref); };
   }
 
-  function UiNode(dto, parent, win) {
-    const cloned = cloneToSandbox(dto);
-    const keys = objectGetOwnPropertyNames(cloned);
+  function UiNode(dto, parent, win, owner) {
+    // Children are wrapped recursively below. Cloning the whole subtree here
+    // would copy each descendant once for every ancestor.
+    const keys = objectKeys(dto);
     for (let i = 0; i < keys.length; i += 1) {
-      if (keys[i] !== "children") defData(this, keys[i], cloned[keys[i]]);
+      const key = keys[i];
+      if (key === "children") continue;
+      const value = dto[key];
+      if (key === "bounds") def(this, key, value ? new Bounds(value, value.center) : null);
+      else if (key === "ref") def(this, key, value);
+      else defData(this, key, cloneToSandbox(value));
     }
     const kids = [];
     if (isArray(dto.children)) {
-      for (let i = 0; i < dto.children.length; i += 1) kids.push(new UiNode(dto.children[i], this, win));
+      for (let i = 0; i < dto.children.length; i += 1) kids.push(new UiNode(dto.children[i], this, win, owner));
     }
     this.children = kids;
-    weakMapSet.call(nodeLinks, this, { parent, window: win });
+    // Keep absent refs absent, including after an attempted assignment.
+    if (dto.ref === undefined) objectPreventExtensions(this);
+    weakMapSet.call(nodeLinks, this, { parent, window: win, ref: dto.ref, owner });
   }
+  // nodeLinks belongs to this REPL worker only. A reset discards the entire realm.
+  function requireNodeRef(node) {
+    const ref = weakMapGet.call(nodeLinks, node)?.ref;
+    if (!ref) throw createSandboxError("Error", "[stale_element] Node has no usable reference.", "stale_element");
+    return ref;
+  }
+  def(UiNode.prototype, "click", async function click(options) {
+    return rpcCall("click", [{ kind: "node", ref: requireNodeRef(this), options }]);
+  }, false);
   objectDefineProperty(UiNode.prototype, "parent", {
     enumerable: false, configurable: true, get() { return weakMapGet.call(nodeLinks, this).parent; },
   });
@@ -251,15 +321,15 @@ export const SANDBOX_BOOTSTRAP_SOURCE = String.raw`(function bootstrapTeaSandbox
     },
   });
 
-  function UiWindow(dto) {
+  function UiWindow(dto, owner) {
     if (dto.id !== undefined) this.id = dto.id;
     this.type = dto.type;
     this.layer = dto.layer;
-    this.bounds = dto.bounds ? cloneToSandbox(dto.bounds) : null;
+    def(this, "bounds", dto.bounds ? new Bounds(dto.bounds, dto.bounds.center) : null);
     this.focused = dto.focused;
     this.filtered = dto.filtered;
     const roots = [];
-    for (let i = 0; i < dto.roots.length; i += 1) roots.push(new UiNode(dto.roots[i], null, this));
+    for (let i = 0; i < dto.roots.length; i += 1) roots.push(new UiNode(dto.roots[i], null, this, owner));
     this.roots = roots;
   }
   attachQueryMethods(UiWindow.prototype, (self) => self.roots);
@@ -274,12 +344,12 @@ export const SANDBOX_BOOTSTRAP_SOURCE = String.raw`(function bootstrapTeaSandbox
       const roots = [];
       if (dto.windows.length > 0) {
         for (let i = 0; i < dto.windows.length; i += 1) {
-          const w = new UiWindow(dto.windows[i]);
+          const w = new UiWindow(dto.windows[i], st.owner);
           windows.push(w);
           for (let j = 0; j < w.roots.length; j += 1) roots.push(w.roots[j]);
         }
       } else {
-        for (let i = 0; i < dto.roots.length; i += 1) roots.push(new UiNode(dto.roots[i], null, null));
+        for (let i = 0; i < dto.roots.length; i += 1) roots.push(new UiNode(dto.roots[i], null, null, st.owner));
       }
       st.parsed = { width: dto.width, height: dto.height, rotation: dto.rotation, windows, roots };
     }
@@ -302,7 +372,7 @@ export const SANDBOX_BOOTSTRAP_SOURCE = String.raw`(function bootstrapTeaSandbox
     const cloned = cloneToSandbox(fields);
     const keys = objectGetOwnPropertyNames(cloned);
     for (let i = 0; i < keys.length; i += 1) defData(this, keys[i], cloned[keys[i]]);
-    weakMapSet.call(snapshotState, this, { platform, parsed: null });
+    weakMapSet.call(snapshotState, this, { platform, parsed: null, owner: {} });
     objectFreeze(this);
   }
   attachQueryMethods(UiTreeSnapshot.prototype, (self) => getParsedSnapshot(self).roots);
@@ -324,14 +394,37 @@ export const SANDBOX_BOOTSTRAP_SOURCE = String.raw`(function bootstrapTeaSandbox
     return handle;
   }
 
+  ${WAIT_FOR_SOURCE}
+
   function rpcCall(method, args) {
+    if (selecting) throw new SandboxTypeError("waitFor callback must only query the snapshot");
     return new SandboxPromise((resolve, reject) => {
+      if ((method === "scroll" || method === "swipe") && args[0] && typeof args[0] === "object") {
+        // IPC drops inherited and non-enumerable fields. Only an omitted range
+        // may turn into a full-screen gesture.
+        const desc = objectGetOwnPropertyDescriptor(args[0], "within");
+        if ("within" in args[0] && (!desc?.enumerable || !("value" in desc) || desc.value === undefined)) {
+          throw createSandboxError("TypeError", "[invalid_argument] Provide a valid within target or omit within.", "invalid_argument");
+        }
+        if (weakMapHas.call(nodeLinks, desc?.value)) {
+          args[0] = { ...args[0], within: requireNodeRef(desc.value) };
+        } else if (Bounds.is(desc?.value)) {
+          const { left, top, right, bottom } = desc.value;
+          args[0] = { ...args[0], within: { left, top, right, bottom } };
+        }
+      } else if (method === "drag") {
+        // Validate both endpoints before sending any part of the gesture.
+        for (let i = 0; i < 2; i++) {
+          if (weakMapHas.call(nodeLinks, args[i])) args[i] = requireNodeRef(args[i]);
+        }
+      }
       bridge.sendRpc(
         method,
         args,
         (kind, value, wireA, wireB) => {
           if (kind === "image") resolve(wrapScreenshot(value, wireA, wireB));
           else if (kind === "tree") resolve(new UiTreeSnapshot(value, wireA));
+          else if (method === "fastFindByImage") resolve(wrapVision(value));
           else resolve(cloneToSandbox(value));
         },
         (name, message, code) => reject(createSandboxError(name, message, code)),
@@ -339,10 +432,16 @@ export const SANDBOX_BOOTSTRAP_SOURCE = String.raw`(function bootstrapTeaSandbox
     });
   }
 
+  function click(point, options) {
+    return rpcCall("click", [{ kind: "point", point, options }]);
+  }
+
   const teaApi = objectCreate(null);
   for (let i = 0; i < topMethods.length; i += 1) {
     const m = topMethods[i];
-    def(teaApi, m, function teaMethod(...args) { return rpcCall(m, args); });
+    if (m === "click") def(teaApi, m, click);
+    else if (m === "waitFor") def(teaApi, m, waitFor);
+    else def(teaApi, m, function teaMethod(...args) { return rpcCall(m, args); });
   }
   const mapApi = objectCreate(null);
   for (let i = 0; i < mapMethods.length; i += 1) {

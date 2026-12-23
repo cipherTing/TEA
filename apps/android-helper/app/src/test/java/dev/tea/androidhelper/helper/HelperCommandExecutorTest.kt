@@ -4,7 +4,6 @@ import android.accessibilityservice.AccessibilityService
 import android.os.Build
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
-import dev.tea.androidhelper.helper.protocol.ElementSelector
 import dev.tea.androidhelper.helper.protocol.ErrorCode
 import dev.tea.androidhelper.helper.protocol.HelperCommand
 import dev.tea.androidhelper.helper.protocol.HelperCommandException

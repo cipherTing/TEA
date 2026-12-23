@@ -69,8 +69,7 @@ export type KernelActionSpec =
 export type PreparedDragEndpoint =
   | { kind: "coords"; coords: readonly [number, number] }
   | { kind: "ref"; ref: string }
-  | { kind: "located"; x: number; y: number }
-  | { kind: "selector"; wiredSelector: Record<string, unknown>; selectorDesc: string };
+  | { kind: "located"; x: number; y: number };
 
 export interface ActionResult {
   dispatched: true;
@@ -87,7 +86,7 @@ export interface KernelContext {
   kernelError(
     devErr: TeaError,
     opName: string,
-    selectorNote?: string,
+    targetHint?: string,
     opts?: { includeInvisible?: boolean },
   ): Error;
   invalidArg(opName: string, message: string): Error;
@@ -95,12 +94,13 @@ export interface KernelContext {
     session: Session,
     fn: () => Promise<T>,
     traceCtx?: TraceCallContext,
+    signal?: AbortSignal,
   ): Promise<T>;
   wrapDeviceCall<T>(
     opName: string,
     fn: () => Promise<T>,
     opts?: {
-      selectorNote?: string;
+      targetHint?: string;
       includeInvisible?: boolean;
       defaultError?: (msg: string) => TeaError;
       onError?: (devErr: TeaError) => void;
@@ -112,9 +112,8 @@ export interface KernelContext {
     opName: string,
     actionLabel: string,
     action: KernelActionSpec,
-    selectorNote?: string,
+    targetHint?: string,
     traceCtx?: TraceCallContext,
-    extraWarning?: string,
   ): Promise<ActionResult>;
 }
 

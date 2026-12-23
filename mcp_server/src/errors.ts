@@ -14,7 +14,6 @@ export const FAILURE_CODES = [
   "authentication_failed",
   "timeout",
   "element_not_found",
-  "element_index_out_of_range",
   "stale_element",
   "target_occluded",
   "no_focus",

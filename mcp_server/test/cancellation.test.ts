@@ -53,6 +53,7 @@ function createDeferred<T = void>(): {
 }
 
 function createAbortAwareProvider(opts?: {
+  supportsElementRef?: boolean;
   onPrepare?: (signal: AbortSignal | undefined) => Promise<void>;
   onTree?: (signal: AbortSignal | undefined) => Promise<string>;
   onPerform?: (signal: AbortSignal | undefined) => Promise<string>;
@@ -65,7 +66,7 @@ function createAbortAwareProvider(opts?: {
       supportedKeys: ["home", "enter", "backspace", "paste", "back", "recents", "notifications"],
       supportsAppEntry: true,
       supportsInputAppend: true,
-      supportsElementRef: false,
+      supportsElementRef: opts?.supportsElementRef ?? false,
     }),
     async prepare(): Promise<PrepareResult> {
       const sig = currentAbortSignal();
@@ -449,6 +450,46 @@ describe("end-to-end cancellation, queuing, and error formatting", () => {
     }
   });
 
+  it("limits waitFor reads without cancelling the session and propagates external cancellation", async () => {
+    const tmp = createTestWorkspace();
+    let entered = createDeferred();
+    let aborted = 0;
+    const provider = createAbortAwareProvider({
+      onTree: (signal) => new Promise<string>((_resolve, reject) => {
+        signal?.addEventListener("abort", () => {
+          aborted++;
+          reject(DeviceError.timeout("aborted capture"));
+        }, { once: true });
+        entered.resolve();
+      }),
+    });
+    const server = new TeaServer({ sessions: new SessionManager(() => provider) });
+    const tools = createDirectToolHandlers(server);
+    try {
+      await tools.get("preflight")!({ platform: "android", goal: "Check deadline", workspace_root: tmp });
+      const code = (timeoutMs: number) => ({
+        description: "Check wait cancellation",
+        code: `inspect(await tea.waitFor(s => s.roots[0], {timeoutMs:${timeoutMs}}))`,
+        timeout_ms: 5000,
+      });
+      const timeout = await tools.get("tea_run_code")!(code(200));
+      expect(timeout.isError).toBe(false);
+      expect((timeout.content[0] as { text: string }).text).toContain("timed out");
+      expect(aborted).toBe(1);
+      entered = createDeferred();
+      const controller = new AbortController();
+      const cancelled = tools.get("tea_run_code")!(code(3000), controller.signal);
+      await entered.promise;
+      controller.abort();
+      expect((await cancelled).isError).toBe(true);
+      expect(aborted).toBe(2);
+      expect(server.sessions.getActive()?.closed).toBe(false);
+    } finally {
+      await server.dispose();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it("aborts in-flight tea_run_code awaiting hung device RPC immediately, clears REPL cleanly, and unblocks internal reset", async () => {
     const tmp = createTestWorkspace();
     let treeAbortCount = 0;
@@ -646,8 +687,10 @@ describe("end-to-end cancellation, queuing, and error formatting", () => {
   it("never duplicates [code] prefix in error text or trace.jsonl when kernel throws coded DeviceErrors", async () => {
     const tmp = createTestWorkspace();
     const provider = createAbortAwareProvider({
+      supportsElementRef: true,
+      onTree: async () => "[1080x2400 rotation=0]\nd0 @miss01 Button [0,0][80,80]",
       onPerform: async () => {
-        throw DeviceError.failure("element_not_found", 'No element matches match_text="Missing".');
+        throw DeviceError.failure("stale_element", 'Node is no longer visible.');
       },
     });
     const server = new TeaServer({
@@ -665,21 +708,21 @@ describe("end-to-end cancellation, queuing, and error formatting", () => {
 
       const res = await tools.get("tea_run_code")!({
         description: "Uncaught kernel error preserves single bracketed code",
-        code: `await tea.click({ matchText: "Missing" });`,
+        code: `await (await tea.uiTree()).byRef("@miss01").click();`,
       });
       expect(res.isError).toBe(true);
       const errText = (res.content[0] as { text: string }).text;
-      expect(errText).toMatch(/^status: error \(\d+\.\ds\)\nerror: \[element_not_found\] op=click/);
-      expect(errText).not.toContain("[element_not_found] [element_not_found]");
-      expect(errText).toContain('>>> click(text="Missing")  error element_not_found');
+      expect(errText).toMatch(/^status: error \(\d+\.\ds\)\nerror: \[stale_element\] op=click/);
+      expect(errText).not.toContain("[stale_element] [stale_element]");
+      expect(errText).toContain('>>> click("@miss01")  error stale_element');
 
       const rows = readTraceRows(traceAbs);
       const endRow = rows.findLast((r) => r.type === "run_code_end") as
         | Record<string, unknown>
         | undefined;
       expect(endRow).toBeDefined();
-      expect(String(endRow!.error)).toMatch(/^\[element_not_found\] op=click/);
-      expect(String(endRow!.error)).not.toContain("[element_not_found] [element_not_found]");
+      expect(String(endRow!.error)).toMatch(/^\[stale_element\] op=click/);
+      expect(String(endRow!.error)).not.toContain("[stale_element] [stale_element]");
     } finally {
       await server.dispose();
       fs.rmSync(tmp, { recursive: true, force: true });

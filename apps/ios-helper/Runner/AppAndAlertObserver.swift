@@ -235,7 +235,6 @@ internal final class AppAndAlertObserver {
                     from: sbPartition,
                     sbOwnerPid: sbOwnerPid,
                     includeSystemChrome: includeSystem,
-                    screenRectPt: screenRectPt,
                     alertWindows: &alertWindows,
                     systemChromeWindows: &systemChromeWindows
                 )
@@ -284,7 +283,6 @@ internal final class AppAndAlertObserver {
                     from: sbPartition,
                     sbOwnerPid: sbOwnerPid,
                     includeSystemChrome: false,
-                    screenRectPt: screenRectPt,
                     alertWindows: &alertWindows,
                     systemChromeWindows: &systemChromeWindows
                 )
@@ -494,7 +492,6 @@ internal final class AppAndAlertObserver {
         let descriptors = WindowPartitioner.assignStableWindowIds(
             candidates.map { candidate in
                 let win = candidate.shallowNode
-                let bounds = !win.frame.isEmpty ? win.frame : screenRectPt
                 let isFocused = isSingleWindow
                     ? !hasBlockingAlert
                     : (!hasBlockingAlert && win.isMainWindow)
@@ -502,7 +499,7 @@ internal final class AppAndAlertObserver {
                     appId: active.bundleId,
                     type: .app,
                     layer: 1 + candidate.rawIdx,
-                    boundsPt: bounds,
+                    boundsPt: win.frame,
                     focused: isFocused,
                     ownerPid: win.ownerPid ?? appOwnerPid,
                     windowContextID: win.windowContextID ?? appRootCtx,
@@ -523,7 +520,7 @@ internal final class AppAndAlertObserver {
                 descriptor.root = IosUiNode(
                     elementType: "Window",
                     appId: active.bundleId,
-                    frame: descriptor.boundsPt ?? screenRectPt,
+                    frame: descriptor.boundsPt ?? .zero,
                     ownerPid: descriptor.ownerPid,
                     windowContextID: descriptor.windowContextID,
                     isMainWindow: candidate.shallowNode.isMainWindow,
@@ -590,9 +587,7 @@ internal final class AppAndAlertObserver {
             if let convertedWin {
                 descriptor.isFiltered = false
                 descriptor.root = convertedWin
-                if !convertedWin.frame.isEmpty {
-                    descriptor.boundsPt = convertedWin.frame
-                }
+                descriptor.boundsPt = convertedWin.frame
                 results.append(descriptor)
             }
         }
@@ -647,7 +642,6 @@ internal final class AppAndAlertObserver {
         from partition: SpringBoardPartition,
         sbOwnerPid: Int32?,
         includeSystemChrome: Bool,
-        screenRectPt: IosRectPt,
         alertWindows: inout [IosWindowSnapshot],
         systemChromeWindows: inout [IosWindowSnapshot]
     ) {
@@ -672,7 +666,7 @@ internal final class AppAndAlertObserver {
                     appId: SnapshotPolicy.springboardBundleId,
                     type: .system,
                     layer: 80,
-                    boundsPt: screenRectPt,
+                    boundsPt: chromeRoot.frame,
                     focused: false,
                     ownerPid: chromeRoot.ownerPid ?? sbOwnerPid,
                     windowContextID: chromeCtx,

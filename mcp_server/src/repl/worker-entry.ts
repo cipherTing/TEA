@@ -273,7 +273,7 @@ const sandboxExports = bootstrapFn(
             ...(w.id !== undefined ? { id: w.id } : {}),
             type: w.type,
             layer: w.layer,
-            bounds: w.bounds ? { ...w.bounds, center: [...w.bounds.center] } : null,
+            bounds: w.bounds,
             focused: w.focused,
             filtered: w.filtered,
             roots: w.roots.map(serializeParsedNode),

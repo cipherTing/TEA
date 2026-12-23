@@ -47,41 +47,37 @@ const CATALOG_RECORD: Record<FailureCode, FailureCatalogEntry> = {
   app_not_ready: {
     summary:
       "The foreground or requested application is still starting and its accessibility service is not ready yet.",
-    next: "Wait briefly (`tea.sleep(500)`) and poll `tea.isAccessibilityReady(appId?)` until `ready === true`, or capture `tea.screenshot()` to observe the launch screen, before calling `uiTree()` or selector/ref actions.",
+    next: "Wait briefly (`tea.sleep(500)`) and poll `tea.isAccessibilityReady(appId?)` until `ready === true`, or capture `tea.screenshot()` to observe the launch screen, before calling `uiTree()` or node actions.",
   },
   stale_element: {
     summary:
       "The referenced element is no longer present, visible, or of the same identity in the current UI.",
-    next: "Re-run `tea.uiTree()` to inspect the current UI and obtain fresh `@<ref>` handles before retrying.",
+    next: "Inspect a fresh `tea.uiTree()` snapshot and confirm the intended target before acting again.",
   },
   element_not_found: {
     summary: "No matching UI element was found on the current screen.",
-    next: 'Inspect `tea.uiTree()` (check `clipped=` hints or multiple windows; pass `{ includeInvisible: true }` for off-screen/non-visible nodes, or `{ includeSystemUi: true }` for unfocused system bars), refine the selector, scroll via `tea.scroll(...)`, or locate visually via `tea.screenshot()` + `tea.fastFindByImage(shot, "...")`.',
-  },
-  element_index_out_of_range: {
-    summary: "The requested `matchIndex` exceeded the number of matching elements.",
-    next: "Re-run `tea.uiTree()` to check the current match count before choosing an index.",
+    next: 'Inspect `tea.uiTree()` (check `clipped=` hints or multiple windows; pass `{ includeInvisible: true }` for off-screen/non-visible nodes, or `{ includeSystemUi: true }` for unfocused system bars), refine your tree query, scroll via `tea.scroll(...)`, or locate visually via `tea.screenshot()` + `tea.fastFindByImage(shot, "...")`.',
   },
   target_occluded: {
     summary:
       "The target element is obscured by an overlapping overlay, modal, higher window, or on-screen keyboard.",
-    next: "Inspect `tea.uiTree()` or `inspect(await tea.screenshot())` to identify the blocking overlay, modal, window, or keyboard, dismiss or handle it first (or scroll the target into view if needed), and retry.",
+    next: "Use `tea.uiTree()` or `inspect(await tea.screenshot())` to identify what covers the target and decide how to proceed.",
   },
   no_focus: {
     summary: "No editable field currently has input focus.",
-    next: "Focus the target input field explicitly via `tea.click(...)`, wait `await tea.sleep(200)` for focus and keyboard state to settle, then call `tea.typeText(...)`.",
+    next: "Check focus in `tea.uiTree()`. If needed, use `node.click()` on the intended field and verify focus before typing.",
   },
   not_editable: {
     summary: "The focused control does not accept direct text entry.",
-    next: "Locate an editable child/sibling node via `tea.uiTree()`, focus it via `tea.click(...)` + `tea.sleep(200)` before calling `tea.typeText(...)`, or use `tea.setClipboard(text)` and trigger paste via the platform's paste mechanism.",
+    next: "Inspect the focused control and its surrounding nodes in `tea.uiTree()` to identify the intended editable field.",
   },
   set_text_rejected: {
     summary: "The target field rejected direct text entry.",
-    next: "Use `tea.setClipboard(text)` and trigger paste via the platform's paste mechanism instead.",
+    next: "Check the target field and the platform's input and paste options in `tea_get_api_reference`.",
   },
   set_text_failed: {
     summary: "Text entry could not be delivered to the focused field.",
-    next: "Verify focus and field state in `tea.uiTree()`, focus the input via `tea.click(...)` + `tea.sleep(200)` before retrying `tea.typeText(...)`, or use `tea.setClipboard(text)` with the platform's paste flow.",
+    next: "Inspect the current value and focus in `tea.uiTree()` before deciding whether further input is needed.",
   },
   clipboard_failed: {
     summary: "Could not write text to the device clipboard.",
@@ -93,7 +89,7 @@ const CATALOG_RECORD: Record<FailureCode, FailureCatalogEntry> = {
   },
   unsupported_key: {
     summary: "The requested key is not supported on the current platform.",
-    next: "Inspect `supportedKeys` from `tea.getCapabilities()` and choose a supported key, or interact with on-screen UI controls via `tea.click` / `tea.scroll` / `tea.swipe` / `tea.drag`.",
+    next: "Check `supportedKeys` in `await tea.getCapabilities()`, or look for a control in the current UI.",
   },
   display_metrics_unavailable: {
     summary: "Could not read physical display dimensions from the device.",
@@ -101,19 +97,19 @@ const CATALOG_RECORD: Record<FailureCode, FailureCatalogEntry> = {
   },
   vision_target_not_found: {
     summary: "The visual target was absent, refused, or below `minPresenceProbability`.",
-    next: "Escalate by passing the same `shot` to `inspect(shot)` for direct inspection, or switch to semantic-tree selectors.",
+    next: "Escalate by passing the same `shot` to `inspect(shot)` for direct inspection, or switch to a UI tree query.",
   },
   vision_not_configured: {
     summary: "Visual localization service is not configured in this server environment.",
     next: "Use `tea.uiTree()`, `inspect(await tea.screenshot())`, and coordinate `tea.click([x, y])` / `tea.scroll(...)` / `tea.swipe(...)` / `tea.drag(...)` instead.",
   },
   screen_geometry_changed: {
-    summary: "Screen dimensions changed since the coordinates or visual location were captured.",
-    next: "Re-read `tea.uiTree()` or capture a fresh `tea.screenshot()` before retrying coordinate or located clicks.",
+    summary: "The current screen dimensions differ from the expected dimensions.",
+    next: "Observe the screen again with `tea.uiTree()` or `tea.screenshot()` before choosing a point.",
   },
   invalid_selector: {
-    summary: "The element selector or regex pattern is invalid or unsupported.",
-    next: "Provide at least one `match*` field and stick to literals, character classes, groups, alternation, quantifiers, anchors, and ASCII `\\d`/`\\w`/`\\s`.",
+    summary: "The transient event pattern is invalid or unsupported.",
+    next: "Use a non-empty `matchText` and stick to literals, character classes, groups, alternation, quantifiers, anchors, and ASCII `\\d`/`\\w`/`\\s`.",
   },
   timeout: {
     summary: "The request timed out before completion; prior effects may still have occurred.",
@@ -172,7 +168,7 @@ const CATALOG: ReadonlyMap<string, FailureCatalogEntry> = new Map(Object.entries
 const UNCONFIGURED_VISION_NEXT: ReadonlyMap<string, string> = new Map([
   [
     "element_not_found",
-    "Inspect `tea.uiTree()` (check `clipped=` hints or multiple windows; pass `{ includeInvisible: true }` for off-screen/non-visible nodes, or `{ includeSystemUi: true }` for unfocused system bars), refine the selector, scroll via `tea.scroll(...)`, or inspect visually via `inspect(await tea.screenshot())` and tap coordinates with `tea.click([x, y])`.",
+    "Inspect `tea.uiTree()` (check `clipped=` hints or multiple windows; pass `{ includeInvisible: true }` for off-screen/non-visible nodes, or `{ includeSystemUi: true }` for unfocused system bars), refine your tree query, scroll via `tea.scroll(...)`, or inspect visually via `inspect(await tea.screenshot())` and tap coordinates with `tea.click([x, y])`.",
   ],
 ]);
 

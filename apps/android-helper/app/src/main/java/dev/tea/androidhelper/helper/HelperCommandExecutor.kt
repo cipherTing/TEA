@@ -11,7 +11,6 @@ import dev.tea.androidhelper.helper.protocol.AppEntry
 import dev.tea.androidhelper.helper.protocol.AppsResponse
 import dev.tea.androidhelper.helper.protocol.BoundsDto
 import dev.tea.androidhelper.helper.protocol.CommandResult
-import dev.tea.androidhelper.helper.protocol.ElementSelector
 import dev.tea.androidhelper.helper.protocol.ErrorCode
 import dev.tea.androidhelper.helper.protocol.HelperCommand
 import dev.tea.androidhelper.helper.protocol.HelperCommandException
@@ -68,33 +67,23 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
         )
 
     private suspend fun resolveActionTarget(
-        ref: String?,
-        selector: ElementSelector?,
-        includeSystemUi: Boolean?,
+        ref: String,
         timeoutMs: Long?,
     ): Pair<SelectedElement, String> {
-        validateElementActionTarget(ref, selector, includeSystemUi)
-        return if (ref != null) {
-            AccessibilityActions.resolveRefForActionWithTimeout(
-                service = service,
-                refRegistry = service.refRegistry,
-                ref = ref,
-                timeoutMs = resolveClickTimeoutMs(timeoutMs),
-            )
-        } else {
-            val sel = selector!!.let { s ->
-                if (includeSystemUi != null) s.copy(includeSystemUi = includeSystemUi || s.includeSystemUi) else s
-            }
-            val picked = AccessibilityActions.awaitOne(service, sel, resolveClickTimeoutMs(timeoutMs))
-            picked to AccessibilityActions.describe(picked.match)
+        if (ref.isBlank()) {
+            throw HelperCommandException(ErrorCode.INVALID_ARGUMENT, "ref must be a non-empty string.")
         }
+        return AccessibilityActions.resolveRefForActionWithTimeout(
+            service = service,
+            refRegistry = service.refRegistry,
+            ref = ref,
+            timeoutMs = resolveClickTimeoutMs(timeoutMs),
+        )
     }
 
     private suspend fun clickElement(command: HelperCommand.ClickElement): CommandResult {
         val (selected, targetDesc) = resolveActionTarget(
             ref = command.ref,
-            selector = command.selector,
-            includeSystemUi = command.includeSystemUi,
             timeoutMs = command.timeoutMs,
         )
         return try {
@@ -107,7 +96,6 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
             )
             SimpleResponse(
                 detail = "clicked $targetDesc at ${x.toInt()},${y.toInt()}",
-                warning = selected.warning,
             )
         } finally {
             selected.dispose()
@@ -132,8 +120,6 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
     private suspend fun longPressElement(command: HelperCommand.LongPressElement): CommandResult {
         val (selected, targetDesc) = resolveActionTarget(
             ref = command.ref,
-            selector = command.selector,
-            includeSystemUi = command.includeSystemUi,
             timeoutMs = command.timeoutMs,
         )
         val duration = (command.durationMs ?: 700L).coerceIn(200L, 10_000L)
@@ -148,7 +134,6 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
             )
             SimpleResponse(
                 detail = "long-pressed $targetDesc at ${x.toInt()},${y.toInt()} for ${duration}ms",
-                warning = selected.warning,
             )
         } finally {
             selected.dispose()
@@ -158,8 +143,6 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
     private suspend fun resolveTarget(command: HelperCommand.ResolveTarget): CommandResult {
         val (selected, targetDesc) = resolveActionTarget(
             ref = command.ref,
-            selector = command.selector,
-            includeSystemUi = command.includeSystemUi,
             timeoutMs = 0L,
         )
         return try {
@@ -168,7 +151,6 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
                 ok = true,
                 bounds = BoundsDto(left = b.left, top = b.top, right = b.right, bottom = b.bottom),
                 detail = "resolved $targetDesc",
-                warning = selected.warning,
             )
         } finally {
             selected.dispose()
@@ -349,31 +331,6 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
         internal const val DEFAULT_WAIT_TRANSIENT_TIMEOUT_MS = 3_000L
         internal const val MIN_WAIT_TRANSIENT_TIMEOUT_MS = 100L
         internal const val MAX_WAIT_TRANSIENT_TIMEOUT_MS = 5_000L
-
-        internal fun validateElementActionTarget(
-            ref: String?,
-            selector: ElementSelector?,
-            includeSystemUi: Boolean?,
-        ) {
-            if (ref != null) {
-                if (ref.isBlank()) {
-                    throw HelperCommandException(ErrorCode.INVALID_ARGUMENT, "ref must be a non-empty string.")
-                }
-                if (selector != null) {
-                    throw HelperCommandException(ErrorCode.INVALID_ARGUMENT, "ref is mutually exclusive with selector.")
-                }
-                if (includeSystemUi != null) {
-                    throw HelperCommandException(
-                        ErrorCode.INVALID_ARGUMENT,
-                        "include_system_ui is not supported with ref targets.",
-                    )
-                }
-                return
-            }
-            if (selector == null) {
-                throw HelperCommandException(ErrorCode.INVALID_ARGUMENT, "Provide either 'selector' or 'ref'.")
-            }
-        }
 
         internal fun validateOptionalHoldMs(raw: Long?, maxMs: Long, fieldName: String): Long {
             val value = raw ?: return 0L

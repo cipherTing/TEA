@@ -4,7 +4,7 @@ import android.graphics.Rect
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 
-/** Pure-Kotlin screen rectangle shared by tree dumping, occlusion checks, and anchor resolution. */
+/** Pure-Kotlin screen rectangle shared by tree dumping, occlusion checks, and viewport clipping. */
 internal data class BoundsBox(val left: Int, val top: Int, val right: Int, val bottom: Int) {
     val width: Int get() = (right - left).coerceAtLeast(0)
     val height: Int get() = (bottom - top).coerceAtLeast(0)
@@ -16,7 +16,7 @@ internal data class BoundsBox(val left: Int, val top: Int, val right: Int, val b
         val EMPTY = BoundsBox(0, 0, 0, 0)
 
         fun fromRect(rect: Rect): BoundsBox =
-            if (rect.isEmpty) EMPTY else BoundsBox(rect.left, rect.top, rect.right, rect.bottom)
+            if (rect.right < rect.left || rect.bottom < rect.top) EMPTY else BoundsBox(rect.left, rect.top, rect.right, rect.bottom)
     }
 }
 
@@ -73,30 +73,7 @@ internal data class GhostNodeKey(
     }
 }
 
-/**
- * Removes identical-bounds ghost duplicates in order while preserving distinct-position nodes
- * and nodes with empty (off-screen) bounds. Disposes every dropped duplicate.
- */
-internal fun <T> deduplicateByGhostKey(
-    items: List<T>,
-    keyOf: (T) -> GhostNodeKey?,
-    dispose: (T) -> Unit = {},
-): List<T> {
-    if (items.size <= 1) return items
-    val seen = HashSet<GhostNodeKey>(items.size)
-    val kept = ArrayList<T>(items.size)
-    for (item in items) {
-        val key = keyOf(item)
-        if (key == null || seen.add(key)) {
-            kept.add(item)
-        } else {
-            dispose(item)
-        }
-    }
-    return kept
-}
-
-/** Geometry shared by the compact tree dump, selector matches, and tree gestures. */
+/** Geometry shared by the compact tree and live node actions. */
 internal class NodeViewport(
     node: AccessibilityNodeInfo,
     clip: Rect,
@@ -121,7 +98,7 @@ internal class NodeViewport(
             offscreenDirection = inheritedOffscreenDirection
             clipped = false
         } else if (rawBounds.isEmpty) {
-            bounds.setEmpty()
+            // Keep measured zero-size origins. A zero-size wrapper may still have visible children.
             clippedEdges = emptyList()
             offscreen = false
             offscreenDirection = null
@@ -184,9 +161,15 @@ internal fun computeClippedEdges(raw: BoundsBox, clip: BoundsBox): Pair<List<Str
     return edges to null
 }
 
-internal fun windowClip(screen: Rect, window: AccessibilityWindowInfo): Rect {
-    val bounds = Rect().also(window::getBoundsInScreen)
-    return if (bounds.isEmpty || !bounds.intersect(screen)) screen else bounds
+/** A traversal clip may cover the screen even when the window itself has no usable area. */
+internal fun measuredWindowBounds(raw: BoundsBox?, screen: BoundsBox): BoundsBox? {
+    if (raw == null || raw.left > raw.right || raw.top > raw.bottom) return null
+    if (raw.isEmpty) return raw
+    val clipped = BoundsBox(
+        maxOf(raw.left, screen.left), maxOf(raw.top, screen.top),
+        minOf(raw.right, screen.right), minOf(raw.bottom, screen.bottom),
+    )
+    return if (clipped.isEmpty) BoundsBox.EMPTY else clipped
 }
 
 internal fun shouldIncludeWindowForInspection(

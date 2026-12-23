@@ -85,7 +85,7 @@ data class StateResponse(
     val events: List<HelperEventDto> = emptyList(),
 ) : CommandResult
 
-/** `/resolve_target` result: live clipped pixel bounds of a component ref or selector. */
+/** `/resolve_target` result: live clipped pixel bounds of a component ref. */
 @Serializable
 data class BoundsDto(
     val left: Int,
@@ -99,7 +99,6 @@ data class ResolveTargetResponse(
     val ok: Boolean = true,
     val bounds: BoundsDto,
     val detail: String,
-    val warning: String? = null,
 ) : CommandResult
 
 /** `/wait_transient` result: event-driven transient wait outcome with explicit timeout flag. */

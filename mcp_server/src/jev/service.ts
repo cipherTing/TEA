@@ -1,5 +1,7 @@
 import { isPlainObject } from "../abort.js";
 import { TeaError } from "../errors.js";
+import { pixelCenter } from "../geometry.js";
+import type { CompactBounds } from "../text.js";
 import { type McpJevConfig, resolveJevConfig } from "./config.js";
 import {
   createVisionRunner,
@@ -29,13 +31,6 @@ export interface FastLocateServiceRequest {
   targets: Record<string, FastLocateTargetSpec>;
 }
 
-interface FastPixelBox {
-  left: number;
-  top: number;
-  right: number;
-  bottom: number;
-}
-
 interface FastPixelPoint {
   x: number;
   y: number;
@@ -54,7 +49,7 @@ interface FastLocateSuccess {
   present: boolean;
   presenceProbability: number;
   confidence?: number;
-  box?: FastPixelBox;
+  box?: CompactBounds;
   center?: FastPixelPoint;
   expectedWidth?: number;
   expectedHeight?: number;
@@ -123,6 +118,9 @@ function formatLocateAnswer(
   const right = clampPixel(boxRaw.edges.right * shot.width, shot.width);
   const top = clampPixel(boxRaw.edges.top * shot.height, shot.height);
   const bottom = clampPixel(boxRaw.edges.bottom * shot.height, shot.height);
+  const box = { left, top, right, bottom };
+  const center = pixelCenter(box);
+  if (!center) return refusedResult("Visual target has no usable pixels.");
 
   return {
     ok: true,
@@ -130,11 +128,8 @@ function formatLocateAnswer(
     present: true,
     presenceProbability,
     ...(boxRaw.confidence !== undefined ? { confidence: boxRaw.confidence } : {}),
-    box: { left, top, right, bottom },
-    center: {
-      x: clampPixel((left + right) / 2, shot.width),
-      y: clampPixel((top + bottom) / 2, shot.height),
-    },
+    box,
+    center: { x: center[0], y: center[1] },
     expectedWidth: shot.width,
     expectedHeight: shot.height,
     description: item.targetDescription,

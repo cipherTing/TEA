@@ -1053,6 +1053,34 @@ class TreeAndTransientTest {
     }
 
     @Test
+    fun testMeasuredWindowBoundsAndVisibleDescendants() {
+        val screen = BoundsBox(0, 0, 1206, 2622)
+        val point = BoundsBox(66, 450, 66, 450)
+        val line = BoundsBox(10, 20, 10, 50)
+        assertEquals(point, measuredWindowBounds(point, screen))
+        assertEquals(line, measuredWindowBounds(line, screen))
+        assertNull(measuredWindowBounds(null, screen))
+        assertNull(measuredWindowBounds(BoundsBox(20, 30, 10, 35), screen))
+        assertEquals(BoundsBox.EMPTY, measuredWindowBounds(BoundsBox(1400, 0, 1500, 45), screen))
+        assertEquals(BoundsBox(0, 2, 5, 10), measuredWindowBounds(BoundsBox(-5, 2, 5, 10), screen))
+        val overlay = WindowMeta("app", 2, point, focused = false, id = "w2")
+        val unknown = WindowMeta("app", 1, null, focused = true, id = "w1", filtered = true)
+        val root = node(
+            fullClass = "android.widget.FrameLayout", bounds = point, windowMeta = overlay,
+            children = listOf(node(text = "Icon", bounds = BoundsBox(0, 330, 144, 468))),
+        )
+        val tree = TreeDumper.renderPreparedWindowEntries(
+            width = screen.width, height = screen.height, rotation = 0,
+            entries = listOf(WindowDumpEntry(overlay, root), WindowDumpEntry(unknown, null)),
+            forceWindowHeaders = true,
+        )
+        assertTrue(tree, tree.contains("[window id=w2 type=app layer=2 bounds=[66,450][66,450]]"))
+        assertTrue(tree, tree.contains(" [66,450][66,450]\n"))
+        assertTrue(tree, tree.contains("text=\"Icon\""))
+        assertTrue(tree, tree.contains("[window id=w1 type=app layer=1 focused filtered]"))
+    }
+
+    @Test
     fun `window entries emit stable id headers for multi-window and filtered dumps while keeping single-window header-free`() {
         val screen = BoundsBox(0, 0, 1268, 2756)
         val popupBounds = BoundsBox(120, 900, 1148, 1600)

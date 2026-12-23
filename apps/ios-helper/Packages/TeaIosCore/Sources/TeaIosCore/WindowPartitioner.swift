@@ -139,7 +139,7 @@ public enum WindowPartitioner {
                     appId: appId,
                     type: .app,
                     layer: 1,
-                    boundsPt: screenRectPt,
+                    boundsPt: appRoot.frame,
                     focused: !hasBlockingAlert,
                     ownerPid: effectiveRootPid,
                     windowContextID: appRoot.windowContextID,
@@ -157,7 +157,7 @@ public enum WindowPartitioner {
                     appId: appId,
                     type: .app,
                     layer: 1,
-                    boundsPt: screenRectPt,
+                    boundsPt: appRoot.frame,
                     focused: !hasBlockingAlert,
                     ownerPid: effectiveRootPid,
                     windowContextID: appRoot.windowContextID,
@@ -168,7 +168,6 @@ public enum WindowPartitioner {
 
         let isSingleWindow = indexedNonEmpty.count == 1
         let snapshots = indexedNonEmpty.map { rawIdx, win in
-            let bounds = !win.frame.isEmpty ? win.frame : screenRectPt
             let isFocused = isSingleWindow
                 ? !hasBlockingAlert
                 : (!hasBlockingAlert && win.isMainWindow)
@@ -176,7 +175,7 @@ public enum WindowPartitioner {
                 appId: appId,
                 type: .app,
                 layer: 1 + rawIdx,
-                boundsPt: bounds,
+                boundsPt: win.frame,
                 focused: isFocused,
                 ownerPid: win.ownerPid ?? effectiveRootPid,
                 windowContextID: win.windowContextID ?? appRoot.windowContextID,

@@ -124,22 +124,12 @@ class HelperProtocolWireTest {
     }
 
     @Test
-    fun `resolve_target decodes ref and selector targets and omits null warning`() {
+    fun `resolve_target decodes ref and returns bounds`() {
         val refTarget = HelperJson.decodeFromString(
             HelperCommand.ResolveTarget.serializer(),
             """{"ref":"@abc123"}""",
         )
         assertEquals("@abc123", refTarget.ref)
-        assertNull(refTarget.selector)
-        assertNull(refTarget.includeSystemUi)
-
-        val selectorTarget = HelperJson.decodeFromString(
-            HelperCommand.ResolveTarget.serializer(),
-            """{"selector":{"text":"Feed"},"include_system_ui":true}""",
-        )
-        assertNull(selectorTarget.ref)
-        assertEquals("Feed", selectorTarget.selector?.text)
-        assertEquals(true, selectorTarget.includeSystemUi)
 
         assertEquals(
             """{"ok":true,"bounds":{"left":1,"top":2,"right":3,"bottom":4},"detail":"resolved @abc123"}""",
@@ -148,17 +138,6 @@ class HelperProtocolWireTest {
                 ResolveTargetResponse(
                     bounds = BoundsDto(1, 2, 3, 4),
                     detail = "resolved @abc123",
-                ),
-            ),
-        )
-        assertEquals(
-            """{"ok":true,"bounds":{"left":1,"top":2,"right":3,"bottom":4},"detail":"resolved Feed","warning":"ambiguous"}""",
-            HelperJson.encodeToString(
-                ResolveTargetResponse.serializer(),
-                ResolveTargetResponse(
-                    bounds = BoundsDto(1, 2, 3, 4),
-                    detail = "resolved Feed",
-                    warning = "ambiguous",
                 ),
             ),
         )
@@ -223,12 +202,7 @@ class HelperProtocolWireTest {
     }
 
     @Test
-    fun `element selector serializes anchor_text and target_occluded error wire name`() {
-        val sel = ElementSelector(text = "进入", anchorText = "聊天交友房")
-        assertEquals(
-            """{"text":"进入","anchor_text":"聊天交友房","include_system_ui":false}""",
-            HelperJson.encodeToString(ElementSelector.serializer(), sel),
-        )
+    fun `target_occluded error wire name`() {
         assertEquals(
             """{"ok":false,"error":{"code":"target_occluded"}}""",
             HelperJson.encodeToString(
@@ -293,7 +267,7 @@ class HelperProtocolWireTest {
     fun `click_element and long_press_element decode optional offset_x and offset_y and omit default timeout_ms`() {
         val click = HelperJson.decodeFromString(
             HelperCommand.ClickElement.serializer(),
-            """{"selector":{"text":"OK"}}""",
+            """{"ref":"@abc123"}""",
         )
         assertNull(click.timeoutMs)
         assertNull(click.offsetX)
@@ -301,14 +275,14 @@ class HelperProtocolWireTest {
 
         val clickOffset = HelperJson.decodeFromString(
             HelperCommand.ClickElement.serializer(),
-            """{"selector":{"text":"OK"},"offset_x":12.5,"offset_y":-40}""",
+            """{"ref":"@abc123","offset_x":12.5,"offset_y":-40}""",
         )
         assertEquals(12.5f, clickOffset.offsetX)
         assertEquals(-40f, clickOffset.offsetY)
 
         val longPress = HelperJson.decodeFromString(
             HelperCommand.LongPressElement.serializer(),
-            """{"selector":{"text":"OK"}}""",
+            """{"ref":"@abc123"}""",
         )
         assertNull(longPress.timeoutMs)
         assertNull(longPress.offsetX)
@@ -316,7 +290,7 @@ class HelperProtocolWireTest {
 
         val longPressOffset = HelperJson.decodeFromString(
             HelperCommand.LongPressElement.serializer(),
-            """{"selector":{"text":"OK"},"duration_ms":900,"offset_x":-8,"offset_y":16.25}""",
+            """{"ref":"@abc123","duration_ms":900,"offset_x":-8,"offset_y":16.25}""",
         )
         assertEquals(900L, longPressOffset.durationMs)
         assertEquals(-8f, longPressOffset.offsetX)

@@ -5,7 +5,7 @@ import {
   MapRouteOptionsSchema,
 } from "../map/params.js";
 import {
-  ActionTargetSchema,
+  ClickRequestSchema,
   CloseAppArgsSchema,
   DragOptionsSchema,
   FastFindByImageArgsSchema,
@@ -22,6 +22,7 @@ import {
   SwipeOptionsSchema,
   TypeTextArgsSchema,
   UiTreeOptionsSchema,
+  WaitForReadSchema,
   WaitTransientOptionsSchema,
 } from "./schemas.js";
 
@@ -43,7 +44,7 @@ export interface TeaMethodSpec<
 }
 
 /**
- * Single declarative source of truth for all 21 `tea.*` RPC methods.
+ * Single declarative source of truth for all `tea.*` RPC methods.
  * Names, namespaces, timeline categories, trace types, read-only timeout hints,
  * and Zod v4 schemas are all derived from this registry.
  */
@@ -106,6 +107,14 @@ export const TEA_METHOD_SPECS = [
     argsSchema: UiTreeOptionsSchema,
   },
   {
+    name: "waitFor",
+    namespace: "top",
+    category: "call",
+    traceType: "observe",
+    readOnlyTimeout: true,
+    argsSchema: WaitForReadSchema,
+  },
+  {
     name: "screenshot",
     namespace: "top",
     category: "call",
@@ -119,7 +128,7 @@ export const TEA_METHOD_SPECS = [
     category: "action",
     traceType: "action",
     readOnlyTimeout: false,
-    argsSchema: ActionTargetSchema,
+    argsSchema: ClickRequestSchema,
   },
   {
     name: "typeText",

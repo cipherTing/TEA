@@ -3,7 +3,6 @@ package dev.tea.androidhelper.helper
 import android.os.Build
 import dev.tea.androidhelper.helper.protocol.BoundsDto
 import dev.tea.androidhelper.helper.protocol.CommandResult
-import dev.tea.androidhelper.helper.protocol.ElementSelector
 import dev.tea.androidhelper.helper.protocol.ErrorCode
 import dev.tea.androidhelper.helper.protocol.HelperCommand
 import dev.tea.androidhelper.helper.protocol.HelperCommandException
@@ -325,13 +324,13 @@ class HelperApiTest {
     }
 
     @Test
-    fun `selector routes serialize warning on SimpleResponse when present and omit when null`() = testApplication {
+    fun `ref routes serialize warning on SimpleResponse when present and omit when null`() = testApplication {
         TokenStore.set("t0")
         val executor = FakeExecutor { command ->
             when (command) {
                 is HelperCommand.ClickElement -> SimpleResponse(
                     detail = "clicked item",
-                    warning = "ambiguous: matched 2 elements for text=\"进入\"; acted on matchIndex=0 by default.",
+                    warning = "example warning",
                 )
                 is HelperCommand.LongPressElement -> SimpleResponse(
                     detail = "long-pressed item",
@@ -345,18 +344,18 @@ class HelperApiTest {
         val clickRes = client.post("/click_element") {
             header("X-Tea-Token", "t0")
             contentType(ContentType.Application.Json)
-            setBody("""{"selector":{"text":"进入"}}""")
+            setBody("""{"ref":"@abc123"}""")
         }
         assertEquals(HttpStatusCode.OK, clickRes.status)
         assertEquals(
-            """{"ok":true,"detail":"clicked item","warning":"ambiguous: matched 2 elements for text=\"进入\"; acted on matchIndex=0 by default."}""",
+            """{"ok":true,"detail":"clicked item","warning":"example warning"}""",
             clickRes.bodyAsText(),
         )
 
         val longPressRes = client.post("/long_press_element") {
             header("X-Tea-Token", "t0")
             contentType(ContentType.Application.Json)
-            setBody("""{"selector":{"text":"进入","index":0}}""")
+            setBody("""{"ref":"@abc123"}""")
         }
         assertEquals(HttpStatusCode.OK, longPressRes.status)
         assertEquals("""{"ok":true,"detail":"long-pressed item"}""", longPressRes.bodyAsText())
@@ -642,10 +641,10 @@ class HelperApiTest {
 
         val authedPosts = listOf(
             "/action_boundary" to "{}",
-            "/click_element" to """{"selector":{"text":"Save"}}""",
+            "/click_element" to """{"ref":"@abc123"}""",
             "/click_screen" to """{"x":1,"y":2,"description":"Save"}""",
-            "/long_press_element" to """{"selector":{"text":"Save"}}""",
-            "/resolve_target" to """{"selector":{"text":"Save"}}""",
+            "/long_press_element" to """{"ref":"@abc123"}""",
+            "/resolve_target" to """{"ref":"@abc123"}""",
             "/swipe" to """{"x1":1,"y1":2,"x2":3,"y2":4}""",
             "/text" to """{"text":"hi"}""",
             "/key" to """{"key":"back","count":2}""",
@@ -689,14 +688,14 @@ class HelperApiTest {
         val clickRes = client.post("/click_element") {
             header("X-Tea-Token", "t0")
             contentType(ContentType.Application.Json)
-            setBody("""{"selector":{"text":"唱歌"},"offset_x":0,"offset_y":-70}""")
+            setBody("""{"ref":"@abc123","offset_x":0,"offset_y":-70}""")
         }
         assertEquals(HttpStatusCode.OK, clickRes.status)
 
         val longPressRes = client.post("/long_press_element") {
             header("X-Tea-Token", "t0")
             contentType(ContentType.Application.Json)
-            setBody("""{"selector":{"text":"发言"},"duration_ms":800,"offset_x":12.5,"offset_y":-24}""")
+            setBody("""{"ref":"@abc123","duration_ms":800,"offset_x":12.5,"offset_y":-24}""")
         }
         assertEquals(HttpStatusCode.OK, longPressRes.status)
 
@@ -723,9 +722,9 @@ class HelperApiTest {
             listOf(
                 HelperCommand.DumpTree(includeSystem = true, includeInvisible = true, windowFilter = setOf("w12", "w34")),
                 HelperCommand.DumpTree(includeSystem = false, includeInvisible = false, windowFilter = null),
-                HelperCommand.ClickElement(selector = ElementSelector(text = "唱歌"), offsetX = 0f, offsetY = -70f),
+                HelperCommand.ClickElement(ref = "@abc123", offsetX = 0f, offsetY = -70f),
                 HelperCommand.LongPressElement(
-                    selector = ElementSelector(text = "发言"),
+                    ref = "@abc123",
                     durationMs = 800L,
                     offsetX = 12.5f,
                     offsetY = -24f,
@@ -754,7 +753,7 @@ class HelperApiTest {
             val res = client.post(endpoint) {
                 header("X-Tea-Token", "t0")
                 contentType(ContentType.Application.Json)
-                setBody("""{"selector":{"text":"Save"},"offset_x":5000,"offset_y":0}""")
+                setBody("""{"ref":"@abc123","offset_x":5000,"offset_y":0}""")
             }
             assertEquals("POST $endpoint", HttpStatusCode.BadRequest, res.status)
             assertTrue(res.bodyAsText().contains("\"bad_request\""))
@@ -772,18 +771,10 @@ class HelperApiTest {
                     if (command.ref == "@stale0") {
                         throw HelperCommandException(ErrorCode.STALE_ELEMENT, "Element ref '@stale0' is stale.")
                     }
-                    if (command.selector != null) {
-                        ResolveTargetResponse(
-                            bounds = BoundsDto(left = 0, top = 100, right = 1080, bottom = 2200),
-                            detail = "resolved RecyclerView",
-                            warning = "ambiguous: matched 2 elements",
-                        )
-                    } else {
-                        ResolveTargetResponse(
-                            bounds = BoundsDto(left = 10, top = 20, right = 110, bottom = 80),
-                            detail = "resolved ${command.ref}",
-                        )
-                    }
+                    ResolveTargetResponse(
+                        bounds = BoundsDto(left = 10, top = 20, right = 110, bottom = 80),
+                        detail = "resolved ${command.ref}",
+                    )
                 }
                 else -> SimpleResponse(detail = "ok")
             }
@@ -801,16 +792,22 @@ class HelperApiTest {
             resolved.bodyAsText(),
         )
 
-        val resolvedSelector = client.post("/resolve_target") {
-            header("X-Tea-Token", "t0")
-            contentType(ContentType.Application.Json)
-            setBody("""{"selector":{"element_type":"RecyclerView"},"include_system_ui":true}""")
+        for (route in listOf("/click_element", "/long_press_element", "/resolve_target")) {
+            for (payload in listOf(
+                """{"selector":{"text":"Save"}}""",
+                """{"ref":"@7k2mpq","selector":{}}""",
+                """{"ref":"@7k2mpq","include_system_ui":false}""",
+                """{}""",
+            )) {
+                val rejected = client.post(route) {
+                    header("X-Tea-Token", "t0")
+                    contentType(ContentType.Application.Json)
+                    setBody(payload)
+                }
+                assertEquals("$route $payload", HttpStatusCode.BadRequest, rejected.status)
+            }
         }
-        assertEquals(HttpStatusCode.OK, resolvedSelector.status)
-        assertEquals(
-            """{"ok":true,"bounds":{"left":0,"top":100,"right":1080,"bottom":2200},"detail":"resolved RecyclerView","warning":"ambiguous: matched 2 elements"}""",
-            resolvedSelector.bodyAsText(),
-        )
+        assertEquals(1, seen.size)
 
         val stale = client.post("/resolve_target") {
             header("X-Tea-Token", "t0")
@@ -844,10 +841,6 @@ class HelperApiTest {
         assertEquals(
             listOf(
                 HelperCommand.ResolveTarget(ref = "@7k2mpq"),
-                HelperCommand.ResolveTarget(
-                    selector = ElementSelector(elementType = "RecyclerView"),
-                    includeSystemUi = true,
-                ),
                 HelperCommand.ResolveTarget(ref = "@stale0"),
                 HelperCommand.ClickElement(ref = "@7k2mpq", offsetX = 4f, offsetY = -6f),
                 HelperCommand.LongPressElement(ref = "@7k2mpq", durationMs = 650L),

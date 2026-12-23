@@ -46,36 +46,15 @@ const FiniteNumberSchema = z.number().refine(Number.isFinite, {
   message: "Expected a finite number",
 });
 
-export const CoordTupleSchema = z.tuple([FiniteNumberSchema, FiniteNumberSchema]);
-
-const PixelOffsetSchema = z.tuple([FiniteNumberSchema, FiniteNumberSchema]);
+const CoordTupleSchema = z.tuple([FiniteNumberSchema, FiniteNumberSchema]);
 
 const CoordUnitSchema = z.enum(["px", "percent"]);
 
-export const ElementRefSchema = z
+const ElementRefSchema = z
   .string()
   .regex(
     ELEMENT_REF_REGEX,
     'Expected component short ref "@<6-8 lowercase base36>" (e.g. "@7k2mpq")',
-  );
-
-export const SelectorSchema = z
-  .strictObject({
-    matchText: z.string().optional(),
-    matchLabel: z.string().optional(),
-    matchType: z.string().optional(),
-    matchId: z.string().optional(),
-    anchorText: z.string().optional(),
-    matchIndex: z.number().int().min(0).optional(),
-    matchMode: MatchModeSchema.optional(),
-  })
-  .refine(
-    (s) =>
-      s.matchText !== undefined ||
-      s.matchLabel !== undefined ||
-      s.matchType !== undefined ||
-      s.matchId !== undefined,
-    { message: "Provide at least one matchText, matchLabel, matchType, or matchId field" },
   );
 
 const RectBoundsSchema = z
@@ -99,19 +78,14 @@ const RectBoundsSchema = z
 
 /**
  * Vision locate output object returned by `tea.fastFindByImage(...)`.
- * Exact presence/refusal checks are still run by `extractLocateClickTarget` so
+ * Exact presence/refusal checks are still run by `extractVisualDragPoint` so
  * `vision_target_not_found` error semantics remain intact.
  */
 const VisionMatchSchema = z.looseObject({
   kind: z.literal("locate"),
 });
 
-export const ActionTargetSchema = z.union([
-  ElementRefSchema,
-  CoordTupleSchema,
-  VisionMatchSchema,
-  SelectorSchema,
-]);
+export const DragTargetSchema = z.union([ElementRefSchema, CoordTupleSchema, VisionMatchSchema]);
 
 // ---- Per-Method Orthogonal Schemas (Single Canonical Shape) ----
 
@@ -167,35 +141,51 @@ export const UiTreeOptionsSchema = z.strictObject({
     .optional(),
 });
 
+// Only timing crosses IPC. The callback and its result stay in the sandbox.
+export const WaitForReadSchema = z.strictObject({
+  deadlineMs: z.number().int().positive(),
+  nextReadMs: z.number().int().nonnegative().optional(),
+});
+
 export const ScreenshotOptionsSchema = z.strictObject({});
 
-export const RefClickOptionsSchema = z.strictObject({
+const pressOptions = {
   longPress: z.boolean().optional(),
   durationMs: FiniteNumberSchema.min(40).max(10_000).optional(),
+};
+
+const RefClickOptionsSchema = z.strictObject({
+  ...pressOptions,
   timeoutMs: z.number().int().min(0).max(500).optional(),
-  offset: PixelOffsetSchema.optional(),
+  offset: CoordTupleSchema.optional(),
 });
 
-export const SelectorClickOptionsSchema = z.strictObject({
-  includeSystemUi: z.boolean().optional(),
-  longPress: z.boolean().optional(),
-  durationMs: FiniteNumberSchema.min(40).max(10_000).optional(),
-  timeoutMs: z.number().int().min(0).max(500).optional(),
-  offset: PixelOffsetSchema.optional(),
-});
-
-export const CoordClickOptionsSchema = z
+const CoordClickOptionsSchema = z
   .strictObject({
     unit: CoordUnitSchema.optional(),
     description: z.string().optional(),
-    longPress: z.boolean().optional(),
-    durationMs: FiniteNumberSchema.min(40).max(10_000).optional(),
+    ...pressOptions,
     expectedWidth: FiniteNumberSchema.positive().optional(),
     expectedHeight: FiniteNumberSchema.positive().optional(),
   })
   .refine((o) => (o.expectedWidth !== undefined) === (o.expectedHeight !== undefined), {
     message: "Provide both expectedWidth and expectedHeight together",
   });
+
+// The calling method sets the discriminator, never the caller's target value.
+export const ClickRequestSchema = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("point"),
+    point: CoordTupleSchema,
+    options: CoordClickOptionsSchema.optional(),
+  }),
+  z.strictObject({
+    kind: z.literal("node"),
+    ref: ElementRefSchema,
+    options: RefClickOptionsSchema.optional(),
+  }),
+]);
+export type ClickRequest = z.infer<typeof ClickRequestSchema>;
 
 export const TypeTextArgsSchema = z.tuple([
   z.string(),
@@ -211,7 +201,7 @@ export const PressKeyArgsSchema = z.tuple([
   z.strictObject({ count: z.number().int().min(1).max(200).optional() }).optional(),
 ]);
 
-const WithinTargetSchema = z.union([ElementRefSchema, RectBoundsSchema, SelectorSchema]);
+const WithinTargetSchema = z.union([ElementRefSchema, RectBoundsSchema]);
 
 function makeDirectionalGestureSchema(maxDurationMs: number) {
   return z.strictObject({
@@ -219,7 +209,6 @@ function makeDirectionalGestureSchema(maxDurationMs: number) {
     within: WithinTargetSchema.optional(),
     distance: FiniteNumberSchema.min(10).max(90).optional(),
     durationMs: FiniteNumberSchema.min(50).max(maxDurationMs).optional(),
-    includeSystemUi: z.boolean().optional(),
   });
 }
 
@@ -247,9 +236,8 @@ export const DragOptionsSchema = z.strictObject({
   holdStartMs: z.number().int().min(0).max(5_000).optional(),
   durationMs: z.number().int().min(50).max(3_000).optional(),
   holdEndMs: z.number().int().min(0).max(2_000).optional(),
-  includeSystemUi: z.boolean().optional(),
-  fromOffset: PixelOffsetSchema.optional(),
-  toOffset: PixelOffsetSchema.optional(),
+  fromOffset: CoordTupleSchema.optional(),
+  toOffset: CoordTupleSchema.optional(),
 });
 
 export const WaitTransientOptionsSchema = z.strictObject({

@@ -1,16 +1,9 @@
 import type { StandardSchemaWithJSON } from "@modelcontextprotocol/server";
 import { z } from "zod/v4";
 import { TeaError } from "./errors.js";
-import {
-  LandingReasonSchema,
-  MATCH_MODES,
-  type MatchMode,
-  PlatformSchema,
-  PressKeySchema,
-} from "./protocol/schemas.js";
-import { portablePattern } from "./text.js";
+import { LandingReasonSchema, PlatformSchema, PressKeySchema } from "./protocol/schemas.js";
 
-export { type MatchMode, PressKeySchema };
+export { PressKeySchema };
 
 export function validateOpenUrl(raw: string): string {
   const url = raw.trim();
@@ -23,18 +16,6 @@ export function validateOpenUrl(raw: string): string {
     );
   }
   return url;
-}
-
-const MATCH_MODE_SET: ReadonlySet<string> = new Set(MATCH_MODES);
-
-export interface MatchCriteria {
-  matchText?: string;
-  matchLabel?: string;
-  matchType?: string;
-  matchId?: string;
-  anchorText?: string;
-  matchIndex?: number;
-  matchMode?: MatchMode;
 }
 
 /**
@@ -55,94 +36,6 @@ export function assertAllowedKeys(
       `Unknown option(s) for ${opLabel}: ${unknown.join(", ")}. Allowed keys: ${allowedText}.`,
     );
   }
-}
-
-export function extractSelector(raw: Record<string, unknown>): MatchCriteria {
-  const out: MatchCriteria = {};
-  for (const field of ["matchText", "matchLabel", "matchType", "matchId", "anchorText"] as const) {
-    const val = raw[field];
-    if (val !== undefined) {
-      if (typeof val !== "string") {
-        throw new TeaError("command", "invalid_selector", `${field} must be a string.`);
-      }
-      out[field] = val;
-    }
-  }
-  if (raw.matchIndex !== undefined) {
-    if (
-      typeof raw.matchIndex !== "number" ||
-      !Number.isInteger(raw.matchIndex) ||
-      raw.matchIndex < 0
-    ) {
-      throw new TeaError(
-        "command",
-        "invalid_selector",
-        "matchIndex must be a non-negative integer.",
-      );
-    }
-    out.matchIndex = raw.matchIndex;
-  }
-  if (raw.matchMode !== undefined) {
-    if (typeof raw.matchMode !== "string" || !MATCH_MODE_SET.has(raw.matchMode)) {
-      throw new TeaError(
-        "command",
-        "invalid_selector",
-        'matchMode must be "contains", "exact", or "regex".',
-      );
-    }
-    out.matchMode = raw.matchMode as MatchMode;
-  }
-  return out;
-}
-
-function isCriteriaEmpty(c: MatchCriteria): boolean {
-  return (
-    c.matchText === undefined &&
-    c.matchLabel === undefined &&
-    c.matchType === undefined &&
-    c.matchId === undefined
-  );
-}
-
-/**
- * Validates and translates platform-neutral regex patterns before dispatching
- * to the platform helper layer.
- */
-export function translatePattern(raw: string | undefined, mode: MatchMode): string | null {
-  if (raw === undefined) return null;
-  if (mode === "regex") {
-    return portablePattern(raw);
-  }
-  return raw;
-}
-
-export function wireCriteria(c: MatchCriteria): Record<string, unknown> {
-  const mode: MatchMode = c.matchMode ?? "contains";
-  if (c.anchorText !== undefined && isCriteriaEmpty(c)) {
-    throw new Error("anchorText must be paired with at least one match* attribute.");
-  }
-  return {
-    text: translatePattern(c.matchText, mode),
-    label: translatePattern(c.matchLabel, mode),
-    element_type: translatePattern(c.matchType, mode),
-    id: translatePattern(c.matchId, mode),
-    anchor_text: translatePattern(c.anchorText, mode),
-    index: c.matchIndex ?? null,
-    match_mode: mode,
-  };
-}
-
-export function describeCriteria(c: MatchCriteria): string {
-  const parts: string[] = [];
-  if (c.matchText !== undefined) parts.push(`text=${JSON.stringify(c.matchText)}`);
-  if (c.matchLabel !== undefined) parts.push(`label=${JSON.stringify(c.matchLabel)}`);
-  if (c.matchType !== undefined) parts.push(`type=${JSON.stringify(c.matchType)}`);
-  if (c.matchId !== undefined) parts.push(`id=${JSON.stringify(c.matchId)}`);
-  if (c.anchorText !== undefined) parts.push(`anchor=${JSON.stringify(c.anchorText)}`);
-  if (c.matchIndex !== undefined) parts.push(`index=${c.matchIndex}`);
-  const mode = c.matchMode ?? "contains";
-  if (mode !== "contains") parts.push(`mode=${mode}`);
-  return parts.join(", ");
 }
 
 const PORTABLE_JSON_SCHEMA_KEYWORDS = new Set([

@@ -3,12 +3,6 @@ import XCTest
 
 final class ProtocolModelsTests: XCTestCase {
     func testProtocolModelsCodableRoundTrip() throws {
-        let jsonData = Data(#"{"text":"Save","match_mode":"exact"}"#.utf8)
-        let selector = try JSONDecoder().decode(ElementSelector.self, from: jsonData)
-        XCTAssertEqual(selector.text, "Save")
-        XCTAssertEqual(selector.match_mode, .exact)
-        XCTAssertEqual(selector.include_system_ui, false)
-
         let ping = PingResponse(
             width_pt: 393,
             height_pt: 852,
@@ -37,11 +31,11 @@ final class ProtocolModelsTests: XCTestCase {
             .badRequest, .invalidArgument, .setTextFailed, .keyFailed, .unsupportedKey,
             .displayMetricsUnavailable, .screenGeometryChanged,
             .internalError, .invalidSelector,
-            .elementNotFound, .elementIndexOutOfRange, .staleElement, .targetOccluded,
+            .elementNotFound, .staleElement, .targetOccluded,
             .screenshotFailed, .clipboardFailed, .deviceLocked, .appNotReady, .timeout,
         ]
-        XCTAssertEqual(errorCodes.count, 18)
-        XCTAssertEqual(HelperErrorCode.allCases.count, 18)
+        XCTAssertEqual(errorCodes.count, 17)
+        XCTAssertEqual(HelperErrorCode.allCases.count, 17)
         XCTAssertEqual(HelperErrorCode.invalidArgument.rawValue, "invalid_argument")
         XCTAssertEqual(HelperErrorCode.setTextFailed.rawValue, "set_text_failed")
         XCTAssertEqual(HelperErrorCode.staleElement.rawValue, "stale_element")
@@ -236,47 +230,26 @@ final class ProtocolModelsTests: XCTestCase {
         XCTAssertEqual(try decoder.decode(AccessibilityReadinessResponse.self, from: notReadyData), notReadyNilApp)
 
         let clickValid = ElementActionRequest(
-            selector: ElementSelector(text: "Login"),
+            ref: "@7k2mpq",
             timeout_ms: 500
         )
         XCTAssertEqual(try decoder.decode(ElementActionRequest.self, from: try encoder.encode(clickValid)), clickValid)
         XCTAssertNoThrow(try clickValid.validateTarget())
 
         let longPressValid = ElementActionRequest(
-            selector: ElementSelector(text: "Search"),
+            ref: "@7k2mpq",
             duration_ms: 700,
             timeout_ms: 500
         )
         XCTAssertEqual(try decoder.decode(ElementActionRequest.self, from: try encoder.encode(longPressValid)), longPressValid)
         XCTAssertNoThrow(try longPressValid.validateTarget())
 
-        // Standard Codable decoding ignores unknown keys (parity with Android ignoreUnknownKeys=true),
-        // while semantic validation rejects missing or mutually exclusive ref/selector.
         let withExtraKey = try decoder.decode(
             ElementActionRequest.self,
-            from: Data(#"{"selector":{"text":"Login"},"extra_ignored":true}"#.utf8)
+            from: Data(#"{"ref":"@7k2mpq","extra_ignored":true}"#.utf8)
         )
-        XCTAssertEqual(withExtraKey.selector?.text, "Login")
+        XCTAssertEqual(withExtraKey.ref, "@7k2mpq")
         XCTAssertNoThrow(try withExtraKey.validateTarget())
-
-        let emptyTarget = try decoder.decode(ElementActionRequest.self, from: Data(#"{}"#.utf8))
-        XCTAssertThrowsError(try emptyTarget.validateTarget()) { error in
-            XCTAssertEqual((error as? HelperCommandError)?.code, .invalidArgument)
-        }
-        let bothTarget = try decoder.decode(
-            ElementActionRequest.self,
-            from: Data(#"{"ref":"@7k2mpq","selector":{"text":"Login"}}"#.utf8)
-        )
-        XCTAssertThrowsError(try bothTarget.validateTarget()) { error in
-            XCTAssertEqual((error as? HelperCommandError)?.code, .invalidArgument)
-        }
-        let refWithSystemUi = try decoder.decode(
-            ElementActionRequest.self,
-            from: Data(#"{"ref":"@7k2mpq","include_system_ui":true}"#.utf8)
-        )
-        XCTAssertThrowsError(try refWithSystemUi.validateTarget()) { error in
-            XCTAssertEqual((error as? HelperCommandError)?.code, .invalidArgument)
-        }
 
         let textOnly = SetTextRequest(text: "1234")
         XCTAssertEqual(try decoder.decode(SetTextRequest.self, from: try encoder.encode(textOnly)), textOnly)
@@ -294,8 +267,8 @@ final class ProtocolModelsTests: XCTestCase {
         XCTAssertThrowsError(try nanOffsetRef.validateTarget()) { error in
             XCTAssertEqual((error as? HelperCommandError)?.code, .invalidArgument)
         }
-        let infOffsetSelector = ElementActionRequest(selector: ElementSelector(text: "Save"), offset_x: 0, offset_y: .infinity)
-        XCTAssertThrowsError(try infOffsetSelector.validateTarget()) { error in
+        let infOffsetRef = ElementActionRequest(ref: "@7k2mpq", offset_x: 0, offset_y: .infinity)
+        XCTAssertThrowsError(try infOffsetRef.validateTarget()) { error in
             XCTAssertEqual((error as? HelperCommandError)?.code, .invalidArgument)
         }
     }
@@ -306,7 +279,6 @@ final class ProtocolModelsTests: XCTestCase {
             .invalidArgument: 400,
             .invalidSelector: 400,
             .unsupportedKey: 400,
-            .elementIndexOutOfRange: 400,
             .timeout: 408,
             .appNotReady: 409,
             .staleElement: 409,

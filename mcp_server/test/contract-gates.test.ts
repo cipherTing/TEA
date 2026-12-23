@@ -12,7 +12,7 @@ import { diffCompactTrees, parseCompactTree } from "../src/tree-parser.js";
 import { createTeaMcpServer } from "../src/mcp.js";
 import { TEA_METHOD_SPECS } from "../src/protocol/method-specs.js";
 import {
-  ActionTargetSchema,
+  DragTargetSchema,
   formatZodError,
   TEA_ALL_METHOD_NAMES,
   TEA_METHOD_NAMES,
@@ -184,32 +184,45 @@ describe("v0.1.4 Automated Contract Gates", () => {
 });
 
 describe("Zod v4 Runtime-Type-Aware Union Error Folding", () => {
+  it("validates each click request against the originating method's option set", () => {
+    const schema = TEA_RPC_SCHEMAS.click;
+    const node = { kind: "node", ref: "@save01" };
+    const point = { kind: "point", point: [10, 20] };
+    expect(schema.safeParse({ ...node, options: { offset: [3, -1] } }).success).toBe(true);
+    expect(schema.safeParse({ ...point, options: { unit: "percent" } }).success).toBe(true);
+    for (const invalid of [
+      { ...node, options: { unit: "px" } }, { ...node, point: [0, 0] },
+      { ...point, options: { offset: [0, 0] } }, { ...point, point: node.ref },
+      { ...point, point: node }, { ...point, point: [0, NaN] }, { ...point, ref: node.ref },
+    ]) expect(schema.safeParse(invalid).success).toBe(false);
+  });
+
   it("reports exact NaN error on [NaN, 100] without swallowing invalid_type", () => {
     const bad = [Number.NaN, 100];
-    const parsed = ActionTargetSchema.safeParse(bad);
+    const parsed = DragTargetSchema.safeParse(bad);
     expect(parsed.success).toBe(false);
     if (!parsed.success) {
-      const formatted = formatZodError(bad, parsed.error, "click");
+      const formatted = formatZodError(bad, parsed.error, "drag");
       expect(formatted).toContain("[0]");
       expect(formatted).toMatch(/NaN|number/i);
     }
   });
 
-  it("selects string branch for malformed ref '@e1' and object branch for '{ matchText: 123 }'", () => {
-    const badRef = ActionTargetSchema.safeParse("@e1");
+  it("selects string branch for malformed ref '@e1' and vision branch for invalid object targets", () => {
+    const badRef = DragTargetSchema.safeParse("@e1");
     expect(badRef.success).toBe(false);
     if (!badRef.success) {
-      const msg = formatZodError("@e1", badRef.error, "click");
+      const msg = formatZodError("@e1", badRef.error, "drag");
       expect(msg).toContain("base36");
     }
 
-    const badObj = { matchText: 123 };
-    const badSel = ActionTargetSchema.safeParse(badObj);
-    expect(badSel.success).toBe(false);
-    if (!badSel.success) {
-      const msg = formatZodError(badObj, badSel.error, "click");
-      expect(msg).toContain("matchText");
-      expect(msg).toContain("string");
+    const badObj = { kind: "unknown" };
+    const badTarget = DragTargetSchema.safeParse(badObj);
+    expect(badTarget.success).toBe(false);
+    if (!badTarget.success) {
+      const msg = formatZodError(badObj, badTarget.error, "drag");
+      expect(msg).toContain("kind");
+      expect(msg).toContain("locate");
     }
   });
 });

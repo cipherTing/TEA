@@ -1,34 +1,22 @@
 import type { DisplayMetrics } from "../device/types.js";
 import { TeaError } from "../errors.js";
-import { describeCriteria, wireCriteria } from "../params.js";
+import { nearestPixel, pixelCenter } from "../geometry.js";
 import type { Session } from "../session.js";
 import type { CompactBounds } from "../text.js";
-import { extractLocateClickTarget } from "../vision.js";
+import { extractVisualDragPoint } from "../vision.js";
 import type { KernelContext, PreparedDragEndpoint } from "./types.js";
-
-function clampCoord(value: number, min: number, max: number): number {
-  return min <= max ? Math.min(max, Math.max(min, Math.round(value))) : Math.round(value);
-}
 
 function isFiniteNumber(v: unknown): v is number {
   return typeof v === "number" && Number.isFinite(v);
 }
 
-export async function resolveTargetBounds(
-  session: Session,
-  body: Record<string, unknown>,
-  targetDesc: string,
-): Promise<{ bounds: CompactBounds; warning?: string }> {
-  const rawResolved = await session.provider.perform(session.connection, "resolve_target", body);
+export async function resolveTargetBounds(session: Session, ref: string): Promise<CompactBounds> {
+  const rawResolved = await session.provider.perform(session.connection, "resolve_target", { ref });
   let b: Record<string, unknown> | null = null;
-  let warning: string | undefined;
   try {
-    const payload = JSON.parse(rawResolved) as { bounds?: unknown; warning?: unknown };
+    const payload = JSON.parse(rawResolved) as { bounds?: unknown };
     if (payload?.bounds && typeof payload.bounds === "object") {
       b = payload.bounds as Record<string, unknown>;
-    }
-    if (typeof payload?.warning === "string" && payload.warning.length > 0) {
-      warning = payload.warning;
     }
   } catch {
     b = null;
@@ -40,12 +28,9 @@ export async function resolveTargetBounds(
     !isFiniteNumber(b.right) ||
     !isFiniteNumber(b.bottom)
   ) {
-    throw TeaError.command(`Helper /resolve_target returned invalid bounds for ${targetDesc}.`);
+    throw TeaError.command(`Helper /resolve_target returned invalid bounds for ${ref}.`);
   }
-  return {
-    bounds: { left: b.left, top: b.top, right: b.right, bottom: b.bottom },
-    ...(warning ? { warning } : {}),
-  };
+  return { left: b.left, top: b.top, right: b.right, bottom: b.bottom };
 }
 
 export function computeGesturePoints(
@@ -54,41 +39,35 @@ export function computeGesturePoints(
   distance: number,
   opName: string,
 ): { x1: number; y1: number; x2: number; y2: number } {
-  const w = box.right - box.left;
-  const h = box.bottom - box.top;
-  if (w < 2 || h < 2) {
+  const vertical = direction === "up" || direction === "down";
+  const start = vertical ? box.top : box.left;
+  const end = vertical ? box.bottom : box.right;
+  const crossStart = vertical ? box.left : box.top;
+  const crossEnd = vertical ? box.right : box.bottom;
+  const fixed = nearestPixel(
+    crossStart + (crossEnd - crossStart) * (vertical ? 0.6 : 0.5),
+    crossStart,
+    crossEnd,
+  );
+  const middle = (start + end) / 2;
+  const halfSpan = ((end - start) * (distance / 100)) / 2;
+  let low = nearestPixel(middle - halfSpan, start, end);
+  let high = nearestPixel(middle + halfSpan, start, end);
+  if (fixed === null || low === null || high === null || Math.ceil(end) - Math.ceil(start) < 2) {
     throw TeaError.failure(
       "invalid_argument",
-      `${opName} container is too small (${Math.round(w)}x${Math.round(h)}px).`,
+      `${opName} container is too small for a ${direction} gesture.`,
     );
   }
-  const frac = distance / 100;
-  const [minX, maxX, minY, maxY] = [
-    Math.ceil(box.left),
-    Math.floor(box.right),
-    Math.ceil(box.top),
-    Math.floor(box.bottom),
-  ];
-  if (direction === "up" || direction === "down") {
-    const x = clampCoord(box.left + w * 0.6, minX, maxX);
-    const cy = box.top + h * 0.5;
-    const halfSpan = (h * frac) / 2;
-    return {
-      x1: x,
-      x2: x,
-      y1: clampCoord(direction === "up" ? cy + halfSpan : cy - halfSpan, minY, maxY),
-      y2: clampCoord(direction === "up" ? cy - halfSpan : cy + halfSpan, minY, maxY),
-    };
+  if (low === high) {
+    // A sub-pixel span still needs two distinct pixels inside the requested area.
+    high = Math.min(Math.ceil(end) - 1, Math.max(Math.ceil(start) + 1, Math.ceil(middle)));
+    low = high - 1;
   }
-  const y = clampCoord(box.top + h * 0.5, minY, maxY);
-  const cx = box.left + w * 0.5;
-  const halfSpan = (w * frac) / 2;
-  return {
-    y1: y,
-    y2: y,
-    x1: clampCoord(direction === "left" ? cx + halfSpan : cx - halfSpan, minX, maxX),
-    x2: clampCoord(direction === "left" ? cx - halfSpan : cx + halfSpan, minX, maxX),
-  };
+  const [from, to] = direction === "up" || direction === "left" ? [high, low] : [low, high];
+  return vertical
+    ? { x1: fixed, y1: from, x2: fixed, y2: to }
+    : { x1: from, y1: fixed, x2: to, y2: fixed };
 }
 
 export function prepareDragEndpoint(
@@ -111,9 +90,9 @@ export function prepareDragEndpoint(
     return { kind: "ref", ref: target };
   }
   const obj = target as Record<string, unknown>;
-  let located: ReturnType<typeof extractLocateClickTarget> = null;
+  let located: ReturnType<typeof extractVisualDragPoint> = null;
   try {
-    located = extractLocateClickTarget(obj, "drag");
+    located = extractVisualDragPoint(obj);
   } catch (err) {
     throw ctx.kernelError(
       err instanceof TeaError
@@ -126,16 +105,7 @@ export function prepareDragEndpoint(
     );
   }
   if (located) return { kind: "located", x: located.x, y: located.y };
-  const selectorDesc = describeCriteria(obj);
-  try {
-    return { kind: "selector", wiredSelector: wireCriteria(obj), selectorDesc };
-  } catch (err) {
-    throw ctx.kernelError(
-      TeaError.failure("invalid_selector", err instanceof Error ? err.message : String(err)),
-      "drag",
-      selectorDesc,
-    );
-  }
+  throw ctx.invalidArg("drag", "Expected a node, @ref, [x, y] or a vision match.");
 }
 
 export async function resolveDragEndpoint(
@@ -143,13 +113,11 @@ export async function resolveDragEndpoint(
   session: Session,
   prepared: PreparedDragEndpoint,
   unit: "px" | "percent",
-  includeSystemUi: boolean,
   offset?: [number, number],
-): Promise<{ x: number; y: number; label: string; warning?: string }> {
+): Promise<{ x: number; y: number; label: string }> {
   let x: number;
   let y: number;
   let label: string;
-  let warning: string | undefined;
 
   switch (prepared.kind) {
     case "coords": {
@@ -165,10 +133,10 @@ export async function resolveDragEndpoint(
       break;
     }
     case "ref": {
-      const b = (await resolveTargetBounds(session, { ref: prepared.ref }, prepared.ref)).bounds;
-      x = Math.round((b.left + b.right) / 2);
-      y = Math.round((b.top + b.bottom) / 2);
       label = prepared.ref;
+      const center = pixelCenter(await resolveTargetBounds(session, prepared.ref));
+      if (!center) throw TeaError.failure("invalid_argument", "Drag target has no usable pixels.");
+      [x, y] = center;
       break;
     }
     case "located":
@@ -176,22 +144,10 @@ export async function resolveDragEndpoint(
       y = Math.round(prepared.y);
       label = `${x},${y}`;
       break;
-    case "selector": {
-      const resolved = await resolveTargetBounds(
-        session,
-        { selector: prepared.wiredSelector, include_system_ui: includeSystemUi },
-        prepared.selectorDesc,
-      );
-      warning = resolved.warning;
-      x = Math.round((resolved.bounds.left + resolved.bounds.right) / 2);
-      y = Math.round((resolved.bounds.top + resolved.bounds.bottom) / 2);
-      label = prepared.selectorDesc;
-      break;
-    }
   }
   if (offset) {
     x = Math.round(x + offset[0]);
     y = Math.round(y + offset[1]);
   }
-  return { x, y, label, warning };
+  return { x, y, label };
 }

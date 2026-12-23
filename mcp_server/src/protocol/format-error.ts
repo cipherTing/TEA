@@ -1,6 +1,6 @@
 import type { z } from "zod/v4";
 import { isPlainObject } from "../abort.js";
-import { type FailureCode, TeaError } from "../errors.js";
+import { TeaError } from "../errors.js";
 
 type AnyIssue = z.core.$ZodIssue;
 
@@ -94,11 +94,11 @@ function scoreUnionBranch(inputAtUnion: unknown, branchIssues: readonly AnyIssue
     } else {
       const valueAtIssue = getAtPath(inputAtUnion, iss.path);
       if (valueAtIssue !== undefined) {
-        // Caller explicitly supplied this field/index (e.g. `[NaN, 100]` at `[0]` or `{ matchText: 123 }` at `matchText`).
+        // Caller explicitly supplied this field/index (e.g. `[NaN, 100]` at `[0]` or `{ kind: 123 }` at `kind`).
         suppliedDeeperIssueCount += 1;
         score += 40;
       } else {
-        // Missing required key from an unrelated object variant (e.g. `kind` on `{ matchText: "Save", typo: 1 }`).
+        // Missing required key from an unrelated object variant (e.g. `kind` on `{ ref: "@abc123" }`).
         score -= 5;
       }
       if (iss.code === "unrecognized_keys") {
@@ -195,22 +195,17 @@ export function formatZodError(input: unknown, error: z.ZodError, opLabel?: stri
 }
 
 /**
- * Parses `input` with a Zod v4 schema and throws a typed `TeaError` with code
- * `invalid_argument` (or custom `FailureCode` when specified) on failure.
+ * Format runtime argument errors consistently for all methods.
  */
 export function parseOrThrow<T extends z.ZodType>(
   schema: T,
   input: unknown,
   opLabel: string,
-  errorCode: FailureCode = "invalid_argument",
 ): z.infer<T> {
   const res = schema.safeParse(input);
   if (!res.success) {
     const message = formatZodError(input, res.error, opLabel);
-    if (errorCode === "invalid_selector") {
-      throw new TeaError("command", "invalid_selector", message);
-    }
-    throw TeaError.failure(errorCode, message);
+    throw TeaError.failure("invalid_argument", message);
   }
   return res.data;
 }

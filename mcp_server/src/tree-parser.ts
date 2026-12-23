@@ -1,3 +1,4 @@
+import { pixelCenter } from "./geometry.js";
 import {
   ELEMENT_REF_REGEX,
   MATCH_MODES,
@@ -5,16 +6,12 @@ import {
   type OsFamily,
   type TargetPlatform,
 } from "./protocol/schemas.js";
-import { parseCompactTreeHeaderLine } from "./text.js";
+import { type CompactBounds, parseCompactTreeHeaderLine } from "./text.js";
 
-export interface ParsedBounds {
-  readonly left: number;
-  readonly top: number;
-  readonly right: number;
-  readonly bottom: number;
+export interface ParsedBounds extends CompactBounds {
   readonly width: number;
   readonly height: number;
-  readonly center: readonly [number, number];
+  readonly center: readonly [number, number] | null;
 }
 
 export interface UiNodeQuery {
@@ -356,7 +353,7 @@ function getTreeRefMap(tree: ParsedUiTree): Map<string, ParsedUiNode> {
 }
 
 class UiNodeImpl implements ParsedUiNode {
-  declare ref?: string;
+  declare readonly ref?: string;
   tag: string;
   depth: number;
   declare appId?: string;
@@ -741,18 +738,14 @@ export function diffCompactTrees(baseInput: DiffTreeInput, nextInput: DiffTreeIn
 }
 
 function makeBounds(left: number, top: number, right: number, bottom: number): ParsedBounds {
-  const width = right - left;
-  const height = bottom - top;
-  const cx = Math.round((left + right) / 2);
-  const cy = Math.round((top + bottom) / 2);
   return {
     left,
     top,
     right,
     bottom,
-    width,
-    height,
-    center: [cx === 0 ? 0 : cx, cy === 0 ? 0 : cy],
+    width: right - left,
+    height: bottom - top,
+    center: pixelCenter({ left, top, right, bottom }),
   };
 }
 
@@ -952,7 +945,9 @@ export function parseCompactTree(
     const parentNode = stack[stack.length - 1] ?? null;
 
     const node = new UiNodeImpl(prefix.tag, prefix.depth);
-    if (prefix.ref !== undefined) node.ref = prefix.ref;
+    if (prefix.ref !== undefined) {
+      Object.defineProperty(node, "ref", { value: prefix.ref, enumerable: true });
+    }
     if (attrs["app-id"] !== undefined) node.appId = attrs["app-id"];
     if (attrs.text !== undefined) node.text = attrs.text;
     if (attrs.label !== undefined) node.label = attrs.label;

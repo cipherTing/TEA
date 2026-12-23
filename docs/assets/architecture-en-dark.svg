@@ -36,7 +36,7 @@
     <rect x="0" y="0" width="456" height="136" rx="11" fill="#231A10" stroke="#D49A48" stroke-width="1.4"/>
     <text x="18" y="28" fill="#F3C37A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700">TEST EXECUTION CORE (mcp_server + optional vision)</text>
     <text x="18" y="54" fill="#ECE6DF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.2">• Isolated persistent TS/JS runner (tea_run_code)</text>
-    <text x="18" y="76" fill="#ECE6DF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.2">• Compact UI tree, selectors, scroll / swipe &amp; input</text>
+    <text x="18" y="76" fill="#ECE6DF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.2">• Compact UI tree, node taps, scroll / swipe &amp; input</text>
     <text x="18" y="98" fill="#9E968C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.2">• Chronological timeline, toasts, multi-window &amp; crashes</text>
     <text x="18" y="120" fill="#9E968C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.2">• Optional sub-1s visual locate for custom controls</text>
 

@@ -2826,7 +2826,7 @@ describe("IosSimulatorProvider helpers and provider", () => {
     }
   });
 
-  it("parsePingPayload accepts tea-helper without tokenSet, IosProvider uses 30s selector budget, and terminateRunner handles signalCode & bounded SIGKILL fallback", async () => {
+  it("parsePingPayload accepts tea-helper without tokenSet, IosProvider uses 30s element action budget, and terminateRunner handles signalCode & bounded SIGKILL fallback", async () => {
     // 1. parsePingPayload contract
     expect(
       parsePingPayload(JSON.stringify({ ok: true, service: "tea-helper", width_pt: 393, height_pt: 852, scale: 3 })),
@@ -2835,7 +2835,7 @@ describe("IosSimulatorProvider helpers and provider", () => {
       parsePingPayload(JSON.stringify({ ok: true, service: "tea-ios-helper", width_pt: 393, height_pt: 852, scale: 3 })),
     ).toBeNull();
 
-    // 2. IosProvider.perform uses 30_000ms minBudgetMs for selector/swipe ops and dynamic length scaling for type_text
+    // 2. IosProvider.perform uses 30_000ms minBudgetMs for ref/swipe ops and dynamic length scaling for type_text
     const abortingClient = new IosSimulatorProvider({
       fetch: (async () => {
         const err = new Error("aborted");
@@ -3323,7 +3323,7 @@ describe("IosSimulatorProvider helpers and provider", () => {
     }
   });
 
-  it("perform('resolve_target') forwards ref/selector payloads to POST /resolve_target and preserves warnings", async () => {
+  it("perform('resolve_target') forwards ref payloads to POST /resolve_target", async () => {
     const h = createMockSimHarness();
     const baseFetch = h.deps.fetch;
     const seenBodies: unknown[] = [];
@@ -3340,7 +3340,6 @@ describe("IosSimulatorProvider helpers and provider", () => {
               ok: true,
               bounds: { left: 60, top: 600, right: 1119, bottom: 720 },
               detail: "resolved target",
-              ...(parsed?.selector ? { warning: "ambiguous: matched 2 elements" } : {}),
             }),
             { status: 200, headers: { "Content-Type": "application/json" } },
           );
@@ -3357,20 +3356,7 @@ describe("IosSimulatorProvider helpers and provider", () => {
         bounds: { left: 60, top: 600, right: 1119, bottom: 720 },
         detail: "resolved target",
       });
-      const bySel = await provider.perform(connection, "resolve_target", {
-        selector: { label: "Continue" },
-        include_system_ui: true,
-      });
-      expect(JSON.parse(bySel)).toEqual({
-        ok: true,
-        bounds: { left: 60, top: 600, right: 1119, bottom: 720 },
-        detail: "resolved target",
-        warning: "ambiguous: matched 2 elements",
-      });
-      expect(seenBodies).toEqual([
-        { ref: "@7k2mpq" },
-        { selector: { label: "Continue" }, include_system_ui: true },
-      ]);
+      expect(seenBodies).toEqual([{ ref: "@7k2mpq" }]);
     } finally {
       await provider.dispose(connection);
     }

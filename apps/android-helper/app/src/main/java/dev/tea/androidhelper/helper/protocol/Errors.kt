@@ -57,9 +57,6 @@ enum class ErrorCode {
     @SerialName("element_not_found")
     ELEMENT_NOT_FOUND,
 
-    @SerialName("element_index_out_of_range")
-    ELEMENT_INDEX_OUT_OF_RANGE,
-
     @SerialName("target_occluded")
     TARGET_OCCLUDED,
 

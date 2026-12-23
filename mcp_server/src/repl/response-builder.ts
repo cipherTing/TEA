@@ -157,16 +157,13 @@ function collectReminders(
   }
 
   if (scope.uiTreeThrottleCount > 0) {
-    const minMs = scope.uiTreeThrottleMinIntervalMs;
-    if (scope.uiTreeThrottleCount === 1) {
-      reminders.push(
-        `uiTree() was throttled (minimum interval ${minMs}ms between consecutive uiTree() calls with no UI action in between, waited ${scope.uiTreeThrottleTotalMs}ms). Avoid rapid consecutive uiTree() calls: reuse the last snap instead of re-reading before each lookup, and pause >= ${minMs}ms between polling checks.`,
-      );
-    } else {
-      reminders.push(
-        `uiTree() was throttled ${scope.uiTreeThrottleCount} times (minimum interval ${minMs}ms between consecutive uiTree() calls with no UI action in between, waited ${formatDelaySec(scope.uiTreeThrottleTotalMs)} total). Avoid rapid consecutive uiTree() calls: reuse the last snap instead of re-reading before each lookup, and pause >= ${minMs}ms between polling checks.`,
-      );
-    }
+    const count = scope.uiTreeThrottleCount;
+    const total = scope.uiTreeThrottleTotalMs;
+    const times = count === 1 ? "" : ` ${count} times`;
+    const waited = count === 1 ? `${total}ms` : `${formatDelaySec(total)} total`;
+    reminders.push(
+      `uiTree() was throttled${times} (minimum interval ${scope.uiTreeThrottleMinIntervalMs}ms, waited ${waited}). Reuse the snapshot for local queries. Use tea.waitFor() for a delayed UI target.`,
+    );
   }
 
   if (replState === "cleared" || priorStateCleared) {

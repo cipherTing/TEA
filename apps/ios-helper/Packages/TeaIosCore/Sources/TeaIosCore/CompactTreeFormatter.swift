@@ -169,7 +169,7 @@ public enum CompactTreeFormatter {
 
         // First prepare all expanded windows so we collect every visible UID up front and
         // resolve refs purely from component identity (100% independent of traversal order).
-        var preparedByWindow: [(win: IosWindowSnapshot, winBounds: PixelBounds, roots: [ResolvedTreeNode])] = []
+        var preparedByWindow: [(win: IosWindowSnapshot, winBounds: PixelBounds?, roots: [ResolvedTreeNode])] = []
         preparedByWindow.reserveCapacity(sortedWindows.count)
         var visibleUids: [String] = []
         for (winIdx, win) in sortedWindows.enumerated() {
@@ -181,7 +181,8 @@ public enum CompactTreeFormatter {
             let preparedRoots = prepareWindowTree(
                 win,
                 windowIndex: winIdx,
-                winClip: winBounds,
+                // An empty or unknown window must not erase its visible descendants.
+                winClip: winBounds.flatMap { $0.isEmpty ? nil : $0 } ?? screenBounds,
                 scale: scale,
                 includeInvisible: includeInvisible
             )
@@ -206,7 +207,8 @@ public enum CompactTreeFormatter {
                 type: win.type,
                 layer: win.layer
             )
-            var header = "[window id=\(winId) type=\(win.type.rawValue) layer=\(win.layer) bounds=\(winBounds.formatted)"
+            var header = "[window id=\(winId) type=\(win.type.rawValue) layer=\(win.layer)"
+            if let winBounds { header += " bounds=\(winBounds.formatted)" }
             if win.focused { header += " focused" }
             if win.isFiltered { header += " filtered" }
             header += "]"
@@ -254,12 +256,11 @@ public enum CompactTreeFormatter {
         _ win: IosWindowSnapshot,
         scale: Double,
         screenBounds: PixelBounds
-    ) -> PixelBounds {
-        guard scale.isFinite, scale > 0, let rect = win.boundsPt, !rect.isEmpty else {
-            return screenBounds
+    ) -> PixelBounds? {
+        guard let rect = win.boundsPt, let raw = PixelBounds.measured(rect, scale: scale) else {
+            return nil
         }
-        let intersected = PixelBounds.fromPt(rect, scale: scale).intersected(with: screenBounds)
-        return intersected.isEmpty ? screenBounds : intersected
+        return raw.isEmpty ? raw : raw.intersected(with: screenBounds)
     }
 
     internal static func resolveWindowRoots(
@@ -336,7 +337,7 @@ public enum CompactTreeFormatter {
             offscreenDirection = inheritedOffscreenDirection
             clipped = false
         } else if rawPx.isEmpty {
-            boundsPx = .empty
+            boundsPx = rawPx
             clippedEdges = []
             offscreen = false
             offscreenDirection = nil

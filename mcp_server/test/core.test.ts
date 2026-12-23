@@ -14,8 +14,6 @@ import { formatDelaySec } from "../src/kernel.js";
 import { TeaServer } from "../src/server.js";
 import {
   assertAllowedKeys,
-  extractSelector,
-  wireCriteria,
 } from "../src/params.js";
 import {
   OpenUrlArgsSchema,
@@ -150,7 +148,7 @@ describe("core stateless utilities", () => {
     const occluded = errorDetail({ code: "target_occluded", message: "blocked" }, "click");
     expect(occluded).toContain("tea.uiTree()");
     expect(occluded).toContain("inspect(await tea.screenshot())");
-    expect(occluded).toContain("dismiss");
+    expect(occluded).not.toMatch(/dismiss|retry/);
     expect(occluded).not.toContain("includeSystemUi");
 
     const locked = errorDetail({ code: "device_locked", message: "Device is locked." }, "uiTree");
@@ -234,16 +232,13 @@ describe("core stateless utilities", () => {
 
     // Platform-neutral wording for text entry & screenshot errors
     const noFocus = errorDetail({ code: "no_focus", message: "" }, "typeText");
-    expect(noFocus).toContain("tea.click(...)");
-    expect(noFocus).toContain("tea.sleep(200)");
-    expect(noFocus).toContain("tea.typeText(...)");
+    expect(noFocus).toContain("node.click()");
+    expect(noFocus).toContain("verify focus");
     expect(noFocus).not.toContain("inputText");
 
     const notEditable = errorDetail({ code: "not_editable", message: "" }, "typeText");
     expect(notEditable).toContain("direct text entry");
-    expect(notEditable).toContain("tea.click(...)");
-    expect(notEditable).toContain("tea.sleep(200)");
-    expect(notEditable).toContain("tea.typeText(...)");
+    expect(notEditable).toContain("editable field");
     expect(notEditable.toLowerCase()).not.toContain("accessibility");
 
     const setTextRejected = errorDetail({ code: "set_text_rejected", message: "" }, "typeText");
@@ -260,10 +255,10 @@ describe("core stateless utilities", () => {
 
     const setTextFailed = errorDetail({ code: "set_text_failed", message: "" }, "typeText");
     expect(setTextFailed).toContain("Text entry could not be delivered");
-    expect(setTextFailed).toContain("tea.click(...)");
-    expect(setTextFailed).toContain("tea.sleep(200)");
-    expect(setTextFailed).toContain("tea.typeText(...)");
-    expect(setTextFailed).toContain("tea.setClipboard(text)");
+    expect(setTextFailed).toContain("current value and focus");
+    for (const hint of [noFocus, notEditable, setTextFailed, setTextRejected]) {
+      expect(hint).not.toMatch(/tea\.(sleep|click|setClipboard)\(|retry/);
+    }
     expect(setTextFailed).not.toContain("inputText");
     expect(setTextFailed).not.toContain("tea.paste(");
 
@@ -349,7 +344,7 @@ describe("core stateless utilities", () => {
     expect(parseCompactTreeDimensions("invalid")).toBeNull();
   });
 
-  it("validates portable regex subset, strict camelCase selectors, and unknown option rejection", () => {
+  it("validates portable regex subset, and unknown option rejection", () => {
     expect(portablePattern("^\\d{2}_\\w+\\s*$")).toBe("^[0-9]{2}_[a-zA-Z0-9_]+[ \\t\\r\\n\\f\\x0B]*$");
     expect(() => portablePattern("(?=abc)foo")).toThrow(/Unsupported regex syntax/);
     expect(() => portablePattern("(foo)\\1")).toThrow(/Unsupported regex syntax/);
@@ -363,30 +358,6 @@ describe("core stateless utilities", () => {
     expect(portablePattern("[^\\]]")).toBe("[^\\]]");
     expect(portablePattern("[^^]")).toBe("[^^]");
 
-    const wired = wireCriteria({ matchId: "login_btn", matchLabel: "Sign In", matchType: "Button" });
-    expect(wired.match_mode).toBe("contains");
-    expect(wired.id).toBe("login_btn");
-    expect(wired.label).toBe("Sign In");
-    expect(wired.element_type).toBe("Button");
-    expect(() => wireCriteria({ anchorText: "Row 1" })).toThrow(/anchorText/);
-
-    expect(
-      extractSelector({
-        matchText: "Save",
-        matchLabel: "Save Icon",
-        matchType: "Button",
-        matchIndex: 0,
-        matchMode: "exact",
-      }),
-    ).toEqual({
-      matchText: "Save",
-      matchLabel: "Save Icon",
-      matchType: "Button",
-      matchIndex: 0,
-      matchMode: "exact",
-    });
-    expect(() => extractSelector({ matchIndex: -1 })).toThrow(/non-negative integer/);
-    expect(() => extractSelector({ matchMode: "fuzzy" })).toThrow(/matchMode/);
     expect(() => assertAllowedKeys({ include_system_ui: true }, ["includeSystemUi"], "uiTree")).toThrow(
       /Unknown option\(s\) for uiTree: include_system_ui\. Allowed keys: includeSystemUi\./,
     );
@@ -886,8 +857,8 @@ describe("core stateless utilities", () => {
     expect(iosRef).toContain('"home" | "enter" | "backspace"');
     expect(iosRef).toContain("tea.setClipboard(");
     expect(iosRef).toContain("Paste");
-    expect(iosRef).toContain("currentApp");
-    expect(iosRef).toContain(".value");
+    expect(iosRef).toContain("app: string | null; tree: string");
+    expect(iosRef).toContain("value?: string");
     expect(iosRef).toContain("bundleId");
     expect(iosRef).toContain(".ips");
     expect(iosRef).toContain("Watchdog");
@@ -913,6 +884,7 @@ describe("core stateless utilities", () => {
       "CJK",
       "page_changed",
       "currentPage",
+      "currentApp",
       "snap.page",
       "append?: boolean",
       "entry?: string",
@@ -1289,7 +1261,7 @@ describe("core stateless utilities", () => {
     expect(staleErr?.code).toBe("stale_element");
     const staleDetail = errorDetail(staleErr!, "click", "@7k2mpq");
     expect(staleDetail).toContain("[stale_element] op=click | target=@7k2mpq");
-    expect(staleDetail).toContain("Re-run `tea.uiTree()` to inspect the current UI and obtain fresh `@<ref>` handles before retrying.");
+    expect(staleDetail).toContain("Inspect a fresh `tea.uiTree()` snapshot and confirm the intended target");
 
     const setupErr = helperSetupRequiredError("ios-simulator", "Helper is not installed.", "SIM-1");
     expect(setupErr.code).toBe("helper_setup_required");
@@ -1449,10 +1421,10 @@ describe("core stateless utilities", () => {
 
   it("clears Session.observation.geometry on orientation changes in pollDeviceEvents (P1-4)", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-orient-clear-"));
+    const runDir = RunDir.create(tmp);
     try {
       let nextOrientation: string | null = "portrait";
       let emitOrientationEvent = false;
-      const runDir = RunDir.create(tmp);
       const session = new Session({
         id: "s-orient",
         platform: "android",
@@ -1509,6 +1481,7 @@ describe("core stateless utilities", () => {
       await session.pollDeviceEvents();
       expect(session.geometry).toBeNull();
     } finally {
+      await runDir.flush();
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });

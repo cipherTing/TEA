@@ -391,6 +391,37 @@ describe("JEV multi-provider configuration, image prep, wire adapters, and error
     expect((caught as DeviceError).message).toContain("[REDACTED]");
   });
 
+  it("keeps the last pixel in frame and refuses boxes that collapse after rounding", async () => {
+    const svc = new JevService(
+      resolveJevConfig({
+        JEV_PROVIDER: "typesafe",
+        JEV_API_KEY: "test-key",
+        JEV_BASE_URL: "https://api.typesafe.ai",
+        JEV_MODEL: "jev-latest",
+      }),
+      async () => ({
+        t_0_present: { type: "noul", probability: 0.99 },
+        t_0_box: { type: "box", edges: { left: 0.999, top: 0.999, right: 1, bottom: 1 } },
+        t_1_present: { type: "noul", probability: 0.99 },
+        t_1_box: { type: "box", edges: { left: 0.9999, top: 0.5, right: 1, bottom: 1 } },
+      }),
+    );
+    const result = await svc.locate({
+      shot: { ref: "screen", bytes: createSolidPng(1000, 1000), width: 1000, height: 1000 },
+      targets: { last: { target: "corner" }, empty: { target: "thin line" } },
+    });
+    expect(result.last).toMatchObject({
+      present: true,
+      box: { left: 999, top: 999, right: 1000, bottom: 1000 },
+      center: { x: 999, y: 999 },
+      expectedWidth: 1000,
+      expectedHeight: 1000,
+    });
+    expect(result.empty).toMatchObject({ ok: false, refused: true });
+    expect(result.empty).not.toHaveProperty("center");
+    expect(result.empty).not.toHaveProperty("box");
+  });
+
   it("supports TypeSafe provider multipart wire format, auth headers, error mapping, and AbortSignal", async () => {
     const png = createSolidPng(320, 320);
     const calls: Array<{ url: string; headers: Headers }> = [];

@@ -1,17 +1,18 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { abortableSleep } from "../abort.js";
-import { foregroundField } from "../device/types.js";
+import { abortableSleep, createScopedTimeout } from "../abort.js";
+import { foregroundField, type TreeCaptureOptions } from "../device/types.js";
 import { TeaError } from "../errors.js";
-import { translatePattern } from "../params.js";
 import {
   formatZodError,
   parseOrThrow,
   ScreenshotOptionsSchema,
   UiTreeOptionsSchema,
+  WaitForReadSchema,
   WaitTransientOptionsSchema,
 } from "../protocol/index.js";
-import { parseCompactTreeDimensions } from "../text.js";
+import type { Session } from "../session.js";
+import { parseCompactTreeDimensions, portablePattern } from "../text.js";
 import {
   type ResolvedShotInput,
   executeFastFindByImage as runFastFindByImage,
@@ -67,6 +68,66 @@ function summarizeFastFindForTimeline(output: unknown, mode: string): string {
   return summarizeSingleLocateResult(output);
 }
 
+async function readTree(
+  session: Session,
+  system: boolean,
+  opts: TreeCaptureOptions | undefined,
+  waiting: boolean,
+) {
+  const { provider, connection } = session;
+  const tree = opts ? provider.tree(connection, system, opts) : provider.tree(connection, system);
+  if (!waiting && session.platform === "android") {
+    // Both reads must settle before releasing the device queue, even on failure.
+    const [capture, foreground] = await Promise.allSettled([tree, provider.page(connection)]);
+    if (capture.status === "rejected") throw capture.reason;
+    if (capture.value.page !== undefined) return capture.value;
+    if (foreground.status === "rejected") throw foreground.reason;
+    return { tree: capture.value.tree, page: foreground.value };
+  }
+  const capture = await tree;
+  // A bundled foreground value (including null) belongs to the same capture.
+  if (waiting || capture.page !== undefined) return capture;
+  return { tree: capture.tree, page: await provider.page(connection) };
+}
+
+type WaitRead = ReturnType<typeof WaitForReadSchema.parse>;
+
+export async function executeWaitForRead(
+  ctx: KernelContext,
+  args: unknown,
+  traceCtx?: TraceCallContext,
+) {
+  const wait = WaitForReadSchema.safeParse(args);
+  if (!wait.success) throw ctx.invalidArg("waitFor", formatZodError(args, wait.error, "waitFor"));
+  const session = ctx.requireSession();
+  ctx.markTouched();
+  const { deadlineMs } = wait.data;
+  const parent = ctx.activeScope?.signal;
+  if (traceCtx) {
+    traceCtx.page = null;
+    traceCtx.args = { remainingMs: Math.max(0, deadlineMs - Date.now()) };
+  }
+  const expired = () => {
+    if (traceCtx) {
+      traceCtx.callSummary = "timed out";
+      traceCtx.result = { timedOut: true };
+    }
+    return null;
+  };
+  throwIfCancelled(parent, session.closed);
+  const remaining = deadlineMs - Date.now();
+  if (remaining <= 0) return expired();
+  using budget = createScopedTimeout(remaining, parent);
+  try {
+    const result = await captureTree(ctx, session, {}, traceCtx, budget.signal, wait.data);
+    return result ?? expired();
+  } catch (err) {
+    throwIfCancelled(parent, session.closed);
+    if (budget.timedOut()) return expired();
+    throw err;
+  }
+}
+
 export async function executeUiTree(
   ctx: KernelContext,
   rawOpts?: unknown,
@@ -74,85 +135,71 @@ export async function executeUiTree(
 ) {
   const session = ctx.requireSession();
   ctx.markTouched();
-
-  let parsedOpts: ReturnType<typeof UiTreeOptionsSchema.parse>;
+  let opts: ReturnType<typeof UiTreeOptionsSchema.parse>;
   try {
-    parsedOpts = parseOrThrow(UiTreeOptionsSchema, rawOpts ?? {}, "uiTree");
+    opts = parseOrThrow(UiTreeOptionsSchema, rawOpts ?? {}, "uiTree");
   } catch (err) {
     throw err instanceof TeaError ? ctx.kernelError(err, "uiTree") : err;
   }
-  const includeSystemUi = parsedOpts.includeSystemUi ?? false;
-  const includeInvisible = parsedOpts.includeInvisible ?? false;
-  const windows = parsedOpts.windows ? [...new Set(parsedOpts.windows)] : undefined;
+  return captureTree(ctx, session, opts, traceCtx, ctx.activeScope?.signal);
+}
 
-  if (traceCtx) {
-    traceCtx.args = {
-      includeSystemUi,
-      ...(includeInvisible ? { includeInvisible } : {}),
-      ...(windows !== undefined ? { windows } : {}),
-    };
-  }
+function captureTree(
+  ctx: KernelContext,
+  session: Session,
+  opts: ReturnType<typeof UiTreeOptionsSchema.parse>,
+  traceCtx: TraceCallContext | undefined,
+  signal: AbortSignal | undefined,
+  wait?: WaitRead,
+) {
+  const includeSystemUi = opts.includeSystemUi ?? false;
+  const includeInvisible = opts.includeInvisible ?? false;
+  const windows = opts.windows ? [...new Set(opts.windows)] : undefined;
+  const treeOpts =
+    includeInvisible || windows
+      ? { ...(includeInvisible ? { includeInvisible } : {}), ...(windows ? { windows } : {}) }
+      : undefined;
+  if (traceCtx && !wait) traceCtx.args = { includeSystemUi, ...treeOpts };
 
-  const signal = ctx.activeScope?.signal;
   return ctx.serializeSession(
     session,
     () =>
       ctx.wrapDeviceCall(
-        "uiTree",
+        wait ? "waitFor" : "uiTree",
         async () => {
           throwIfCancelled(signal, session.closed);
-          let delayedMs = 0;
-          if (ctx.uiTreeMinIntervalMs > 0 && session.lastUiTreeFinishedAtMs !== null) {
-            const remaining =
-              ctx.uiTreeMinIntervalMs - (Date.now() - session.lastUiTreeFinishedAtMs);
-            if (remaining > 0) {
-              const waitStart = Date.now();
-              await sleepAbortable(remaining, signal);
-              delayedMs = Math.max(1, Date.now() - waitStart);
-              if (traceCtx) traceCtx.delayedMs = delayedMs;
-              ctx.activeScope?.recordUiTreeThrottle(delayedMs, ctx.uiTreeMinIntervalMs);
-            }
+          const last = session.lastUiTreeFinishedAtMs;
+          const next = wait?.nextReadMs ?? (last === null ? 0 : last + ctx.uiTreeMinIntervalMs);
+          const start = Date.now();
+          if (next > start) {
+            await sleepAbortable(next - start, signal);
+            const delay = Math.max(1, Date.now() - start);
+            if (traceCtx) traceCtx.delayedMs = delay;
+            if (!wait) ctx.activeScope?.recordUiTreeThrottle(delay, ctx.uiTreeMinIntervalMs);
           }
           throwIfCancelled(signal, session.closed);
-          const treeOpts =
-            includeInvisible || windows !== undefined
-              ? {
-                  ...(includeInvisible ? { includeInvisible: true } : {}),
-                  ...(windows !== undefined ? { windows } : {}),
-                }
-              : undefined;
-          const treeCapture =
-            treeOpts !== undefined
-              ? await session.provider.tree(session.connection, includeSystemUi, treeOpts)
-              : await session.provider.tree(session.connection, includeSystemUi);
+          if (wait && Date.now() >= wait.deadlineMs) return null;
+          const capture = await readTree(session, includeSystemUi, treeOpts, !!wait);
           throwIfCancelled(signal, session.closed);
-
-          const fullTree = treeCapture.tree;
-          const rawPage =
-            treeCapture.page !== undefined
-              ? treeCapture.page
-              : await session.provider.page(session.connection);
-          throwIfCancelled(signal, session.closed);
-
-          const page = session.observePage(rawPage);
+          const fullTree = capture.tree;
+          const page = capture.page === undefined ? null : session.observePage(capture.page);
           const dims = parseCompactTreeDimensions(fullTree);
           if (dims) session.recordGeometry(dims.width, dims.height);
-
           const saved = session.runDir.saveTree(fullTree, "uitree");
           session.lastUiTreeFinishedAtMs = Date.now();
-
-          const treeLines = fullTree ? fullTree.split(/\r?\n/).length : 0;
-
           if (traceCtx) {
+            const lines = fullTree ? fullTree.split(/\r?\n/).length : 0;
             traceCtx.page = page;
             traceCtx.tree = saved.runRelPath;
-            traceCtx.result = { tree_lines: treeLines };
-            const invisibleSuffix = includeInvisible ? ", includeInvisible=true" : "";
-            const windowsSuffix = windows !== undefined ? `, windows=${windows.join(",")}` : "";
-            const delaySuffix = delayedMs > 0 ? `, ${formatUiTreeThrottleDelay(delayedMs)}` : "";
-            traceCtx.callSummary = `${saved.relPath} (${treeLines} lines${invisibleSuffix}${windowsSuffix}${delaySuffix})`;
+            traceCtx.result = { tree_lines: lines };
+            const invisible = includeInvisible ? ", includeInvisible=true" : "";
+            const win = windows ? `, windows=${windows.join(",")}` : "";
+            const delay =
+              !wait && traceCtx.delayedMs
+                ? `, ${formatUiTreeThrottleDelay(traceCtx.delayedMs)}`
+                : "";
+            traceCtx.callSummary = `${saved.relPath} (${lines} lines${invisible}${win}${delay})`;
           }
-
           return attachUiTreeWireMeta(
             {
               ...foregroundField(session.platform, page),
@@ -165,6 +212,7 @@ export async function executeUiTree(
         { includeInvisible },
       ),
     traceCtx,
+    signal,
   );
 }
 
@@ -309,10 +357,10 @@ export async function executeWaitTransient(
   const parsed = WaitTransientOptionsSchema.safeParse(rawOpts);
   if (!parsed.success) {
     const msg = formatZodError(rawOpts, parsed.error, "waitTransient");
-    const isSelectorErr = parsed.error.issues.every(
+    const isPatternError = parsed.error.issues.every(
       (i) => i.path[0] === "matchText" || i.path[0] === "matchMode",
     );
-    if (isSelectorErr) {
+    if (isPatternError) {
       throw ctx.kernelError(TeaError.failure("invalid_selector", msg), "waitTransient");
     }
     throw ctx.invalidArg("waitTransient", msg);
@@ -324,11 +372,7 @@ export async function executeWaitTransient(
 
   let wiredPattern: string;
   try {
-    const translated = translatePattern(matchText, matchMode);
-    if (translated === null) {
-      throw new Error("waitTransient requires a non-empty matchText string.");
-    }
-    wiredPattern = translated;
+    wiredPattern = matchMode === "regex" ? portablePattern(matchText) : matchText;
   } catch (err) {
     throw ctx.kernelError(
       TeaError.failure("invalid_selector", err instanceof Error ? err.message : String(err)),

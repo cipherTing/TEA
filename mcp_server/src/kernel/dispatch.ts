@@ -1,7 +1,7 @@
 import { createScopedTimeout } from "../abort.js";
 import { foregroundField } from "../device/types.js";
 import { normalizeFailureCode } from "../errors.js";
-import { describeCriteria, extractSelector } from "../params.js";
+import type { ClickRequest } from "../protocol/index.js";
 import { getMethodSpec } from "../protocol/method-specs.js";
 import type { MethodTraceEntry } from "../run-dir.js";
 import type { Session } from "../session.js";
@@ -10,35 +10,6 @@ import type { KernelRunScope, TraceCallContext } from "./scope.js";
 import { formatUiTreeThrottleDelay, sanitizeTraceValue } from "./types.js";
 
 const FINALIZE_TIMEOUT_MS = 5_000;
-
-const RAW_SELECTOR_LABELS: ReadonlyArray<readonly [string, string]> = [
-  ["matchText", "text"],
-  ["matchLabel", "label"],
-  ["matchType", "type"],
-  ["matchId", "id"],
-  ["anchorText", "anchor"],
-];
-
-function describeRawSelectorFallback(rec: Record<string, unknown>): string {
-  try {
-    const desc = describeCriteria(extractSelector(rec));
-    if (desc) return desc;
-  } catch {
-    // Fall back to direct formatting when one selector field has an invalid type.
-  }
-  const parts: string[] = [];
-  for (const [key, label] of RAW_SELECTOR_LABELS) {
-    const val = rec[key];
-    if (val !== undefined) {
-      parts.push(`${label}=${typeof val === "string" ? JSON.stringify(val) : String(val)}`);
-    }
-  }
-  if (rec.matchIndex !== undefined) parts.push(`index=${String(rec.matchIndex)}`);
-  if (rec.matchMode !== undefined && rec.matchMode !== "contains") {
-    parts.push(`mode=${String(rec.matchMode)}`);
-  }
-  return parts.join(", ");
-}
 
 function formatFallbackOffset(rawOffset: unknown): string | null {
   if (rawOffset === undefined) return null;
@@ -53,37 +24,20 @@ function formatTargetFallback(target: unknown): string {
   if (Array.isArray(target) && target.length === 2) {
     return `${String(target[0])},${String(target[1])}`;
   }
-  if (target && typeof target === "object") {
-    const desc = describeRawSelectorFallback(target as Record<string, unknown>);
-    if (desc) return desc;
-  }
   return "?";
 }
 
 function buildFallbackActionLabel(method: string, args: readonly unknown[]): string {
-  const first = args[0];
-  const second = args[1];
+  const [first, second] = args;
 
   if (method === "click") {
-    const opts =
-      second && typeof second === "object" && !Array.isArray(second)
-        ? (second as Record<string, unknown>)
-        : null;
-    const isLongPress = opts?.longPress === true;
-    const actionName = isLongPress ? "longPress" : "click";
-    const offsetDesc = opts ? formatFallbackOffset(opts.offset) : null;
-    const offsetSuffix = offsetDesc ? `, ${offsetDesc}` : "";
-    if (typeof first === "string") {
-      return `${actionName}(${JSON.stringify(first)}${offsetSuffix})`;
+    const request = first as ClickRequest | undefined;
+    const action = request?.options?.longPress ? "longPress" : "click";
+    if (request?.kind === "node") {
+      const offset = formatFallbackOffset(request.options?.offset);
+      return `${action}(${JSON.stringify(request.ref)}${offset ? `, ${offset}` : ""})`;
     }
-    if (Array.isArray(first) && first.length === 2) {
-      return `${actionName}(${String(first[0])}, ${String(first[1])})`;
-    }
-    if (first && typeof first === "object") {
-      const selectorDesc = describeRawSelectorFallback(first as Record<string, unknown>);
-      if (selectorDesc) return `${actionName}(${selectorDesc}${offsetSuffix})`;
-    }
-    return `${actionName}()`;
+    return `${action}(${formatTargetFallback(request?.point)})`;
   }
   if (method === "drag") {
     return `drag(${formatTargetFallback(first)}->${formatTargetFallback(second)})`;
@@ -111,10 +65,6 @@ function buildFallbackActionLabel(method: string, args: readonly unknown[]): str
       if (typeof rec.direction === "string") {
         if (typeof rec.within === "string") {
           return `${method}(${rec.direction}, within=${JSON.stringify(rec.within)})`;
-        }
-        if (rec.within && typeof rec.within === "object" && !Array.isArray(rec.within)) {
-          const withinSelector = describeRawSelectorFallback(rec.within as Record<string, unknown>);
-          if (withinSelector) return `${method}(${rec.direction}, within=${withinSelector})`;
         }
         return `${method}(${rec.direction})`;
       }
@@ -231,7 +181,7 @@ export function recordCallOutcome(opts: {
   }
 
   const delaySuffix =
-    !ok && traceCtx.delayedMs && traceCtx.delayedMs > 0
+    !ok && method === "uiTree" && traceCtx.delayedMs && traceCtx.delayedMs > 0
       ? ` (${formatUiTreeThrottleDelay(traceCtx.delayedMs)})`
       : "";
   scope.calls.push({
