@@ -105,13 +105,24 @@ internal object AccessibilityActions {
                 val msg = err.message.orEmpty()
                 val isTransient = err.code == ErrorCode.STALE_ELEMENT &&
                     (msg.contains("no longer present or visible") || msg.contains("no visible on-screen area"))
-                if (!isTransient || System.nanoTime() >= deadlineNs) {
-                    if (isTransient) refRegistry.remove(ref)
+                if (!isTransient) throw err
+                if (!awaitRefRetry(deadlineNs)) {
+                    refRegistry.remove(ref)
                     throw err
                 }
-                delay(100L)
             }
         }
+    }
+
+    internal suspend fun awaitRefRetry(
+        deadlineNs: Long,
+        now: () -> Long = System::nanoTime,
+        sleep: suspend (Long) -> Unit = { delay(it) },
+    ): Boolean {
+        val remainingNs = deadlineNs - now()
+        if (remainingNs <= 0L) return false
+        sleep(minOf(100L, (remainingNs + 999_999L) / 1_000_000L))
+        return now() < deadlineNs
     }
 
     internal fun resolveRefForAction(
@@ -343,7 +354,7 @@ internal object AccessibilityActions {
             )
         }
         onBeforeDispatch()
-        dispatchTap(service, px, py, (durationMs ?: 60L).coerceIn(40L, 10_000L))
+        dispatchTap(service, px, py, durationMs ?: 60L)
         return px to py
     }
 
@@ -407,8 +418,10 @@ internal object AccessibilityActions {
         }
     }
 
+    internal fun tapDurationMs(requested: Long) = requested.coerceIn(40L, 10_000L)
+
     internal suspend fun dispatchTap(service: AccessibilityService, x: Float, y: Float, durationMs: Long) {
-        val clampedDuration = durationMs.coerceIn(40L, 10_000L)
+        val clampedDuration = tapDurationMs(durationMs)
         val path = Path().apply { moveTo(x, y) }
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0L, clampedDuration))

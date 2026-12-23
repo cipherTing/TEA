@@ -1089,3 +1089,190 @@ describe("end-to-end cancellation, queuing, and error formatting", () => {
     }
   });
 });
+
+it("cancels queued and running scripts at a session boundary and rejects work during binding", async () => {
+  const tmp = createTestWorkspace();
+  const started = createDeferred<void>();
+  const binding = createDeferred<void>();
+  const finish = createDeferred<void>();
+  let attempts = 0;
+  let actions = 0;
+  const provider = createAbortAwareProvider({
+    onPrepare: async () => {
+      if (++attempts === 2) { binding.resolve(); await finish.promise; }
+    },
+    onTree: async () => { started.resolve(); return "[100x100 rotation=0]"; },
+    onPerform: async () => { actions++; return "ok"; },
+  });
+  const server = new TeaServer({sessions:new SessionManager(()=>provider)});
+  const tools = createDirectToolHandlers(server);
+  const pre = () => tools.get("preflight")!({platform:"android",goal:"test isolation",workspace_root:tmp});
+  const run = (code:string) => tools.get("tea_run_code")!({description:"test ownership",code});
+  try {
+    expect((await pre()).isError).not.toBe(true);
+    const busy=run("await tea.uiTree();await new Promise(r=>setTimeout(r, 12000))");
+    await started.promise;
+    const queued=run("const leaked = 1;await tea.click([3,5])");
+    const replace=pre();
+    await binding.promise;
+    expect((await run("await tea.click([9,9])")).isError).toBe(true);
+    finish.resolve();
+    expect((await replace).isError).not.toBe(true);
+    expect((await busy).isError).toBe(true);
+    expect((await queued).isError).toBe(true);
+    expect(textOf(await run("inspect(typeof leaked)"))).toContain("undefined");
+    expect(actions).toBe(0);
+    expect((await run("await tea.click([4,5])")).isError).not.toBe(true);
+    expect(actions).toBe(1);
+  } finally {
+    finish.resolve();
+    await server.dispose();
+    fs.rmSync(tmp,{recursive:true,force:true});
+  }
+});
+
+it("closes locally and records a warning when landing is unconfirmed", async () => {
+  const tmp = createTestWorkspace();
+  const server = new TeaServer({sessions:new SessionManager(()=>createAbortAwareProvider({
+    onPerform: async () => { throw new Error("offline"); },
+  }))});
+  const tools = createDirectToolHandlers(server);
+  try {
+    await tools.get("preflight")!({platform:"android",goal:"close test",workspace_root:tmp});
+    const file=path.join(server.sessions.requireActive().runDir.absPath(),"trace.jsonl");
+    const result=await tools.get("landing")!({reason:"completed",note:"done"});
+    expect(textOf(result)).toContain("warning: Device did not confirm");
+    expect(server.sessions.getActive()).toBeNull();
+    expect(readTraceRows(file).at(-1)).toMatchObject({type:"session_end",warning:expect.stringContaining("did not confirm")});
+  } finally {
+    await server.dispose();
+    fs.rmSync(tmp,{recursive:true,force:true});
+  }
+});
+
+it("keeps bindings on invalid preflight but returns to clean offline mode if run directory creation fails", async () => {
+  const root = createTestWorkspace();
+  const server = new TeaServer({sessions: new SessionManager(() => createAbortAwareProvider())});
+  const tools = createDirectToolHandlers(server);
+  const start = (workspace_root: string) => tools.get("preflight")!({platform:"android", workspace_root, goal:"test initialization"});
+  const run = (code: string) => tools.get("tea_run_code")!({description:"test bindings",code});
+  try {
+    await start(root);
+    const current = server.sessions.requireActive();
+    expect((await run('const original = "retained"')).isError).not.toBe(true);
+    expect((await start("relative")).isError).toBe(true);
+    expect(server.sessions.requireActive()).toBe(current);
+    expect(textOf(await run("inspect(original)"))).toContain("retained");
+    const other = path.join(root,"other");
+    fs.mkdirSync(other);
+    fs.writeFileSync(path.join(other,"runs"),"existing");
+    expect((await start(other)).isError).toBe(true);
+    expect(current.closed).toBe(true);
+    expect(server.sessions.transitioning).toBe(false);
+    expect(server.sessions.getActive()).toBeNull();
+    expect(fs.readFileSync(path.join(other,"runs"),"utf8")).toBe("existing");
+    const check = await run(`inspect(typeof original,(await tea.map.overview({workspaceRoot:${JSON.stringify(root)}})).initialized)`);
+    expect(textOf(check)).toContain("undefined false");
+    expect((await start(root)).isError).not.toBe(true);
+  } finally {
+    await server.dispose();
+    fs.rmSync(root,{recursive:true,force:true});
+  }
+});
+
+it("stops pending input on landing even after the worker has returned", async () => {
+  const tmp = createTestWorkspace();
+  const entered = createDeferred();
+  const finalize = createDeferred();
+  const release = createDeferred();
+  const seen: string[] = [];
+  const provider = createAbortAwareProvider();
+  provider.perform = async (_conn, op, body) => {
+    seen.push(op === "click_screen" ? `click ${body.x}` : op);
+    if (seen.length === 1) {
+      entered.resolve();
+      await release.promise;
+    }
+    return "dispatched";
+  };
+  const server = new TeaServer({sessions: new SessionManager(() => provider)});
+  const tools = createDirectToolHandlers(server);
+  const original = server.kernel.finalizeRun.bind(server.kernel);
+  vi.spyOn(server.kernel, "finalizeRun").mockImplementation((...args) => {
+    finalize.resolve();
+    return original(...args);
+  });
+  try {
+    await tools.get("preflight")!({platform:"android", workspace_root:tmp, goal:"drain"});
+    const file = path.join(server.sessions.requireActive().runDir.absPath(), "trace.jsonl");
+    const run = tools.get("tea_run_code")!({
+      description:"queue two taps then return",
+      code:"void tea.click([11,22]).catch(()=>{}); void tea.click([33,44]).catch(()=>{});",
+    });
+    await Promise.all([entered.promise,finalize.promise]);
+    const close = tools.get("landing")!({reason:"completed",note:"queue"});
+    release.resolve();
+    const [result, receipt] = await Promise.all([run, close]);
+    expect(receipt.isError).not.toBe(true);
+    expect(seen).toEqual(["click 11","landing"]);
+    expect(result.isError).toBe(true);
+    const calls = readTraceRows(file).filter(row => row.op === "click");
+    expect(calls.map(row => row.ok)).toEqual([true,false]);
+    expect(readTraceRows(file).at(-1)?.type).toBe("session_end");
+  } finally {
+    release.resolve();
+    await server.dispose();
+    fs.rmSync(tmp,{recursive:true,force:true});
+  }
+});
+
+it("serializes the entire preflight including metadata before the next replacement", async () => {
+  const tmp = createTestWorkspace();
+  const entered = createDeferred();
+  const release = createDeferred();
+  const order: string[] = [];
+  let count = 0;
+  const server = new TeaServer({sessions: new SessionManager(() => {
+    const id = ++count;
+    const provider = createAbortAwareProvider();
+    provider.runtimeInfo = async () => {
+      if (id === 1) {
+        entered.resolve();
+        await release.promise;
+      }
+      return {};
+    };
+    return provider;
+  })});
+  const tools = createDirectToolHandlers(server);
+  const pre = async (goal: string, signal?: AbortSignal) => {
+    const result = await tools.get("preflight")!({platform:"android", workspace_root:tmp, goal},signal);
+    if (!result.isError) order.push(goal);
+    return result;
+  };
+  try {
+    const a = pre("first");
+    await entered.promise;
+    const first = server.sessions.requireActive();
+    const cancel = new AbortController();
+    const pending = tools.get("landing")!({reason:"completed",note:"cancelled waiter"},cancel.signal);
+    cancel.abort();
+    expect((await pending).isError).toBe(true);
+    expect(server.sessions.requireActive()).toBe(first);
+    expect(server.sessions.transitioning).toBe(true);
+    const b = pre("second");
+    await new Promise(resolve => setImmediate(resolve));
+    const beforeRelease = count;
+    release.resolve();
+    await Promise.all([a,b]);
+    expect(beforeRelease).toBe(1);
+    expect(order).toEqual(["first","second"]);
+    expect(server.sessions.requireActive().goal).toBe("second");
+    const rows = readTraceRows(path.join(first.runDir.absPath(),"trace.jsonl"));
+    expect(rows.map(row=>row.type)).toEqual(["session_start","session_end"]);
+  } finally {
+    release.resolve();
+    await server.dispose();
+    fs.rmSync(tmp,{recursive:true,force:true});
+  }
+});

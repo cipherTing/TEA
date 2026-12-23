@@ -1538,7 +1538,8 @@ describe("IosSimulatorProvider helpers and provider", () => {
       expect(out1).toContain("swValue: '1'");
       expect(out1).toContain("[invalid_argument]");
       expect(out1).toContain("typeText requires a non-empty string on ios-simulator");
-      expect(out1).toContain("typeText `append` is not supported on ios-simulator");
+      expect(out1).toContain("typeText: Expected exactly one argument (text) on iOS.");
+      expect(out1).toContain("openApp: Expected exactly one argument (appId).");
       expect(out1).toContain("[unsupported_key]");
       expect(out1).toContain("clipboard dispatched (4 chars)");
       expect(out1).toContain("warning: 'Helper gesture notice: synthetic warning on swipe.'");

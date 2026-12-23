@@ -103,7 +103,7 @@ describe("v0.1.4 Automated Contract Gates", () => {
     }
   });
 
-  it("Gate 2: Client.listTools() returns 5 portable schemas with zero PTC disallowed keywords and platform-neutral wording", async () => {
+  it("Gate 2: Client.listTools() returns 4 portable schemas with zero PTC disallowed keywords and platform-neutral wording", async () => {
     const { server: mcpServer, tea: teaServer } = createTeaMcpServer();
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     const client = new Client({ name: "contract-gate-client", version: "0.1.4" });
@@ -127,6 +127,11 @@ describe("v0.1.4 Automated Contract Gates", () => {
         expect(tool.description ?? "").not.toMatch(platformLeakRe);
         const schemaText = JSON.stringify(tool.inputSchema);
         expect(schemaText).not.toMatch(platformLeakRe);
+        expect(tool.inputSchema.additionalProperties).toBe(false);
+        const bad = await client.callTool({name: tool.name,arguments: {timeoutMs: 200}});
+        expect(bad.isError).toBe(true);
+        expect(JSON.stringify(bad.content)).toContain("[invalid_argument]");
+        expect(JSON.stringify(bad.content)).toContain("timeoutMs");
       }
     } finally {
       await client.close();
@@ -183,18 +188,114 @@ describe("v0.1.4 Automated Contract Gates", () => {
   });
 });
 
+describe("Whole RPC argument lists", () => {
+  const shot = {__teaImageId:"issued"};
+  const calls = {
+    getCapabilities: [],
+    listApps: [{}],
+    openApp: ["example.app", {entry:".Main"}],
+    closeApp: ["example.app"],
+    openUrl: ["example://home"],
+    isAccessibilityReady: ["example.app"],
+    uiTree: [{}],
+    waitFor: [{deadlineMs:1000}],
+    screenshot: [],
+    click: [{kind:"node",ref:"@save01",options:{durationMs:40}}],
+    typeText: ["test",{}],
+    setClipboard: ["test"],
+    scroll: [{direction:"up"}],
+    swipe: [{from:[1,2],to:[3,4]}],
+    drag: [[0,0],[1,1],{}],
+    pressKey: ["enter",{}],
+    fastFindByImage: [shot,"start button",{}],
+    waitTransient: [{matchText:"ok"}],
+    sleep: [5],
+    "map.overview": [{}],
+    "map.inspect": [{query:"page"}],
+    "map.route": [{from:"home",to:"index"}],
+  } satisfies Record<keyof typeof TEA_RPC_SCHEMAS,unknown[]>;
+
+  it("rejects surplus arguments at every dispatch before requiring an active device", async () => {
+    const server = new TeaServer();
+    try {
+      for (const {name, argsSchema} of TEA_METHOD_SPECS) {
+        expect(argsSchema.safeParse(calls[name]).success, name).toBe(true);
+        for (const extra of [undefined, null, {extra:true}]) {
+          await expect(server.kernel.invoke(name, [...calls[name],extra]), name)
+            .rejects.toMatchObject({code:"invalid_argument"});
+        }
+      }
+      for (const [name, args] of [
+        ["openApp",["example.app",{entry:"  "}]],
+        ["scroll",[{direction:"up",within:undefined}]],
+        ["swipe",[{direction:"up",from:[1,2],to:[3,4]}]],
+        ["drag",[[1,2],[3,4],null]],
+        ["map.inspect",[{}]],
+        ["map.inspect",[{node:"n",query:"q"}]],
+        ["map.inspect",[{kind:"panel",route:"page"}]],
+        ["map.overview",[null]],
+        ["uiTree",[null]],
+        ["listApps",[null]],
+        ["fastFindByImage",[{shot,targets:{" b ":"first",b:"second"}}]],
+      ] as const) {
+        await expect(server.kernel.invoke(name,args),name).rejects.toMatchObject({code:"invalid_argument"});
+      }
+      await expect(server.kernel.invoke("fastFindByImage",[{shot,targets:{" b ":"first",b:"second"}}])).rejects.toThrow(/" b ".*"b"/);
+    } finally {
+      await server.dispose();
+    }
+  });
+
+  it("rejects non-record options before Zod can turn them into defaults", () => {
+    for (const bad of [new Map([["durationMs", 800]]), new Date(), /bad/, new Set(), new Uint8Array()]) {
+      for (const [name,args] of [
+        ["click",[{kind:"node",ref:"@save01",options:bad}]],
+        ["click",[{kind:"point",point:[1,2],options:bad}]],
+        ["openApp",["demo.app",bad]],
+        ["typeText",["test",bad]],
+        ["pressKey",["enter",bad]],
+        ["drag",[[1,2],[3,4],bad]],
+        ["listApps",[bad]],
+        ["uiTree",[bad]],
+        ["map.overview",[bad]],
+        ["fastFindByImage",[shot,"button",bad]],
+      ] as const) {
+        expect(TEA_RPC_SCHEMAS[name].safeParse(args).success, name).toBe(false);
+      }
+    }
+    expect(TEA_RPC_SCHEMAS.listApps.safeParse([Object.create(null)]).success).toBe(true);
+  });
+
+  it("rejects reserved visual keys before record parsing can discard them", () => {
+    for (const key of ["__proto__", " __proto__ ", "constructor", "prototype"]) {
+      const targets = { [key]:"first", safe:"second" };
+      expect(TEA_RPC_SCHEMAS.fastFindByImage.safeParse([{shot, targets}]).success,key).toBe(false);
+    }
+  });
+
+  it("applies one duration range to both press targets", () => {
+    for (const target of [{kind:"point",point:[1,2]},{kind:"node",ref:"@save01"}]) {
+      const valid = (options:unknown) => TEA_RPC_SCHEMAS.click.safeParse([{...target, options}]).success;
+      for (const durationMs of [40,800,10_000]) expect(valid({durationMs})).toBe(true);
+      for (const durationMs of [39,10_001,null,NaN]) expect(valid({durationMs})).toBe(false);
+      expect(valid({longPress:true})).toBe(false);
+      expect(valid(null)).toBe(false);
+    }
+  });
+});
+
 describe("Zod v4 Runtime-Type-Aware Union Error Folding", () => {
   it("validates each click request against the originating method's option set", () => {
     const schema = TEA_RPC_SCHEMAS.click;
     const node = { kind: "node", ref: "@save01" };
     const point = { kind: "point", point: [10, 20] };
-    expect(schema.safeParse({ ...node, options: { offset: [3, -1] } }).success).toBe(true);
-    expect(schema.safeParse({ ...point, options: { unit: "percent" } }).success).toBe(true);
+    expect(schema.safeParse([{ ...node, options: { offset: [3, -1] } }]).success).toBe(true);
+    expect(schema.safeParse([{ ...point, options: { unit: "percent" } }]).success).toBe(true);
     for (const invalid of [
       { ...node, options: { unit: "px" } }, { ...node, point: [0, 0] },
       { ...point, options: { offset: [0, 0] } }, { ...point, point: node.ref },
       { ...point, point: node }, { ...point, point: [0, NaN] }, { ...point, ref: node.ref },
-    ]) expect(schema.safeParse(invalid).success).toBe(false);
+    ]) expect(schema.safeParse([invalid]).success).toBe(false);
   });
 
   it("reports exact NaN error on [NaN, 100] without swallowing invalid_type", () => {
@@ -307,7 +408,7 @@ describe("v0.1.4 Runtime Hardening (REPL Reset Gate & Fetch Cause Diagnostics)",
     expect(devErr.message).toContain("ios-helper.log tail: crashed");
   });
 
-  it("ReplManager blocks concurrent runCode() until an in-flight reset() finishes completely", async () => {
+  it("ReplManager rejects concurrent runCode() while reset is still draining", async () => {
     const tmpDir = mkdtempSync(path.join(os.tmpdir(), "tea-reset-gate-"));
     const events: string[] = [];
     let releaseSlowOp!: () => void;
@@ -395,31 +496,19 @@ describe("v0.1.4 Runtime Hardening (REPL Reset Gate & Fetch Cause Diagnostics)",
       }
       expect(events).toContain("slow_tree_start");
 
-      let resetFinished = false;
-      const resetPromise = server.repl.reset().then((res) => {
-        resetFinished = true;
-        events.push("reset_done");
-        return res;
-      });
-
-      // Immediately launch a second runCode concurrently while reset() is blocked draining session queue
-      let slippedBeforeResetFinished = false;
-      const secondRun = server.repl.runCode({
-        code: 'inspect("second-ran");',
-        description: "concurrent second run",
-      }).then((res) => {
-        if (!resetFinished) slippedBeforeResetFinished = true;
-        events.push("second_done");
-        return res;
-      });
-
-      // Keep reset blocked for 80ms so any unlocked secondRun would race ahead
-      await new Promise((r) => setTimeout(r, 80));
-      releaseSlowOp();
-
-      await Promise.all([firstRun, resetPromise, secondRun]);
-      expect(slippedBeforeResetFinished).toBe(false);
-      expect(events.indexOf("reset_done")).toBeLessThan(events.indexOf("second_done"));
+      const resetPromise = server.repl.reset();
+      try {
+        const rejected = await server.repl.runCode({
+          code: 'inspect("second-ran");',
+          description: "concurrent second run",
+        });
+        expect(rejected.isError).toBe(true);
+        expect(JSON.stringify(rejected.content)).toContain("transition in progress");
+        expect(JSON.stringify(rejected.content)).not.toContain("second-ran");
+      } finally {
+        releaseSlowOp();
+        await Promise.all([firstRun, resetPromise]);
+      }
     } finally {
       await server.dispose();
       rmSync(tmpDir, { recursive: true, force: true });

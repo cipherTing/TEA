@@ -117,7 +117,6 @@ export async function resolveDragEndpoint(
 ): Promise<{ x: number; y: number; label: string }> {
   let x: number;
   let y: number;
-  let label: string;
 
   switch (prepared.kind) {
     case "coords": {
@@ -129,11 +128,9 @@ export async function resolveDragEndpoint(
       }
       x = Math.round(px);
       y = Math.round(py);
-      label = `${x},${y}`;
       break;
     }
     case "ref": {
-      label = prepared.ref;
       const center = pixelCenter(await resolveTargetBounds(session, prepared.ref));
       if (!center) throw TeaError.failure("invalid_argument", "Drag target has no usable pixels.");
       [x, y] = center;
@@ -142,12 +139,12 @@ export async function resolveDragEndpoint(
     case "located":
       x = Math.round(prepared.x);
       y = Math.round(prepared.y);
-      label = `${x},${y}`;
       break;
   }
   if (offset) {
     x = Math.round(x + offset[0]);
     y = Math.round(y + offset[1]);
   }
+  const label = prepared.kind === "ref" && !offset ? prepared.ref : `${x},${y}`;
   return { x, y, label };
 }

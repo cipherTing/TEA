@@ -98,9 +98,11 @@ export type DiffTreeInput =
 
 const REF_CAPTURE_SOURCE = ELEMENT_REF_REGEX.source.replace(/^\^/, "").replace(/\$$/, "");
 const DEPTH_NODE_RE = new RegExp(
-  `^d(\\d+)\\s+(?:(${REF_CAPTURE_SOURCE})\\s+)?(\\S+)(?:\\s+(.*))?$`,
+  `^d(\\d+)\\s+(?:(${REF_CAPTURE_SOURCE})\\s+)?(\\S+)(?:\\s+([\\s\\S]*))?$`,
 );
-const LEGACY_NODE_RE = new RegExp(`^( *)-\\s+(?:(${REF_CAPTURE_SOURCE})\\s+)?(\\S+)(?:\\s+(.*))?$`);
+const LEGACY_NODE_RE = new RegExp(
+  `^( *)-\\s+(?:(${REF_CAPTURE_SOURCE})\\s+)?(\\S+)(?:\\s+([\\s\\S]*))?$`,
+);
 
 const ALLOWED_QUERY_KEYS = [
   "matchText",
@@ -224,7 +226,14 @@ function compileStringCriterion(
 
 function compileMatcher(matcher: UiNodeMatcher): (node: ParsedUiNode) => unknown {
   if (typeof matcher === "function") {
-    return matcher;
+    return (node) => {
+      const result = matcher(node);
+      if (typeof (result as { then?: unknown } | null)?.then === "function") {
+        if (result instanceof Promise) void result.catch(() => undefined);
+        throw new TypeError("Tree predicates must be synchronous.");
+      }
+      return result;
+    };
   }
   if (!matcher || typeof matcher !== "object" || Array.isArray(matcher)) {
     throw new TypeError("matcher must be a function or query object");

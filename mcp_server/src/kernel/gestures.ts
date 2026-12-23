@@ -1,12 +1,6 @@
 import type { DisplayMetrics } from "../device/types.js";
 import { TeaError } from "../errors.js";
-import {
-  DragOptionsSchema,
-  DragTargetSchema,
-  parseOrThrow,
-  ScrollOptionsSchema,
-  SwipeOptionsSchema,
-} from "../protocol/index.js";
+import type { RpcArgs } from "../protocol/method-specs.js";
 import type { Session } from "../session.js";
 import type { CompactBounds } from "../text.js";
 import {
@@ -36,35 +30,15 @@ function throwIfCancelled(signal: AbortSignal | undefined, session: Session): vo
   }
 }
 
-function parseArgOrThrow<T>(
-  ctx: KernelContext,
-  schema: import("zod/v4").ZodType<T>,
-  raw: unknown,
-  opName: string,
-): T {
-  try {
-    return parseOrThrow(schema, raw, opName);
-  } catch (err) {
-    if (err instanceof TeaError) throw ctx.kernelError(err, opName);
-    throw err;
-  }
-}
-
 export async function executeDirectionalOrExplicitGesture(
   ctx: KernelContext,
   opName: "scroll" | "swipe",
-  rawOpts: unknown,
+  [data]: RpcArgs<"scroll" | "swipe">,
   traceCtx?: TraceCallContext,
 ) {
   const session = ctx.requireSession();
   ctx.markTouched();
   const holdEnd = opName === "scroll";
-  const data = parseArgOrThrow(
-    ctx,
-    holdEnd ? ScrollOptionsSchema : SwipeOptionsSchema,
-    rawOpts,
-    opName,
-  );
   const defaultDuration = (pxDist: number) =>
     holdEnd ? adaptiveScrollDurationMs(pxDist) : DEFAULT_SWIPE_DURATION_MS;
   const signal = ctx.activeScope?.signal;
@@ -220,17 +194,11 @@ export async function executeDirectionalOrExplicitGesture(
 
 export async function executeDrag(
   ctx: KernelContext,
-  rawFrom: unknown,
-  rawTo: unknown,
-  rawOpts?: unknown,
+  [fromData, toData, opts = {}]: RpcArgs<"drag">,
   traceCtx?: TraceCallContext,
 ) {
   const session = ctx.requireSession();
   ctx.markTouched();
-
-  const fromData = parseArgOrThrow(ctx, DragTargetSchema, rawFrom, "drag.from");
-  const toData = parseArgOrThrow(ctx, DragTargetSchema, rawTo, "drag.to");
-  const opts = parseArgOrThrow(ctx, DragOptionsSchema, rawOpts ?? {}, "drag");
 
   const unit = opts.unit ?? "px";
   if (Array.isArray(fromData)) assertCoordRange(ctx, fromData, unit, "drag");

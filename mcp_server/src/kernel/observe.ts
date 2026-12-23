@@ -3,14 +3,7 @@ import { readFile } from "node:fs/promises";
 import { abortableSleep, createScopedTimeout } from "../abort.js";
 import { foregroundField, type TreeCaptureOptions } from "../device/types.js";
 import { TeaError } from "../errors.js";
-import {
-  formatZodError,
-  parseOrThrow,
-  ScreenshotOptionsSchema,
-  UiTreeOptionsSchema,
-  WaitForReadSchema,
-  WaitTransientOptionsSchema,
-} from "../protocol/index.js";
+import type { RpcArgs } from "../protocol/method-specs.js";
 import type { Session } from "../session.js";
 import { parseCompactTreeDimensions, portablePattern } from "../text.js";
 import {
@@ -90,18 +83,16 @@ async function readTree(
   return { tree: capture.tree, page: await provider.page(connection) };
 }
 
-type WaitRead = ReturnType<typeof WaitForReadSchema.parse>;
+type WaitRead = RpcArgs<"waitFor">[0];
 
 export async function executeWaitForRead(
   ctx: KernelContext,
-  args: unknown,
+  [wait]: RpcArgs<"waitFor">,
   traceCtx?: TraceCallContext,
 ) {
-  const wait = WaitForReadSchema.safeParse(args);
-  if (!wait.success) throw ctx.invalidArg("waitFor", formatZodError(args, wait.error, "waitFor"));
   const session = ctx.requireSession();
   ctx.markTouched();
-  const { deadlineMs } = wait.data;
+  const { deadlineMs } = wait;
   const parent = ctx.activeScope?.signal;
   if (traceCtx) {
     traceCtx.page = null;
@@ -119,7 +110,7 @@ export async function executeWaitForRead(
   if (remaining <= 0) return expired();
   using budget = createScopedTimeout(remaining, parent);
   try {
-    const result = await captureTree(ctx, session, {}, traceCtx, budget.signal, wait.data);
+    const result = await captureTree(ctx, session, {}, traceCtx, budget.signal, wait);
     return result ?? expired();
   } catch (err) {
     throwIfCancelled(parent, session.closed);
@@ -130,24 +121,18 @@ export async function executeWaitForRead(
 
 export async function executeUiTree(
   ctx: KernelContext,
-  rawOpts?: unknown,
+  [opts = {}]: RpcArgs<"uiTree">,
   traceCtx?: TraceCallContext,
 ) {
   const session = ctx.requireSession();
   ctx.markTouched();
-  let opts: ReturnType<typeof UiTreeOptionsSchema.parse>;
-  try {
-    opts = parseOrThrow(UiTreeOptionsSchema, rawOpts ?? {}, "uiTree");
-  } catch (err) {
-    throw err instanceof TeaError ? ctx.kernelError(err, "uiTree") : err;
-  }
   return captureTree(ctx, session, opts, traceCtx, ctx.activeScope?.signal);
 }
 
 function captureTree(
   ctx: KernelContext,
   session: Session,
-  opts: ReturnType<typeof UiTreeOptionsSchema.parse>,
+  opts: NonNullable<RpcArgs<"uiTree">[0]>,
   traceCtx: TraceCallContext | undefined,
   signal: AbortSignal | undefined,
   wait?: WaitRead,
@@ -218,18 +203,10 @@ function captureTree(
 
 export async function executeScreenshot(
   ctx: KernelContext,
-  rawOpts?: unknown,
   traceCtx?: TraceCallContext,
 ): Promise<ScreenshotHandle> {
   const session = ctx.requireSession();
   ctx.markTouched();
-  if (rawOpts !== undefined) {
-    try {
-      parseOrThrow(ScreenshotOptionsSchema, rawOpts, "screenshot");
-    } catch (err) {
-      throw err instanceof TeaError ? ctx.kernelError(err, "screenshot") : err;
-    }
-  }
   if (traceCtx) traceCtx.args = {};
 
   const signal = ctx.activeScope?.signal;
@@ -311,9 +288,7 @@ async function resolveShotHandle(
 
 export async function executeFastFindByImage(
   ctx: KernelContext,
-  rawArg1: unknown,
-  rawArg2?: unknown,
-  rawArg3?: unknown,
+  args: RpcArgs<"fastFindByImage">,
   traceCtx?: TraceCallContext,
 ) {
   const signal = ctx.activeScope?.signal;
@@ -322,9 +297,7 @@ export async function executeFastFindByImage(
     async () => {
       const { output, meta } = await runFastFindByImage(
         { getJevService: () => ctx.host.getJevService() },
-        rawArg1,
-        rawArg2,
-        rawArg3,
+        args,
         (handle) => resolveShotHandle(ctx, handle),
         signal,
       );
@@ -348,27 +321,15 @@ export async function executeFastFindByImage(
 
 export async function executeWaitTransient(
   ctx: KernelContext,
-  rawOpts: unknown,
+  [opts]: RpcArgs<"waitTransient">,
   traceCtx?: TraceCallContext,
 ) {
   const session = ctx.requireSession();
   ctx.markTouched();
 
-  const parsed = WaitTransientOptionsSchema.safeParse(rawOpts);
-  if (!parsed.success) {
-    const msg = formatZodError(rawOpts, parsed.error, "waitTransient");
-    const isPatternError = parsed.error.issues.every(
-      (i) => i.path[0] === "matchText" || i.path[0] === "matchMode",
-    );
-    if (isPatternError) {
-      throw ctx.kernelError(TeaError.failure("invalid_selector", msg), "waitTransient");
-    }
-    throw ctx.invalidArg("waitTransient", msg);
-  }
-
-  const { matchText } = parsed.data;
-  const matchMode = parsed.data.matchMode ?? "contains";
-  const timeoutMs = parsed.data.timeoutMs ?? 3000;
+  const { matchText } = opts;
+  const matchMode = opts.matchMode ?? "contains";
+  const timeoutMs = opts.timeoutMs ?? 3000;
 
   let wiredPattern: string;
   try {

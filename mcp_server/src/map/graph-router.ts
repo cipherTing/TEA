@@ -167,16 +167,26 @@ function collectExcludedNodes(
   dstIdx: number,
 ): Set<number> {
   const excluded = new Set<number>();
+  const missing: string[] = [];
   for (const ex of excludeArgs) {
     const r = resolveNode(data, ex, "page");
-    if (r.kind === "unique" && r.idx !== srcIdx && r.idx !== dstIdx) {
-      excluded.add(r.idx);
-    } else if (r.kind === "ambiguous") {
-      for (const idx of r.cands) {
-        if (idx !== srcIdx && idx !== dstIdx) excluded.add(idx);
+    if (r.kind === "not_found") {
+      missing.push(ex);
+      continue;
+    }
+    for (const idx of r.kind === "unique" ? [r.idx] : r.cands) {
+      const node = data.nodes[idx];
+      if (node?.group !== "page") {
+        throw new Error(`exclude entry "${ex}" is not a page (${node?.id ?? ex}).`);
       }
+      if (idx === srcIdx || idx === dstIdx) {
+        const field = idx === srcIdx ? "from" : "to";
+        throw new Error(`exclude entry "${ex}" matches ${field} page "${node.id}".`);
+      }
+      excluded.add(idx);
     }
   }
+  if (missing.length) throw new Error(`Unknown exclude page(s): ${missing.join(", ")}`);
   return excluded;
 }
 
@@ -277,12 +287,15 @@ function formatFoundRoutes(
       const stepKind: StructuredRouteStep["kind"] =
         edge.kind === "lateral" ? "lateral" : edge.kind === "back" ? "back" : "nav";
       const kindNote = stepKind === "lateral" ? " [lateral]" : stepKind === "back" ? " [back]" : "";
-      lines.push(`${stepIdx + 1}. ${prevId} -> ${nextId}${kindNote}`);
+      const status = data.nodes[nextNode]?.status;
+      const statusNote = status && status !== "verified" ? ` (${status})` : "";
+      lines.push(`${stepIdx + 1}. ${prevId} -> ${nextId}${statusNote}${kindNote}`);
       lines.push(`   action: ${edge.label ?? "(action not recorded; see source page doc)"}`);
       steps.push({
         from: prevId,
         to: nextId,
         kind: stepKind,
+        ...(statusNote ? { status } : {}),
         ...(edge.label ? { action: edge.label } : {}),
       });
       prev = nextNode;
@@ -306,6 +319,7 @@ export function computeRouteResult(
   const dst = resolvePageEndpoint(data, "to", toArg);
   const src = resolvePageEndpoint(data, "from", fromArg);
 
+  const excluded = collectExcludedNodes(data, excludeArgs, src.idx, dst.idx);
   if (src.idx === dst.idx) {
     return {
       from: src.id,
@@ -317,7 +331,6 @@ export function computeRouteResult(
     };
   }
 
-  const excluded = collectExcludedNodes(data, excludeArgs, src.idx, dst.idx);
   const found = findRoutesBfs(data, src.idx, dst.idx, excluded, clampedHops, clampedAlt);
   if (found.length === 0) {
     return {

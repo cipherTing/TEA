@@ -85,6 +85,7 @@ export interface SessionEndTraceEntry {
   readonly type: "session_end";
   readonly reason: string;
   readonly note?: string;
+  readonly warning?: string;
 }
 
 export type RunTraceEntry =

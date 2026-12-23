@@ -25,7 +25,7 @@ import {
 } from "./params.js";
 import { formatSystemReminder } from "./repl/manager.js";
 import { errorReply, okReply, type ToolCallResult } from "./reply.js";
-import { formatLocalIsoTimestamp } from "./run-dir.js";
+import { formatLocalIsoTimestamp, RunDir } from "./run-dir.js";
 import type { TeaServer } from "./server.js";
 import type { Session } from "./session.js";
 
@@ -41,7 +41,43 @@ async function rollbackPreflightSession(server: TeaServer, session: Session): Pr
   await rm(session.runDir.absPath(), { recursive: true, force: true }).catch(() => undefined);
 }
 
+function scheduleLifecycle(
+  server: TeaServer,
+  name: "preflight" | "landing",
+  signal: AbortSignal | undefined,
+  change: () => Promise<ToolCallResult>,
+): Promise<ToolCallResult> {
+  const cancelled = () => TeaError.cancelled(`${name} cancelled.`);
+  if (signal?.aborted) return Promise.resolve(errorReply(errorDetail(cancelled(), name)));
+  const queued = server.sessions.transitioning;
+  const task = server.sessions.duringSessionChange(change);
+  // A cancelled waiter can return immediately. Its slot still checks the signal
+  // when it reaches the front, so later calls cannot overtake the previous one.
+  if (!queued || !signal) return task;
+  return raceWithAbort(task, signal, cancelled).catch((err: unknown) => {
+    if (signal.aborted) return errorReply(errorDetail(cancelled(), name));
+    throw err;
+  });
+}
+
 export async function executePreflight(
+  server: TeaServer,
+  params: PreflightParams,
+  signal?: AbortSignal,
+): Promise<ToolCallResult> {
+  // Reject invalid workspaces before blocking work in a healthy session.
+  try {
+    RunDir.resolveRoot(params.workspace_root);
+  } catch (err) {
+    if (err instanceof TeaError) return errorReply(errorDetail(err, "preflight"));
+    throw err;
+  }
+  return scheduleLifecycle(server, "preflight", signal, () =>
+    performPreflight(server, params, signal),
+  );
+}
+
+async function performPreflight(
   server: TeaServer,
   params: PreflightParams,
   signal?: AbortSignal,
@@ -52,10 +88,8 @@ export async function executePreflight(
 
   let createdSession: Session | null = null;
   try {
-    let didResetRepl = false;
     const { session, replacedRunDir } = await server.sessions.start(params, signal, {
-      onReplaced: async (_replacedRunDir, sig) => {
-        didResetRepl = true;
+      onStarting: async (sig) => {
         await server.repl.reset(sig);
       },
     });
@@ -64,14 +98,6 @@ export async function executePreflight(
     if (signal?.aborted) {
       await rollbackPreflightSession(server, session);
       return errorReply(errorDetail(TeaError.cancelled("preflight cancelled."), "preflight"));
-    }
-
-    if (replacedRunDir !== null && !didResetRepl) {
-      await server.repl.reset(signal);
-      if (signal?.aborted) {
-        await rollbackPreflightSession(server, session);
-        return errorReply(errorDetail(TeaError.cancelled("preflight cancelled."), "preflight"));
-      }
     }
 
     const runtimeInfo = session.provider.runtimeInfo
@@ -170,6 +196,14 @@ export async function executeLanding(
   params: LandingParams,
   signal?: AbortSignal,
 ): Promise<ToolCallResult> {
+  return scheduleLifecycle(server, "landing", signal, () => performLanding(server, params, signal));
+}
+
+async function performLanding(
+  server: TeaServer,
+  params: LandingParams,
+  signal?: AbortSignal,
+): Promise<ToolCallResult> {
   if (signal?.aborted) {
     return errorReply(errorDetail(TeaError.cancelled("landing cancelled."), "landing"));
   }
@@ -185,7 +219,9 @@ export async function executeLanding(
     return errorReply(errorDetail(teaErr, "landing"));
   }
 
+  let warning: string | undefined;
   try {
+    await server.repl.interruptActiveRun(signal);
     await session.serialize(async () => {
       if (!signal?.aborted && !session.closed) {
         await session.pollDeviceEvents().catch((err) => {
@@ -200,6 +236,7 @@ export async function executeLanding(
           .catch((err) => {
             if (!signal?.aborted && !session.closed) {
               session.recordPollWarning("landing.perform", err);
+              warning = "Device did not confirm session closure.";
             }
             return "";
           });
@@ -224,6 +261,7 @@ export async function executeLanding(
       type: "session_end",
       reason: params.reason,
       note: params.note,
+      ...(warning ? { warning } : {}),
     });
     await session.runDir.flush();
   } catch (err) {
@@ -231,13 +269,8 @@ export async function executeLanding(
   }
 
   // CAS stop: never tear down a concurrent newer session that replaced `session`.
-  const stoppedExpected = await server.sessions.stopAsync(session);
-  if (stoppedExpected) {
-    try {
-      await server.repl.reset();
-    } catch (err) {
-      session.recordPollWarning("landing.replReset", err);
-    }
+  if (await server.sessions.stopAsync(session)) {
+    await server.repl.reset().catch((err) => session.recordPollWarning("landing.replReset", err));
   }
 
   const endedAtMs = Date.now();
@@ -259,6 +292,7 @@ export async function executeLanding(
   ];
   const lines = [
     "status: closed",
+    ...(warning ? [`warning: ${warning}`] : []),
     `run_id: ${session.runDir.runId}`,
     `device: ${session.connection.serial}`,
     `started_at: ${session.runDir.startedAt}`,
@@ -333,6 +367,7 @@ export async function executeRunCode(
   server: TeaServer,
   params: TeaRunCodeParams,
   signal?: AbortSignal,
+  prepare?: () => Promise<void>,
 ): Promise<ToolCallResult> {
   return server.repl.runCode(
     {
@@ -341,6 +376,7 @@ export async function executeRunCode(
       timeoutMs: params.timeout_ms,
     },
     signal,
+    prepare,
   );
 }
 
@@ -359,7 +395,7 @@ export function registerTeaTools(
     {
       title: "Start Test Session",
       description:
-        "Start a device testing session and workspace run directory (call after confirming the test plan with the user). Pass the caller's current workspace path as `workspace_root` (or a user-specified directory created first; never scan parent or home folders) plus a verifiable `goal`. Replaces any unclosed prior session (preserving the prior run directory and resetting runtime REPL variables if one was replaced), binds the session until `landing`, and returns the session metadata (`run_id`, `started_at`, `platform`, `device`, current foreground), run paths, warnings, and any environment reminders. Call `tea_get_api_reference` separately whenever you need the `tea.*` runtime API reference.",
+        "Start a device testing session and workspace run directory (call after confirming the test plan with the user). Pass the caller's current workspace path as `workspace_root` (or a user-specified directory created first; never scan parent or home folders) plus a verifiable `goal`. Clears prior runtime variables and queued work, replaces any open session while preserving its run directory, binds the session until `landing`, and returns the session metadata (`run_id`, `started_at`, `platform`, `device`, current foreground), run paths, warnings, and any environment reminders. Call `tea_get_api_reference` separately whenever you need the `tea.*` runtime API reference.",
       inputSchema: toPortableMcpSchema(PreflightParamsSchema),
       annotations: {
         title: "Start Test Session",
@@ -377,7 +413,7 @@ export function registerTeaTools(
     {
       title: "End Test Session",
       description:
-        "Close the active device testing session once testing or exploration is completed or blocked. Preserves `runs/<run_id>/` (`trace.jsonl`, `shots/`, `trees/`, `logs/`), ends the session, resets REPL memory, and returns `run_id`, `device`, timestamps (`started_at`, `ended_at`, `duration_s`), `goal`, run paths, and a closing `<system-reminder>`.",
+        "Close the active device testing session once testing or exploration is completed or blocked. Preserves `runs/<run_id>/` (`trace.jsonl`, `shots/`, `trees/`, `logs/`), resets REPL memory, warns if the device did not confirm closure, and returns `run_id`, `device`, timestamps (`started_at`, `ended_at`, `duration_s`), `goal`, run paths, and a closing `<system-reminder>`.",
       inputSchema: toPortableMcpSchema(LandingParamsSchema),
       annotations: {
         title: "End Test Session",
@@ -413,7 +449,7 @@ export function registerTeaTools(
     {
       title: "Run TEA Orchestration Code",
       description:
-        "Execute TS/JS with the TEA API. Top-level bindings persist across calls. `tea.map.*` and `tea.getCapabilities()` work before `preflight`. See `tea_get_api_reference` for the runtime contract.",
+        "Execute TS/JS with the TEA API. Top-level bindings persist between calls until preflight or landing. `tea.map.*` and `tea.getCapabilities()` work before `preflight`. See `tea_get_api_reference` for the runtime contract.",
       inputSchema: toPortableMcpSchema(TeaRunCodeParamsSchema),
       annotations: {
         title: "Run TEA Orchestration Code",
@@ -424,8 +460,12 @@ export function registerTeaTools(
       },
     },
     async (args, ctx) => {
-      await beforeRunCode?.(ctx);
-      return executeRunCode(server, args, ctx.mcpReq.signal);
+      return executeRunCode(
+        server,
+        args,
+        ctx.mcpReq.signal,
+        beforeRunCode && (() => beforeRunCode(ctx)),
+      );
     },
   );
 }

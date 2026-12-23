@@ -2,37 +2,12 @@ import { abortableSleep } from "../abort.js";
 import { isIosPlatform, type ProviderRuntimeInfo } from "../device/types.js";
 import { TeaError } from "../errors.js";
 import { validateOpenUrl } from "../params.js";
-import {
-  CloseAppArgsSchema,
-  IsAccessibilityReadyArgsSchema,
-  ListAppsOptionsSchema,
-  OpenAppArgsSchema,
-  OpenUrlArgsSchema,
-  type PressKey,
-  parseOrThrow,
-  SleepArgsSchema,
-  TEA_METHOD_NAMES,
-} from "../protocol/index.js";
+import type { RpcArgs } from "../protocol/method-specs.js";
+import { type PressKey, TEA_METHOD_NAMES } from "../protocol/index.js";
 import { filterAppsByQuery } from "../reply.js";
 import { formatDurationSec } from "../timeline.js";
 import type { TraceCallContext } from "./scope.js";
 import type { KernelContext } from "./types.js";
-
-function parseArgOrThrow<T>(
-  ctx: KernelContext,
-  schema: import("zod/v4").ZodType<T>,
-  raw: unknown,
-  opName: string,
-): T {
-  try {
-    return parseOrThrow(schema, raw, opName);
-  } catch (err) {
-    if (err instanceof TeaError) {
-      throw ctx.kernelError(err, opName);
-    }
-    throw err;
-  }
-}
 
 function throwIfCancelled(signal: AbortSignal | undefined, closed: boolean): void {
   if (signal?.aborted || closed) {
@@ -158,13 +133,12 @@ export async function executeGetCapabilities(ctx: KernelContext, traceCtx?: Trac
 
 export async function executeListApps(
   ctx: KernelContext,
-  rawOpts?: unknown,
+  [opts = {}]: RpcArgs<"listApps">,
   traceCtx?: TraceCallContext,
 ) {
   const session = ctx.requireSession();
   ctx.markTouched();
 
-  const opts = parseArgOrThrow(ctx, ListAppsOptionsSchema, rawOpts ?? {}, "listApps");
   const includeSystem = opts.includeSystemApps ?? false;
   const query = opts.query;
   if (traceCtx) {
@@ -195,14 +169,12 @@ export async function executeListApps(
 
 export async function executeOpenApp(
   ctx: KernelContext,
-  rawAppId: unknown,
-  rawOpts?: unknown,
+  [appId, opts]: RpcArgs<"openApp">,
   traceCtx?: TraceCallContext,
 ) {
   const session = ctx.requireSession();
   ctx.markTouched();
 
-  const [appId, opts] = parseArgOrThrow(ctx, OpenAppArgsSchema, [rawAppId, rawOpts], "openApp");
   const entry = opts?.entry;
   if (entry !== undefined && !session.provider.capabilities().supportsAppEntry) {
     throw ctx.invalidArg(
@@ -234,13 +206,12 @@ export async function executeOpenApp(
 
 export async function executeCloseApp(
   ctx: KernelContext,
-  rawAppId: unknown,
+  [appId]: RpcArgs<"closeApp">,
   traceCtx?: TraceCallContext,
 ) {
   const session = ctx.requireSession();
   ctx.markTouched();
 
-  const [appId] = parseArgOrThrow(ctx, CloseAppArgsSchema, [rawAppId], "closeApp");
   if (traceCtx) traceCtx.args = { appId };
 
   const signal = ctx.activeScope?.signal;
@@ -263,13 +234,12 @@ export async function executeCloseApp(
 
 export async function executeOpenUrl(
   ctx: KernelContext,
-  rawUrl: unknown,
+  [raw]: RpcArgs<"openUrl">,
   traceCtx?: TraceCallContext,
 ) {
   const session = ctx.requireSession();
   ctx.markTouched();
 
-  const [raw] = parseArgOrThrow(ctx, OpenUrlArgsSchema, [rawUrl], "openUrl");
   let validatedUrl: string;
   try {
     validatedUrl = validateOpenUrl(raw);
@@ -303,7 +273,7 @@ export async function executeOpenUrl(
 
 export async function executeIsAccessibilityReady(
   ctx: KernelContext,
-  args: readonly unknown[],
+  [parsedApp]: RpcArgs<"isAccessibilityReady">,
   traceCtx?: TraceCallContext,
 ) {
   const session = ctx.requireSession();
@@ -313,18 +283,6 @@ export async function executeIsAccessibilityReady(
       "`isAccessibilityReady()` is only supported on iOS platforms.",
     );
   }
-  if (args.slice(1).some((a) => a !== undefined)) {
-    throw ctx.invalidArg(
-      "isAccessibilityReady",
-      "`isAccessibilityReady()` accepts at most one optional `appId` string.",
-    );
-  }
-  const [parsedApp] = parseArgOrThrow(
-    ctx,
-    IsAccessibilityReadyArgsSchema,
-    [args[0]],
-    "isAccessibilityReady",
-  );
   const targetApp = parsedApp ?? null;
 
   const providerFn = session.provider.isAccessibilityReady;
@@ -400,10 +358,9 @@ export async function executeIsAccessibilityReady(
 
 export async function executeSleep(
   ctx: KernelContext,
-  rawMs: unknown,
+  [ms]: RpcArgs<"sleep">,
   traceCtx?: TraceCallContext,
 ) {
-  const [ms] = parseArgOrThrow(ctx, SleepArgsSchema, [rawMs], "sleep");
   if (traceCtx) traceCtx.args = { ms };
 
   await abortableSleep(ms, ctx.activeScope?.signal, () =>

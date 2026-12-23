@@ -33,6 +33,7 @@ export interface ExecFileOptions {
 
 export interface ExecFileResult {
   success: boolean;
+  exitCode?: number;
   stdout: string | Buffer;
   stderr: string;
 }
@@ -115,6 +116,7 @@ export function defaultExecFile(
           if (typeof errAny.code === "number") {
             resolve({
               success: false,
+              exitCode: errAny.code,
               stdout: stdout ?? (encoding === "buffer" ? Buffer.alloc(0) : ""),
               stderr: stderrText,
             });

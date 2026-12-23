@@ -3,7 +3,7 @@ name: tea
 description: 使用 TEA 驱动移动设备执行应用自动化测试、问题复现与界面探索，并交付实测报告。用于需要连接设备操作 App、验证功能用例或复现界面问题的任务。不用于仅维护或整理已有 projects/ 档案而不操作设备的任务。
 ---
 
-> 在 `preflight` 前调用 `tea.map.*` 查本地档案无需先调 `tea_get_api_reference`；在 `preflight` 建立会话后、编写第一段操作设备的 `tea_run_code` 前 **MUST 调用一次 `tea_get_api_reference({})`**（跨平台重连后重调；已知目标平台也可传 `{ platform }` 提前查阅）。
+> 在 `preflight` 前调用 `tea.map.*` 查本地档案无需先调 `tea_get_api_reference`；在 `preflight` 建立会话后、编写第一段操作设备的 `tea_run_code` 前 **MUST 调用一次 `tea_get_api_reference({})`**（重连后重读并重新获取操作目标，已知目标平台也可传 `{ platform }` 提前查阅）。
 
 ## 一、开场确认
 

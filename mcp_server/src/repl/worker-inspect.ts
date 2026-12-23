@@ -62,9 +62,7 @@ export function encodeRpcArgs(
   args: readonly unknown[],
   readMeta: (val: unknown) => ScreenshotMeta | null,
 ): unknown[] {
-  let end = args.length;
-  while (end > 0 && args[end - 1] === undefined) end -= 1;
-  return args.slice(0, end).map((arg) => {
+  return args.map((arg) => {
     if (!arg || typeof arg !== "object") return arg;
     const directMeta = readMeta(arg);
     if (directMeta) return encodeScreenshotForRpc(arg, directMeta);

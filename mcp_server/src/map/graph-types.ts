@@ -54,6 +54,8 @@ export interface AuditReport {
 }
 
 export interface StructuredRouteStep {
+  /** Recorded status of the destination when it is not verified. */
+  status?: string;
   from: string;
   to: string;
   kind: "nav" | "lateral" | "back";

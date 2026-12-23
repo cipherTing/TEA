@@ -440,7 +440,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(textOf(refBeforePre)).toContain("# TEA Runtime API Reference");
       expect(textOf(refBeforePre)).toContain("tea.fastFindByImage");
 
-      // preflight with no unclosed prior session keeps offline REPL vars and stays compact (does NOT embed full API manual)
+      // preflight with no unclosed prior session clears offline REPL vars and stays compact (does NOT embed full API manual)
       const pre = await tools.get("preflight")!({
         platform: "android",
         goal: "Test persistence",
@@ -464,16 +464,16 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(textOf(refActive)).toContain("tea.uiTree");
 
       const r1 = await tools.get("tea_run_code")!({
-        description: "Reuse offline var and capture tree",
+        description: "Check offline isolation and capture tree",
         code: `
           const { page, tree, savedPath } = await tea.uiTree();
-          const hasTag = cachedTag === "offline-preserved";
+          const hasTag = typeof cachedTag !== "undefined";
           function fmt(s: string): string { return s.toUpperCase(); }
           inspect({ hasTag, page, hasSavedPath: Boolean(savedPath), len: fmt("ok").length });
         `,
       });
       expect(r1.isError).toBe(false);
-      expect(textOf(r1)).toContain("hasTag: true");
+      expect(textOf(r1)).toContain("hasTag: false");
       expect(textOf(r1)).toContain("hasSavedPath: true");
       expect(textOf(r1)).toContain("0001-uitree.txt");
 
@@ -677,7 +677,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
         code: `
           const cRes = await snapOnly.byRef("@welc01").click();
           const coordRes = await tea.click([200, 500], { description: "Join button" });
-          const coordObjRes = await tea.click([50, 50], { unit: "percent", longPress: true });
+          const coordObjRes = await tea.click([50, 50], { unit: "percent", durationMs: 700 });
           const afterShot = await tea.screenshot();
           const quickBtn = await tea.fastFindByImage(saved, "the Send button");
           const batchRes = await tea.fastFindByImage({
@@ -689,7 +689,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
             },
           });
           const vRes = await tea.click(batchRes.sendBtn.bounds.center);
-          const vHoldRes = await tea.click(quickBtn.bounds.center, { longPress: true });
+          const vHoldRes = await tea.click(quickBtn.bounds.center, { durationMs: 700 });
           let missingClickCode = "";
           try {
             await tea.click(batchRes.missingBtn);
@@ -796,7 +796,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(harness.pollSystemCalls.length - pollsBeforeAct).toBe(1);
       expect(actText).toMatch(/>>> click\("@welc01"\)\s+ok \d+\.\ds/);
       expect(actText).toMatch(/>>> click\(200,500\)\s+ok \d+\.\ds/);
-      expect(actText).toMatch(/>>> longPress\(50,50%\)\s+ok \d+\.\ds/);
+      expect(actText).toMatch(/>>> click\(50,50%, durationMs=700\)\s+ok \d+\.\ds/);
       expect(actText).toMatch(/fastFindByImage\s+present \(540,1200\) {2}\d+\.\ds/);
       expect(actText).toMatch(/fastFindByImage\s+sendBtn=\(540,1200\), missingBtn=absent, refusedBtn=refused {2}\d+\.\ds/);
 
@@ -1461,7 +1461,20 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
         description: "Verify unknown-option and strict validation rejection across tea.*",
         code: `
           const shot = await tea.screenshot();
+          const testNode = (await tea.uiTree()).find(n => n.ref);
           const cases: Array<[string, () => Promise<unknown>]> = [
+            ["node_map", () => testNode.click(new Map([["durationMs",800]]))],
+            ["point_date", () => tea.click([2,4],new Date())],
+            ["drag_regex", () => tea.drag([2,4],[4,8],/options/)],
+            ["vision_reserved", () => tea.fastFindByImage({shot,targets:{["__proto__"]:"one",safe:"two"}})],
+            ["node_extra", () => testNode.click({},undefined)],
+            ["node_removed", () => testNode.click({longPress:true})],
+            ["point_extra", () => tea.click([1,2], {},undefined)],
+            ["gesture_extra", () => tea.scroll({direction:"up"},{within:undefined})],
+            ["uiTree_extra", () => tea.uiTree({},undefined)],
+            ["wait_extra", () => tea.waitFor(()=>null,{timeoutMs:100},undefined)],
+            ["dims", () => tea.click([1,2],{expectedWidth:0.1,expectedHeight:0.1})],
+            ["target_keys", () => tea.fastFindByImage({shot,targets:{a:"left"," a ":"right"}})],
             ["listApps_snake", () => tea.listApps({ include_system_apps: true } as any)],
             ["openApp_alias", () => tea.openApp({ pkg: "com.demo" } as any)],
             ["openApp_retired_package", () => tea.openApp({ package: "com.demo" } as any)],
@@ -1525,7 +1538,6 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       for (const unknownCase of [
         "listApps_snake",
         "uiTree_snake",
-        "screenshot_unknown",
         "click_coord_typo",
         "swipe_fromX",
         "swipe_distancePct",
@@ -1539,6 +1551,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
         expect(results[unknownCase]?.hasUnrecognized, `expected Unrecognized option(s) hint for ${unknownCase}`).toBe(true);
       }
 
+      expect(harness.performs).toHaveLength(0);
       const land = await tools.get("landing")!({ reason: "completed", note: "Plan A verified" });
       expect(land.isError).not.toBe(true);
     } finally {
@@ -1626,12 +1639,18 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
           () => tea.waitFor(s=>selected,{timeoutMs:1000}),
           () => tea.waitFor(s=>s.some({matchText:"Ready"}),{timeoutMs:1000}),
           () => tea.waitFor(async s=>s.roots[0],{timeoutMs:1000}),
+          () => tea.waitFor(async s=>{const hit=await s.roots[0];await hit.click();return hit},{timeoutMs:1000}),
+          () => tea.waitFor(s=>s.find(async n=>n.text==="Ready"),{timeoutMs:1000}),
+          () => tea.waitFor(s=>s.find(()=>({then(){}})),{timeoutMs:1000}),
+          () => selected.closest(async () => false),
+          () => selected.filter(async n => {await Promise.resolve();await n.click();return false}),
           () => tea.waitFor(s=>tea.uiTree(),{timeoutMs:1000}),
           () => tea.waitFor(s=>{throw new Error("selector-error")},{timeoutMs:1000})
         ]) {
           try { await fn();inspect("unexpected success"); } catch(e) { inspect(e.message); }
         }
       `);
+      expect(textOf(rejected)).toContain("Tree predicates must be synchronous");
       expect(textOf(rejected)).toContain("selector-error");
       expect(textOf(rejected)).toContain("must only query");
       expect(textOf(rejected)).toContain("current snapshot");
@@ -2282,6 +2301,47 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   }, 30_000);
+
+  it.each(["ios-simulator", "ios-device"] as const)(
+    "rejects every second openApp and typeText argument before dispatch on %s",
+    async (platform) => {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-ios-arity-"));
+      const h = createMockHarness();
+      const provider: DeviceProvider = {
+        ...h.provider,
+        platform,
+        capabilities: () => ({
+          ...h.provider.capabilities(), platform, supportsAppEntry: false, supportsInputAppend: false,
+        }),
+      };
+      const server = new TeaServer({ sessions: new SessionManager(() => provider) });
+      try {
+        await server.sessions.start({ platform, goal: "Check argument counts", workspace_root: tmp });
+        const result = await createDirectToolHandlers(server).get("tea_run_code")!({
+          description: "Check iOS argument counts through the worker",
+          code: `
+            for (const extra of [{}, undefined, null, { entry: undefined }, { append: false }]) {
+              for (const call of [() => tea.openApp("demo.invalid", extra), () => tea.typeText("bad", extra)]) {
+                try { await call() }
+                catch (err) { if (err.code === "invalid_argument") continue; throw err }
+                throw Error("Accepted an extra argument")
+              }
+            }
+            await tea.openApp("demo.valid")
+            await tea.typeText("ok")
+          `,
+        });
+        expect(result.isError, textOf(result)).toBe(false);
+        expect(h.launches).toEqual([{ pkg: "demo.valid" }]);
+        expect(h.performs.filter(p => p.op === "type_text")).toEqual([
+          { op: "type_text", body: { text: "ok" } },
+        ]);
+      } finally {
+        await server.dispose();
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("enforces Task 3 runtime contract: appId/matchLabel/matchType, dynamic capabilities, platform gates, action warnings, and unified notification", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-repl-task3-"));
@@ -3410,7 +3470,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
             };
             await checkNotReady("uiTree", () => tea.uiTree());
             await checkNotReady("clickRef", () => warmNode.click());
-            await checkNotReady("longPressRef", () => warmNode.click({ longPress: true }));
+            await checkNotReady("longPressRef", () => warmNode.click({ durationMs: 700 }));
             await checkNotReady("swipeWithinRef", () => tea.swipe({ direction: "up", within: "@7k2mpq" }));
 
             // Unblocked operations during cold launch
@@ -3548,7 +3608,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
         code: `
           const targets = await tea.uiTree();
           const cRes = await targets.byRef("@save01").click();
-          const lpRes = await targets.byRef("@item01").click({ longPress: true });
+          const lpRes = await targets.byRef("@item01").click({ durationMs: 700 });
           const swipe = await tea.swipe({ direction: "up", within: "@list01" });
           inspect({ cRes, lpRes, swipe });
         `,
@@ -3619,7 +3679,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
             await timed.click();
             await timed.click({ timeoutMs: 0 });
             await timed.click({ timeoutMs: 300 });
-            await timed.click({ timeoutMs: 500, longPress: true });
+            await timed.click({ timeoutMs: 500, durationMs: 700 });
 
             const capture = async (fn: () => Promise<unknown>) => {
               try {
@@ -3636,7 +3696,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
             const timeoutNegative = await capture(() => timed.click({ timeoutMs: -50 }));
             const timeoutFloat = await capture(() => timed.click({ timeoutMs: 12.5 }));
             const timeoutNaN = await capture(() => timed.click({ timeoutMs: Number.NaN }));
-            const longPressTimeoutHigh = await capture(() => timed.click({ longPress: true, timeoutMs: 900 }));
+            const longPressTimeoutHigh = await capture(() => timed.click({ durationMs: 700, timeoutMs: 900 }));
             const typeTextObjSecond = await capture(() => (tea.typeText as any)({ text: "a" }, {}));
             const openAppObjSecond = await capture(() => (tea.openApp as any)({ appId: "com.example.demo" }, {}));
             const pressKeyObjSecond = await capture(() => (tea.pressKey as any)({ key: "home" }, {}));
@@ -3805,7 +3865,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
           const overwrite = Reflect.set(node, "ref", "@aaa003");
           const invent = Reflect.set(empty, "ref", "@aaa003");
           const tap = await node.click();
-          await node.click({ offset: [20,-10], timeoutMs: 180, longPress: true, durationMs: 800 });
+          await node.click({ offset: [20,-10], timeoutMs: 180, durationMs: 800 });
           inspect(JSON.stringify({
             overwrite, invent, original: snap.byRef("@aaa002") === node && node.ref === "@aaa002",
             absent: !("ref" in empty),
@@ -4145,7 +4205,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
           const diamonds = snap.find((n) => n.tag === "Link" && n.text === "Diamonds");
           const plain = snap.find((n) => n.text === "Plain");
           await diamonds!.click();
-          await diamonds!.click({ longPress: true, timeoutMs: 250 });
+          await diamonds!.click({ durationMs: 700, timeoutMs: 250 });
 
           const capture = async (fn: () => Promise<unknown>) => {
             try {
@@ -4187,7 +4247,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(iosOut).toContain("diamondsRef: '@7k2mpq'");
       expect(iosOut).toContain("plainHasRef: false");
       expect(iosOut).toMatch(/>>> click\("@7k2mpq"\)\s+ok \d+\.\ds/);
-      expect(iosOut).toMatch(/>>> longPress\("@7k2mpq"\)\s+ok \d+\.\ds/);
+      expect(iosOut).toMatch(/>>> click\("@7k2mpq", durationMs=700\)\s+ok \d+\.\ds/);
       expect(iosOut).toMatch(/uiTree\s+.*\(4 lines\) {2}\d+\.\ds/);
       for (const k of [
         "badFormatNoAt",
@@ -4292,10 +4352,10 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
           (r.ok === true || r.error_code === "stale_element"),
       );
       expect(refClicks).toHaveLength(3);
-      expect(refClicks[0]!.args).toEqual({ ref: "@7k2mpq", longPress: false });
+      expect(refClicks[0]!.args).toEqual({ ref: "@7k2mpq" });
       expect(refClicks[1]!.args).toEqual({
         ref: "@7k2mpq",
-        longPress: true,
+        durationMs: 700,
         timeoutMs: 250,
       });
       expect(refClicks[2]!.ok).toBe(false);
@@ -5501,7 +5561,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
             onCoordTuple: await cap(() => (tea.click as any)([100, 200], { offset: [0, -10] })),
           };
           await targets.byRef("@sing01").click({ offset: [0, -70] });
-          await targets.byRef("@talk01").click({ longPress: true, offset: [12, -20] });
+          await targets.byRef("@talk01").click({ durationMs: 700, offset: [12, -20] });
           await targets.byRef("@zero01").click({ offset: [0, 0] });
           inspect(JSON.stringify(errs));
         `,
@@ -5513,7 +5573,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(offsetOut).toContain('badType":"invalid_argument"');
       expect(offsetOut).toContain('onCoordTuple":"invalid_argument"');
       expect(offsetOut).toContain('click("@sing01", offset=[0,-70])');
-      expect(offsetOut).toContain('longPress("@talk01", offset=[12,-20])');
+      expect(offsetOut).toContain('click("@talk01", offset=[12,-20], durationMs=700)');
       expect(offsetOut).toContain('click("@zero01")');
       expect(offsetOut).not.toContain("offset=[0,0]");
 
@@ -5601,7 +5661,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
         code: `
           const targets = await tea.uiTree();
           await targets.byRef("@7k2mpq").click({ offset: [0, -45] });
-          await targets.byRef("@8m3nqr").click({ longPress: true, offset: [8, 12] });
+          await targets.byRef("@8m3nqr").click({ durationMs: 700, offset: [8, 12] });
           await targets.byRef("@9p4stv").click({ offset: [0, 0] });
           await targets.byRef("@sing02").click({ offset: [-15, -30] });
         `,
@@ -5609,7 +5669,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(iosOffsetRes.isError, textOf(iosOffsetRes)).toBe(false);
       const iosOffsetOut = textOf(iosOffsetRes);
       expect(iosOffsetOut).toContain('click("@7k2mpq", offset=[0,-45])');
-      expect(iosOffsetOut).toContain('longPress("@8m3nqr", offset=[8,12])');
+      expect(iosOffsetOut).toContain('click("@8m3nqr", offset=[8,12], durationMs=700)');
       expect(iosOffsetOut).toContain('click("@9p4stv")');
       expect(iosOffsetOut).toContain('click("@sing02", offset=[-15,-30])');
       expect(iosPerformLog).toEqual([
@@ -5945,7 +6005,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(dragOut).toContain("badHoldCode: 'invalid_argument'");
       expect(dragOut).toContain("badTargetCode: 'invalid_argument'");
       expect(dragOut).toContain("[invalid_argument] op=drag");
-      expect(dragOut).toContain("drag.from");
+      expect(dragOut).toContain("drag: [0]");
       expect(dragOut).not.toContain("present: expected");
       expect(dragOut).toContain("refusedVisionCode: 'vision_target_not_found'");
       expect(dragOut).toContain("[vision_target_not_found] op=drag");

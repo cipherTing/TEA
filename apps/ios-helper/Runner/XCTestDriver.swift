@@ -132,7 +132,7 @@ internal final class XCTestDriver {
 
         registerMain(on: server, "POST", "/long_press_element") { req in
             let body = try self.decodeBody(ElementActionRequest.self, from: req.body)
-            let durationMs = min(10_000, max(200, body.duration_ms ?? 700))
+            let durationMs = PointerGesturePlanner.clickDurationMs(body.duration_ms ?? 700)
             return try .json(self.withIssueCapture("long_press_element") {
                 try self.clickTarget(body, durationMs: durationMs)
             })
@@ -538,7 +538,7 @@ internal final class XCTestDriver {
         if let durationMs {
             return SimpleResponse(
                 ok: true,
-                detail: "long-pressed \(targetLabel) at \(tapPoint.tapPxX),\(tapPoint.tapPxY) for \(durationMs)ms"
+                detail: "pressed \(targetLabel) at \(tapPoint.tapPxX),\(tapPoint.tapPxY) for \(durationMs)ms"
             )
         }
         return SimpleResponse(
@@ -584,7 +584,7 @@ internal final class XCTestDriver {
         let gestureName = isDrag ? "TEA Drag" : (planned.holdEnd ? "TEA Scroll" : "TEA Swipe")
         let verb = isDrag ? "drag" : (planned.holdEnd ? "scroll" : "swipe")
         try synthesizePointerGesture(planned.plan, name: gestureName)
-        return SimpleResponse(ok: true, detail: "\(verb) \(planned.x1),\(planned.y1) -> \(planned.x2),\(planned.y2)")
+        return SimpleResponse(ok: true, detail: "\(verb) \(planned.x1),\(planned.y1) -> \(planned.x2),\(planned.y2)", warning: planned.warning)
     }
 
     private func setText(_ req: SetTextRequest) throws -> SimpleResponse {

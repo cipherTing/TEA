@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import util from "node:util";
 import vm from "node:vm";
 import { TEA_WORKER_MAP_METHODS, TEA_WORKER_TOP_METHODS } from "../protocol/method-specs.js";
@@ -132,10 +133,14 @@ const context = vm.createContext(sandbox, {
   codeGeneration: { strings: false, wasm: false },
 });
 
+// A promise continuation inherits the query scope even after its caller returns.
+const queryScope = new AsyncLocalStorage<true>();
 const bootstrapFn = vm.runInContext(SANDBOX_BOOTSTRAP_SOURCE, context, {
   filename: "tea-sandbox-bootstrap.js",
 }) as (
   bridge: {
+    query: <T>(fn: () => T) => T;
+    inQuery: () => boolean;
     sendRpc: (
       method: string,
       rawArgs: readonly unknown[],
@@ -187,6 +192,8 @@ const emitOutput = (values: readonly unknown[], allowImages: boolean): void => {
 
 const sandboxExports = bootstrapFn(
   {
+    query: (fn) => queryScope.run(true, fn),
+    inQuery: () => queryScope.getStore() === true,
     sendRpc(method, rawArgs, onOk, onErr) {
       const run = currentRun;
       if (!run) {

@@ -39,6 +39,9 @@ final class PointerGesturePlannerTests: XCTestCase {
         XCTAssertNil(pxPlan.moveOffsetSec)
         XCTAssertEqual(pxPlan.liftOffsetSec, 0.05, accuracy: 0.0001)
 
+        for ms in [40, 80, 800, 10_000] {
+            XCTAssertEqual(PointerGesturePlanner.clickDurationMs(ms), ms)
+        }
         // Valid percent with long-press duration clamping (40..10_000ms).
         let pctPlan = try planClick(
             ClickScreenRequest(x: 50, y: 50, unit: "percent", description: "Center", duration_ms: 15_000),
@@ -208,6 +211,8 @@ final class PointerGesturePlannerTests: XCTestCase {
             scale: 3.0,
             rotation: 0
         )
+        XCTAssertNil(fastSwipe.warning)
+        XCTAssertNotNil(zeroDist.warning)
         XCTAssertNil(zeroDist.plan.endPt)
         XCTAssertNil(zeroDist.plan.moveOffsetSec)
         XCTAssertEqual(zeroDist.plan.liftOffsetSec, 0.3, accuracy: 0.0001)
@@ -219,6 +224,7 @@ final class PointerGesturePlannerTests: XCTestCase {
             scale: 3.0,
             rotation: 0
         )
+        XCTAssertNotNil(zeroDistSwipe.warning)
         XCTAssertFalse(zeroDistSwipe.holdEnd)
         XCTAssertNil(zeroDistSwipe.plan.endPt)
         XCTAssertNil(zeroDistSwipe.plan.moveOffsetSec)

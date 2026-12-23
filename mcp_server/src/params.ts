@@ -1,9 +1,7 @@
 import type { StandardSchemaWithJSON } from "@modelcontextprotocol/server";
 import { z } from "zod/v4";
 import { TeaError } from "./errors.js";
-import { LandingReasonSchema, PlatformSchema, PressKeySchema } from "./protocol/schemas.js";
-
-export { PressKeySchema };
+import { LandingReasonSchema, PlatformSchema } from "./protocol/schemas.js";
 
 export function validateOpenUrl(raw: string): string {
   const url = raw.trim();
@@ -108,7 +106,16 @@ export function toPortableMcpSchema<Input, Output>(
     "~standard": {
       version: 1,
       vendor: std.vendor,
-      validate: (value) => std.validate(value),
+      validate: async (value) => {
+        const result = await std.validate(value);
+        if (!result.issues) return result;
+        return {
+          issues: result.issues.map((issue) => ({
+            ...issue,
+            message: `[invalid_argument] ${issue.message}`,
+          })),
+        };
+      },
       jsonSchema: {
         input: (options) => stripToPortableJsonSchema(std.jsonSchema.input(options)),
         output: (options) => stripToPortableJsonSchema(std.jsonSchema.output(options)),
@@ -117,7 +124,7 @@ export function toPortableMcpSchema<Input, Output>(
   };
 }
 
-export const PreflightParamsSchema = z.object({
+export const PreflightParamsSchema = z.strictObject({
   platform: PlatformSchema.describe("Target platform for device automation."),
   device: z
     .string()
@@ -134,7 +141,7 @@ export const PreflightParamsSchema = z.object({
 });
 export type PreflightParams = z.infer<typeof PreflightParamsSchema>;
 
-export const LandingParamsSchema = z.object({
+export const LandingParamsSchema = z.strictObject({
   reason: LandingReasonSchema.describe(
     'Why the test session is ending: "completed" when the goal was achieved, or "blocked" when the goal could not be achieved.',
   ),
@@ -147,14 +154,14 @@ export const LandingParamsSchema = z.object({
 });
 export type LandingParams = z.infer<typeof LandingParamsSchema>;
 
-export const TeaGetApiReferenceParamsSchema = z.object({
+export const TeaGetApiReferenceParamsSchema = z.strictObject({
   platform: PlatformSchema.optional().describe(
     "Target platform for the API reference. Ignored when an active session exists; required when no session is active.",
   ),
 });
 export type TeaGetApiReferenceParams = z.infer<typeof TeaGetApiReferenceParamsSchema>;
 
-export const TeaRunCodeParamsSchema = z.object({
+export const TeaRunCodeParamsSchema = z.strictObject({
   code: z
     .string()
     .min(1)

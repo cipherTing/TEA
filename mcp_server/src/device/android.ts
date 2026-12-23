@@ -22,7 +22,7 @@ import {
 import { AndroidUserInputMonitor, type InputProcessSpawner } from "./android-input-monitor.js";
 import { HELPER_PKG, parseEpochMs } from "./android-logcat.js";
 import {
-  commandLineError,
+  androidActionError,
   hasAppListPermission,
   hasXiaomiAppListPermission,
   installedApps,
@@ -545,8 +545,12 @@ export class AndroidProvider implements DeviceProvider<AndroidConnection> {
       if (entry !== undefined) {
         const component = resolveExplicitEntryComponent(pkg, entry);
         await this.markActionBoundary(c);
-        const out = await this.adbShell(c.serial, `am start -W -n ${quoteShellArg(component)}`);
-        const err = commandLineError(out);
+        const out = await this.adbShell(
+          c.serial,
+          `am start -W -n ${quoteShellArg(component)}`,
+          true,
+        );
+        const err = androidActionError("start", out);
         if (err) throw new Error(`the device refused to start ${component}: ${err}`);
         return component;
       }
@@ -584,8 +588,12 @@ export class AndroidProvider implements DeviceProvider<AndroidConnection> {
       await this.markActionBoundary(c);
 
       if (component) {
-        const out = await this.adbShell(c.serial, `am start -W -n ${quoteShellArg(component)}`);
-        const err = commandLineError(out);
+        const out = await this.adbShell(
+          c.serial,
+          `am start -W -n ${quoteShellArg(component)}`,
+          true,
+        );
+        const err = androidActionError("start", out);
         if (err) throw new Error(`the device refused to start ${component}: ${err}`);
         return component;
       }
@@ -593,8 +601,9 @@ export class AndroidProvider implements DeviceProvider<AndroidConnection> {
       const out = await this.adbShell(
         c.serial,
         `monkey -p ${pkg} -c android.intent.category.LAUNCHER 1`,
+        true,
       );
-      const err = commandLineError(out);
+      const err = androidActionError("monkey", out);
       if (err) {
         throw new Error(`cannot open ${pkg}: ${err} (check the identifier with tea.listApps())`);
       }
@@ -614,8 +623,8 @@ export class AndroidProvider implements DeviceProvider<AndroidConnection> {
     }
     try {
       await this.markActionBoundary(c);
-      const out = await this.adbShell(c.serial, `am force-stop ${pkg}`);
-      const err = commandLineError(out);
+      const out = await this.adbShell(c.serial, `am force-stop ${pkg}`, true);
+      const err = androidActionError("stop", out);
       if (err) throw new Error(`cannot close ${pkg}: ${err}`);
     } catch (err) {
       if (err instanceof TeaError) throw err;
@@ -631,12 +640,13 @@ export class AndroidProvider implements DeviceProvider<AndroidConnection> {
       out = await this.adbShell(
         c.serial,
         `am start -W -a android.intent.action.VIEW -d ${quoteShellArg(url)}`,
+        true,
       );
     } catch (err) {
       if (err instanceof TeaError) throw err;
       throw TeaError.command(err instanceof Error ? err.message : String(err), { cause: err });
     }
-    const err = commandLineError(out);
+    const err = androidActionError("start", out);
     if (err) {
       throw TeaError.command(`the device refused to open ${url}: ${err}`);
     }
@@ -676,13 +686,18 @@ export class AndroidProvider implements DeviceProvider<AndroidConnection> {
   }
 
   private async setToken(serial: string, token: string): Promise<void> {
-    const out = await this.adbShell(
-      serial,
-      `am broadcast -n ${HELPER_PKG}/.helper.TokenReceiver -a dev.tea.androidhelper.SET_TOKEN --es token ${token}`,
-    );
-    const err = commandLineError(out);
-    if (err) {
-      throw new Error(`Failed to push helper token: ${err}`);
+    try {
+      const out = await this.adbShell(
+        serial,
+        `am broadcast -n ${HELPER_PKG}/.helper.TokenReceiver -a dev.tea.androidhelper.SET_TOKEN --es token ${token}`,
+        true,
+      );
+      const err = androidActionError("broadcast", out);
+      if (err) throw new Error(err);
+    } catch (err) {
+      if (isTimeoutOrCancelled(err)) throw err;
+      const message = err instanceof Error ? err.message : String(err);
+      throw new Error(`Failed to push helper token: ${message.replaceAll(token, "[redacted]")}`);
     }
   }
 
@@ -940,10 +955,13 @@ export class AndroidProvider implements DeviceProvider<AndroidConnection> {
         const getCmd = `cmd appops get --user current ${HELPER_PKG} ${XIAOMI_APP_LIST_OP}`;
         if (xiaomiAppListAllowed(await this.adbShell(c.serial, getCmd))) return;
 
-        await this.adbShell(
+        const result = await this.adbShell(
           c.serial,
           `cmd appops set --user current ${HELPER_PKG} ${XIAOMI_APP_LIST_OP} allow`,
+          true,
         );
+        const error = androidActionError("permission", result);
+        if (error) throw new Error(error);
         if (!xiaomiAppListAllowed(await this.adbShell(c.serial, getCmd))) {
           throw new Error(
             "The device did not apply the application-list permission to TEA Helper.",
@@ -965,12 +983,8 @@ export class AndroidProvider implements DeviceProvider<AndroidConnection> {
       let lastErr: string | null = null;
       for (const cmd of genericCmds) {
         try {
-          const out = await this.adbShell(c.serial, cmd);
-          const cmdErr =
-            commandLineError(out) ??
-            (/unknown operation|operation not allowed|permission denied/i.test(out)
-              ? out.trim()
-              : null);
+          const out = await this.adbShell(c.serial, cmd, true);
+          const cmdErr = androidActionError("permission", out);
           if (cmdErr) {
             lastErr = cmdErr;
           } else {
@@ -1042,19 +1056,30 @@ export class AndroidProvider implements DeviceProvider<AndroidConnection> {
     });
     return {
       success: res.success,
+      ...(res.exitCode !== undefined ? { exitCode: res.exitCode } : {}),
       stdout: typeof res.stdout === "string" ? res.stdout : res.stdout.toString("utf8"),
       stderr: res.stderr,
     };
   }
 
-  private async adbShell(serial: string, cmd: string): Promise<string> {
-    return this.adbShellWithTimeout(serial, cmd, 10);
+  private async adbShell(serial: string, cmd: string, diagnostics = false): Promise<string> {
+    return this.adbShellWithTimeout(serial, cmd, 10, diagnostics);
   }
 
-  async adbShellWithTimeout(serial: string, cmd: string, seconds: number): Promise<string> {
+  async adbShellWithTimeout(
+    serial: string,
+    cmd: string,
+    seconds: number,
+    diagnostics = false,
+  ): Promise<string> {
     const out = await this.adbCmdWithTimeout(["-s", serial, "shell", cmd], seconds);
-    if (!out.success) {
-      throw new Error(`Device command failed: ${out.stderr.trim()}`);
+    if (!out.success || diagnostics) {
+      const detail = [out.stderr.trim(), out.stdout.trim()].filter(Boolean).join("\n");
+      if (!out.success) {
+        const status = out.exitCode === undefined ? "" : ` (exit ${out.exitCode})`;
+        throw new Error(`Device command failed${status}: ${detail || "no diagnostic output"}`);
+      }
+      return detail;
     }
     return out.stdout;
   }

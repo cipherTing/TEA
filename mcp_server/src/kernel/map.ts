@@ -1,4 +1,3 @@
-import type { z } from "zod/v4";
 import {
   handleMapInspect,
   handleMapOverview,
@@ -7,12 +6,7 @@ import {
   type MapOverviewResult,
   type MapRouteResult,
 } from "../map/index.js";
-import {
-  MapInspectOptionsSchema,
-  MapOverviewOptionsSchema,
-  MapRouteOptionsSchema,
-} from "../map/params.js";
-import { formatZodError } from "../protocol/index.js";
+import type { RpcArgs } from "../protocol/method-specs.js";
 import type { TraceCallContext } from "./scope.js";
 import { type KernelContext, sanitizeTraceValue } from "./types.js";
 
@@ -51,24 +45,18 @@ function summarizeMapRoute(res: MapRouteResult): Record<string, unknown> {
   };
 }
 
-async function runMapQuery<TSchema extends z.ZodObject<z.ZodRawShape>, TResult>(
+async function runMapQuery<TOptions, TResult>(
   ctx: KernelContext,
   op: "map.overview" | "map.inspect" | "map.route",
-  schema: TSchema,
-  rawOpts: unknown,
-  runner: (parsed: z.infer<TSchema>) => Promise<TResult>,
+  options: TOptions,
+  runner: (parsed: TOptions) => Promise<TResult>,
   summarize: (result: TResult) => Record<string, unknown>,
   traceCtx?: TraceCallContext,
 ): Promise<TResult> {
-  const input = rawOpts ?? {};
-  const parsed = schema.strict().safeParse(input);
-  if (!parsed.success) {
-    throw ctx.invalidArg(op, formatZodError(input, parsed.error, op));
-  }
-  if (traceCtx) traceCtx.args = sanitizeTraceValue(parsed.data);
+  if (traceCtx) traceCtx.args = sanitizeTraceValue(options);
   let data: TResult;
   try {
-    data = await runner(parsed.data as z.infer<TSchema>);
+    data = await runner(options);
   } catch (err) {
     throw ctx.invalidArg(op, err instanceof Error ? err.message : String(err));
   }
@@ -78,14 +66,13 @@ async function runMapQuery<TSchema extends z.ZodObject<z.ZodRawShape>, TResult>(
 
 export function executeMapOverview(
   ctx: KernelContext,
-  rawOpts?: unknown,
+  [options = {}]: RpcArgs<"map.overview">,
   traceCtx?: TraceCallContext,
 ): Promise<MapOverviewResult> {
   return runMapQuery(
     ctx,
     "map.overview",
-    MapOverviewOptionsSchema,
-    rawOpts,
+    options,
     (parsed) => handleMapOverview(ctx.host.maps, parsed, ctx.host.mapContext()),
     summarizeMapOverview,
     traceCtx,
@@ -94,14 +81,13 @@ export function executeMapOverview(
 
 export function executeMapInspect(
   ctx: KernelContext,
-  rawOpts: unknown,
+  [options]: RpcArgs<"map.inspect">,
   traceCtx?: TraceCallContext,
 ): Promise<MapInspectResult> {
   return runMapQuery(
     ctx,
     "map.inspect",
-    MapInspectOptionsSchema,
-    rawOpts,
+    options,
     (parsed) => handleMapInspect(ctx.host.maps, parsed, ctx.host.mapContext()),
     summarizeMapInspect,
     traceCtx,
@@ -110,14 +96,13 @@ export function executeMapInspect(
 
 export function executeMapRoute(
   ctx: KernelContext,
-  rawOpts: unknown,
+  [options]: RpcArgs<"map.route">,
   traceCtx?: TraceCallContext,
 ): Promise<MapRouteResult> {
   return runMapQuery(
     ctx,
     "map.route",
-    MapRouteOptionsSchema,
-    rawOpts,
+    options,
     (parsed) => handleMapRoute(ctx.host.maps, parsed, ctx.host.mapContext()),
     summarizeMapRoute,
     traceCtx,

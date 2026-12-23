@@ -3,6 +3,7 @@ package dev.tea.androidhelper.helper
 import dev.tea.androidhelper.helper.protocol.ErrorCode
 import dev.tea.androidhelper.helper.protocol.HelperCommandException
 import dev.tea.androidhelper.helper.protocol.MatchMode
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -11,6 +12,28 @@ import org.junit.Assert.fail
 import org.junit.Test
 
 class AccessibilityActionsTest {
+
+    @Test
+    fun `tap duration preserves short and long presses`() {
+        for (ms in listOf(40L, 80L, 800L, 10_000L)) {
+            assertEquals(ms, AccessibilityActions.tapDurationMs(ms))
+        }
+    }
+
+    @Test
+    fun `ref retry caps sleep and never probes after the deadline`() = runBlocking {
+        var time = 0L
+        val delays = mutableListOf<Long>()
+        suspend fun wait(deadline: Long) = AccessibilityActions.awaitRefRetry(deadline, { time }) {
+            delays.add(it)
+            time += it * 1_000_000L
+        }
+        assertTrue(wait(125_000_000L))
+        assertFalse(wait(125_000_000L))
+        assertFalse(wait(125_000_000L))
+        assertEquals(listOf(100L, 25L), delays)
+        assertFalse(AccessibilityActions.awaitRefRetry(time + 200_000_000L, { time }) { time += 300_000_000L })
+    }
 
     private fun expectInvalidSelector(block: () -> Unit): HelperCommandException {
         try {

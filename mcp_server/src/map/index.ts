@@ -108,7 +108,7 @@ export async function handleMapOverview(
   const audit = p.includeAudit ? loaded.graph.auditCounts() : null;
   return {
     initialized: true,
-    project: loaded.graph.projectName,
+    project: loaded.graph.projectDirName,
     project_dir: `projects/${loaded.graph.projectDirName}`,
     ...(loaded.graph.appId ? { app_id: loaded.graph.appId } : {}),
     page_count: pageCount,
@@ -143,7 +143,7 @@ export async function handleMapInspect(
     p.kind ?? null,
   );
   return {
-    project: graph.projectName,
+    project: graph.projectDirName,
     ...(graph.appId ? { app_id: graph.appId } : {}),
     report,
   };
@@ -164,7 +164,7 @@ export async function handleMapRoute(
   );
   const res = graph.routeResult(p.from, p.to, p.maxHops ?? 6, p.alternatives ?? 1, p.exclude ?? []);
   return {
-    project: graph.projectName,
+    project: graph.projectDirName,
     ...res,
   };
 }

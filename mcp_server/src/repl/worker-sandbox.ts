@@ -1,3 +1,4 @@
+import { QUERY_SOURCE } from "./worker-query.js";
 import { WAIT_FOR_SOURCE } from "./worker-wait.js";
 
 /**
@@ -183,96 +184,7 @@ export const SANDBOX_BOOTSTRAP_SOURCE = String.raw`(function bootstrapTeaSandbox
     return result;
   }
 
-  function compileStringCriterion(key, raw, mode) {
-    if (typeof raw !== "string") throw new SandboxTypeError(key + " must be a string");
-    const needle = raw.trim();
-    if (!needle) throw new SandboxTypeError(key + " must be a non-empty string");
-    if (mode === "regex") {
-      let re;
-      try { re = new SandboxRegExp(needle, "is"); }
-      catch (err) { throw new SandboxTypeError(key + " is not a valid regex: " + String(err.message || err)); }
-      return (actual) => typeof actual === "string" && re.test(actual.trim());
-    }
-    const lowered = needle.toLowerCase();
-    return mode === "exact"
-      ? (actual) => typeof actual === "string" && actual.trim().toLowerCase() === lowered
-      : (actual) => typeof actual === "string" && actual.trim().toLowerCase().includes(lowered);
-  }
-
-  function compileMatcher(matcher) {
-    if (typeof matcher === "function") return matcher;
-    if (!matcher || typeof matcher !== "object" || isArray(matcher)) {
-      throw new SandboxTypeError("matcher must be a function or query object");
-    }
-    const unknown = objectKeys(matcher).filter((k) => !allowedQuerySet.has(k));
-    if (unknown.length > 0) {
-      throw new SandboxTypeError("Unknown query key(s): " + unknown.join(", ") + ". Allowed keys: " + ALLOWED_QUERY_KEYS.join(", "));
-    }
-    let mode = "contains";
-    if (matcher.matchMode !== undefined) {
-      if (typeof matcher.matchMode !== "string" || !allowedModeSet.has(matcher.matchMode)) {
-        throw new SandboxTypeError('matchMode must be "contains", "exact", or "regex"');
-      }
-      mode = matcher.matchMode;
-    }
-    const checks = [];
-    const fieldMap = [["matchText", "text"], ["matchLabel", "label"], ["matchType", "tag"], ["matchId", "id"]];
-    for (let i = 0; i < fieldMap.length; i += 1) {
-      const [qKey, nKey] = fieldMap[i];
-      if (matcher[qKey] !== undefined) {
-        const fn = compileStringCriterion(qKey, matcher[qKey], mode);
-        checks.push((n) => fn(n[nKey]));
-      }
-    }
-    if (matcher.visible !== undefined) {
-      if (typeof matcher.visible !== "boolean") throw new SandboxTypeError("visible must be a boolean");
-      const want = matcher.visible;
-      checks.push((n) => n.visible === want);
-    }
-    if (checks.length === 0) {
-      throw new SandboxTypeError("query object must include at least one of: matchText, matchLabel, matchType, matchId, visible");
-    }
-    return (node) => checks.every((c) => c(node));
-  }
-
-  function walkRoots(roots, matcher, mode) {
-    const pred = compileMatcher(matcher);
-    const matches = [];
-    for (let r = 0; r < roots.length; r += 1) {
-      const stack = [roots[r]];
-      while (stack.length > 0) {
-        const cur = stack.pop();
-        const hit = Boolean(pred(cur));
-        if (mode === "find" && hit) return cur;
-        if (mode === "every" && !hit) return false;
-        if (mode === "filter" && hit) matches.push(cur);
-        for (let i = cur.children.length - 1; i >= 0; i -= 1) stack.push(cur.children[i]);
-      }
-    }
-    if (mode === "every") return true;
-    return mode === "filter" ? matches : null;
-  }
-
-  function findByRef(roots, ref) {
-    if (typeof ref !== "string" || !ref.startsWith("@")) return null;
-    for (let r = 0; r < roots.length; r += 1) {
-      const stack = [roots[r]];
-      while (stack.length > 0) {
-        const cur = stack.pop();
-        if (cur.ref === ref) return cur;
-        for (let i = cur.children.length - 1; i >= 0; i -= 1) stack.push(cur.children[i]);
-      }
-    }
-    return null;
-  }
-
-  function attachQueryMethods(proto, getRoots) {
-    proto.find = function find(m) { return walkRoots(getRoots(this), m, "find"); };
-    proto.filter = function filter(m) { return walkRoots(getRoots(this), m, "filter"); };
-    proto.some = function some(m) { return walkRoots(getRoots(this), m, "find") !== null; };
-    proto.every = function every(m) { return walkRoots(getRoots(this), m, "every"); };
-    proto.byRef = function byRef(ref) { return findByRef(getRoots(this), ref); };
-  }
+  ${QUERY_SOURCE}
 
   function UiNode(dto, parent, win, owner) {
     // Children are wrapped recursively below. Cloning the whole subtree here
@@ -301,7 +213,11 @@ export const SANDBOX_BOOTSTRAP_SOURCE = String.raw`(function bootstrapTeaSandbox
     if (!ref) throw createSandboxError("Error", "[stale_element] Node has no usable reference.", "stale_element");
     return ref;
   }
+  function invalidArgument(message) {
+    return createSandboxError("TypeError", "[invalid_argument] " + message, "invalid_argument");
+  }
   def(UiNode.prototype, "click", async function click(options) {
+    if (arguments.length > 1) throw invalidArgument("Expected node.click(options?)");
     return rpcCall("click", [{ kind: "node", ref: requireNodeRef(this), options }]);
   }, false);
   objectDefineProperty(UiNode.prototype, "parent", {
@@ -313,6 +229,9 @@ export const SANDBOX_BOOTSTRAP_SOURCE = String.raw`(function bootstrapTeaSandbox
   attachQueryMethods(UiNode.prototype, (self) => [self]);
   objectDefineProperty(UiNode.prototype, "closest", {
     value: function closest(m) {
+      if (typeof m === "function" && !bridge.inQuery()) {
+        return bridge.query(() => closest.call(this, m));
+      }
       const pred = compileMatcher(m);
       for (let node = this; node !== null; node = weakMapGet.call(nodeLinks, node).parent) {
         if (pred(node)) return node;
@@ -397,14 +316,14 @@ export const SANDBOX_BOOTSTRAP_SOURCE = String.raw`(function bootstrapTeaSandbox
   ${WAIT_FOR_SOURCE}
 
   function rpcCall(method, args) {
-    if (selecting) throw new SandboxTypeError("waitFor callback must only query the snapshot");
+    if (bridge.inQuery()) throw new SandboxTypeError("Tree callbacks must only query the snapshot.");
     return new SandboxPromise((resolve, reject) => {
       if ((method === "scroll" || method === "swipe") && args[0] && typeof args[0] === "object") {
         // IPC drops inherited and non-enumerable fields. Only an omitted range
         // may turn into a full-screen gesture.
         const desc = objectGetOwnPropertyDescriptor(args[0], "within");
         if ("within" in args[0] && (!desc?.enumerable || !("value" in desc) || desc.value === undefined)) {
-          throw createSandboxError("TypeError", "[invalid_argument] Provide a valid within target or omit within.", "invalid_argument");
+          throw invalidArgument("Provide a valid within target or omit within.");
         }
         if (weakMapHas.call(nodeLinks, desc?.value)) {
           args[0] = { ...args[0], within: requireNodeRef(desc.value) };
@@ -432,7 +351,8 @@ export const SANDBOX_BOOTSTRAP_SOURCE = String.raw`(function bootstrapTeaSandbox
     });
   }
 
-  function click(point, options) {
+  async function click(point, options) {
+    if (arguments.length < 1 || arguments.length > 2) throw invalidArgument("Expected tea.click(point, options?)");
     return rpcCall("click", [{ kind: "point", point, options }]);
   }
 
@@ -468,6 +388,7 @@ export const SANDBOX_BOOTSTRAP_SOURCE = String.raw`(function bootstrapTeaSandbox
 
   function sandboxSetTimeout(fn, delay, ...args) {
     if (typeof fn !== "function") throw new SandboxTypeError("setTimeout requires a function callback.");
+    if (bridge.inQuery()) throw new SandboxTypeError("Tree callbacks cannot schedule timers.");
     const id = bridge.setTimer(fn, delay, args);
     if (id === null) throw new SandboxError("setTimeout cannot be called outside an active tea_run_code run.");
     return id;

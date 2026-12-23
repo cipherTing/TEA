@@ -304,22 +304,33 @@ export function validAppId(value: string): boolean {
   );
 }
 
-export function commandLineError(output: string): string | null {
-  const text = output.trim();
-  if (!text) return null;
-  const markers = [
-    "Error:",
-    "Error type",
-    "Exception",
-    "No activities found",
-    "monkey aborted",
-    "Monkey aborted",
-    "does not exist",
-    "Unable to resolve",
-  ];
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (markers.some((m) => line.includes(m))) return line;
+type AndroidAction = "start" | "stop" | "broadcast" | "monkey" | "permission";
+
+// Only parse diagnostic records. Intent echoes, component names and callback data
+// may contain arbitrary text, including "Error:" and "Exception".
+export function androidActionError(action: AndroidAction, output: string): string | null {
+  const lines = output.split(/\r?\n/).map((line) => line.trim());
+  const failure = lines.find(
+    (line) =>
+      /^(?:Error:|(?:[\w$.]+\.)?\w*Exception:|Permission (?:Denial|denied)\b)/i.test(line) ||
+      (action === "start" &&
+        /^(?:Error type \d+|Unable to resolve\b|Activity not started\b)/i.test(line)) ||
+      (action === "monkey" &&
+        /^(?:\*\*\s*)?(?:No activities found|Monkey aborted)\b/i.test(line)) ||
+      (action === "permission" && /^(?:Unknown operation|Operation not allowed)\b/i.test(line)),
+  );
+  if (failure || lines.some((line) => /^Exception occurred while executing\b/.test(line))) {
+    return lines
+      .filter((line) => line && !/^(?:Starting|Broadcasting): Intent\b/.test(line))
+      .join("\n");
+  }
+  if (action === "start") {
+    const status = lines.find((line) => /^Status:/i.test(line));
+    if (status && !/^Status:\s*ok$/i.test(status)) {
+      if (/^Status:\s*timeout$/i.test(status))
+        throw TeaError.timeout(`Activity launch wait timed out. ${status}`);
+      return status;
+    }
   }
   return null;
 }

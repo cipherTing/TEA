@@ -17,6 +17,7 @@ export interface AndroidPrepareResult extends PrepareResult<AndroidConnection> {
 
 export interface ExecResult {
   success: boolean;
+  exitCode?: number;
   stdout: string;
   stderr: string;
 }

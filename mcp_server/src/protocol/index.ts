@@ -1,4 +1,4 @@
-export { formatZodError, parseOrThrow } from "./format-error.js";
+export { formatZodError } from "./format-error.js";
 export {
   TEA_ALL_METHOD_NAMES,
   TEA_METHOD_NAMES,
@@ -8,29 +8,15 @@ export {
 } from "./method-specs.js";
 export {
   type ClickRequest,
-  ClickRequestSchema,
-  CloseAppArgsSchema,
-  DragOptionsSchema,
   DragTargetSchema,
   EXPOSED_PLATFORMS,
   type ExposedPlatform,
-  IsAccessibilityReadyArgsSchema,
   isIosPlatform,
-  ListAppsOptionsSchema,
-  OpenAppArgsSchema,
   OpenUrlArgsSchema,
   type OsFamily,
   type PressKey,
   PressKeyArgsSchema,
-  ScreenshotOptionsSchema,
-  ScrollOptionsSchema,
   SetClipboardArgsSchema,
-  SleepArgsSchema,
-  SwipeOptionsSchema,
   TARGET_PLATFORMS,
   type TargetPlatform,
-  TypeTextArgsSchema,
-  UiTreeOptionsSchema,
-  WaitForReadSchema,
-  WaitTransientOptionsSchema,
 } from "./schemas.js";

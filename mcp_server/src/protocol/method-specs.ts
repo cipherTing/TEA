@@ -1,21 +1,22 @@
-import type { z } from "zod/v4";
+import { z } from "zod/v4";
 import {
   MapInspectOptionsSchema,
   MapOverviewOptionsSchema,
   MapRouteOptionsSchema,
 } from "../map/params.js";
 import {
+  AppIdOnlyArgsSchema,
   ClickRequestSchema,
-  CloseAppArgsSchema,
   DragOptionsSchema,
+  DragTargetSchema,
   FastFindByImageArgsSchema,
+  IosTypeTextArgsSchema,
   IsAccessibilityReadyArgsSchema,
   ListAppsOptionsSchema,
   NoArgsSchema,
   OpenAppArgsSchema,
   OpenUrlArgsSchema,
   PressKeyArgsSchema,
-  ScreenshotOptionsSchema,
   ScrollOptionsSchema,
   SetClipboardArgsSchema,
   SleepArgsSchema,
@@ -41,6 +42,7 @@ export interface TeaMethodSpec<
   readonly traceType: MethodTraceType;
   readonly readOnlyTimeout: boolean;
   readonly argsSchema: TSchema;
+  readonly iosArgsSchema?: z.ZodType;
 }
 
 /**
@@ -63,7 +65,7 @@ export const TEA_METHOD_SPECS = [
     category: "excluded",
     traceType: "observe",
     readOnlyTimeout: true,
-    argsSchema: ListAppsOptionsSchema,
+    argsSchema: z.tuple([ListAppsOptionsSchema.optional()]),
   },
   {
     name: "openApp",
@@ -72,6 +74,7 @@ export const TEA_METHOD_SPECS = [
     traceType: "action",
     readOnlyTimeout: false,
     argsSchema: OpenAppArgsSchema,
+    iosArgsSchema: AppIdOnlyArgsSchema,
   },
   {
     name: "closeApp",
@@ -79,7 +82,7 @@ export const TEA_METHOD_SPECS = [
     category: "action",
     traceType: "action",
     readOnlyTimeout: false,
-    argsSchema: CloseAppArgsSchema,
+    argsSchema: AppIdOnlyArgsSchema,
   },
   {
     name: "openUrl",
@@ -104,7 +107,7 @@ export const TEA_METHOD_SPECS = [
     category: "call",
     traceType: "observe",
     readOnlyTimeout: true,
-    argsSchema: UiTreeOptionsSchema,
+    argsSchema: z.tuple([UiTreeOptionsSchema.optional()]),
   },
   {
     name: "waitFor",
@@ -112,7 +115,7 @@ export const TEA_METHOD_SPECS = [
     category: "call",
     traceType: "observe",
     readOnlyTimeout: true,
-    argsSchema: WaitForReadSchema,
+    argsSchema: z.tuple([WaitForReadSchema]),
   },
   {
     name: "screenshot",
@@ -120,7 +123,7 @@ export const TEA_METHOD_SPECS = [
     category: "call",
     traceType: "observe",
     readOnlyTimeout: true,
-    argsSchema: ScreenshotOptionsSchema,
+    argsSchema: NoArgsSchema,
   },
   {
     name: "click",
@@ -128,7 +131,7 @@ export const TEA_METHOD_SPECS = [
     category: "action",
     traceType: "action",
     readOnlyTimeout: false,
-    argsSchema: ClickRequestSchema,
+    argsSchema: z.tuple([ClickRequestSchema]),
   },
   {
     name: "typeText",
@@ -137,6 +140,7 @@ export const TEA_METHOD_SPECS = [
     traceType: "action",
     readOnlyTimeout: false,
     argsSchema: TypeTextArgsSchema,
+    iosArgsSchema: IosTypeTextArgsSchema,
   },
   {
     name: "setClipboard",
@@ -152,7 +156,7 @@ export const TEA_METHOD_SPECS = [
     category: "action",
     traceType: "action",
     readOnlyTimeout: false,
-    argsSchema: ScrollOptionsSchema,
+    argsSchema: z.tuple([ScrollOptionsSchema]),
   },
   {
     name: "swipe",
@@ -160,7 +164,7 @@ export const TEA_METHOD_SPECS = [
     category: "action",
     traceType: "action",
     readOnlyTimeout: false,
-    argsSchema: SwipeOptionsSchema,
+    argsSchema: z.tuple([SwipeOptionsSchema]),
   },
   {
     name: "drag",
@@ -168,7 +172,7 @@ export const TEA_METHOD_SPECS = [
     category: "action",
     traceType: "action",
     readOnlyTimeout: false,
-    argsSchema: DragOptionsSchema,
+    argsSchema: z.tuple([DragTargetSchema, DragTargetSchema, DragOptionsSchema.optional()]),
   },
   {
     name: "pressKey",
@@ -192,7 +196,7 @@ export const TEA_METHOD_SPECS = [
     category: "call",
     traceType: "observe",
     readOnlyTimeout: true,
-    argsSchema: WaitTransientOptionsSchema,
+    argsSchema: z.tuple([WaitTransientOptionsSchema]),
   },
   {
     name: "sleep",
@@ -208,7 +212,7 @@ export const TEA_METHOD_SPECS = [
     category: "excluded",
     traceType: "map",
     readOnlyTimeout: false,
-    argsSchema: MapOverviewOptionsSchema,
+    argsSchema: z.tuple([MapOverviewOptionsSchema.optional()]),
   },
   {
     name: "map.inspect",
@@ -216,7 +220,7 @@ export const TEA_METHOD_SPECS = [
     category: "excluded",
     traceType: "map",
     readOnlyTimeout: false,
-    argsSchema: MapInspectOptionsSchema,
+    argsSchema: z.tuple([MapInspectOptionsSchema]),
   },
   {
     name: "map.route",
@@ -224,7 +228,7 @@ export const TEA_METHOD_SPECS = [
     category: "excluded",
     traceType: "map",
     readOnlyTimeout: false,
-    argsSchema: MapRouteOptionsSchema,
+    argsSchema: z.tuple([MapRouteOptionsSchema]),
   },
 ] as const satisfies readonly TeaMethodSpec[];
 
@@ -276,3 +280,6 @@ function buildRpcSchemaMap(): RpcSchemaMap {
  * CI contract gates and dispatch can cross-verify complete protocol coverage.
  */
 export const TEA_RPC_SCHEMAS: Readonly<RpcSchemaMap> = Object.freeze(buildRpcSchemaMap());
+
+export type RpcArgs<K extends TeaMethodName> = z.output<RpcSchemaMap[K]>;
+export type RpcCall = { [K in TeaMethodName]: { name: K; args: RpcArgs<K> } }[TeaMethodName];

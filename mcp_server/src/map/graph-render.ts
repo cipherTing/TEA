@@ -341,10 +341,13 @@ function formatCandidateList(
   headerLines: readonly string[],
   nodes: readonly MapNode[],
   indices: readonly number[],
+  limit: number,
 ): string {
   if (indices.length === 0) return [...headerLines, "matches: 0"].join("\n");
-  const lines = [...headerLines, `candidates (${indices.length}):`];
-  indices.forEach((idx, i) => {
+  const visible = indices.slice(0, limit);
+  const suffix = indices.length > limit ? ", truncated" : "";
+  const lines = [...headerLines, `candidates (${visible.length}${suffix}):`];
+  visible.forEach((idx, i) => {
     lines.push(`${i + 1}. ${shortNodeLine(nodes, idx)}`);
   });
   return lines.join("\n").trimEnd();
@@ -361,16 +364,6 @@ export function renderInspect(
   limit = 10,
   kindArg: FeatureKind | null = null,
 ): string {
-  if (nodeArg !== null && (queryArg !== null || routeArg !== null || kindArg !== null)) {
-    throw new Error(
-      "node is mutually exclusive with query / route / kind; pass either node, or query / route / kind.",
-    );
-  }
-  if (routeArg !== null && kindArg !== null) {
-    throw new Error(
-      "route and kind are mutually exclusive; route filters pages and kind filters features.",
-    );
-  }
   const clampedDepth = Math.min(3, Math.max(0, depth));
   const clampedLimit = Math.min(50, Math.max(1, limit));
   const allowedEdges = new Set<MapEdgeType>(
@@ -380,7 +373,7 @@ export function renderInspect(
   if (queryArg !== null) {
     const trimmed = queryArg.trim();
     if (!trimmed) throw new Error("query cannot be empty.");
-    const ranked = searchNodes(data, trimmed, routeArg, kindArg, clampedLimit);
+    const ranked = searchNodes(data, trimmed, routeArg, kindArg, clampedLimit + 1);
     const first = ranked[0];
     if (ranked.length === 1 && first !== undefined && clampedDepth > 0) {
       return formatNeighborhood(
@@ -395,25 +388,25 @@ export function renderInspect(
     const header = [`query: ${trimmed}`];
     if (routeArg) header.push(`route: ${routeArg}`);
     if (kindArg) header.push(`kind: ${kindArg}`);
-    return formatCandidateList(header, data.nodes, ranked);
+    return formatCandidateList(header, data.nodes, ranked, clampedLimit);
   }
 
   if (routeArg !== null) {
     const matches: number[] = [];
-    for (let i = 0; i < data.nodes.length && matches.length < clampedLimit; i += 1) {
+    for (let i = 0; i < data.nodes.length && matches.length <= clampedLimit; i += 1) {
       const n = data.nodes[i];
       if (n?.group === "page" && n.route === routeArg) matches.push(i);
     }
-    return formatCandidateList([`route: ${routeArg}`], data.nodes, matches);
+    return formatCandidateList([`route: ${routeArg}`], data.nodes, matches, clampedLimit);
   }
 
   if (kindArg !== null) {
     const matches: number[] = [];
-    for (let i = 0; i < data.nodes.length && matches.length < clampedLimit; i += 1) {
+    for (let i = 0; i < data.nodes.length && matches.length <= clampedLimit; i += 1) {
       const n = data.nodes[i];
       if (n?.group === "feature" && n.featureKind === kindArg) matches.push(i);
     }
-    return formatCandidateList([`kind: ${kindArg}`], data.nodes, matches);
+    return formatCandidateList([`kind: ${kindArg}`], data.nodes, matches, clampedLimit);
   }
 
   if (nodeArg !== null) {

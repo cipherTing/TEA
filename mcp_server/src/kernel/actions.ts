@@ -1,42 +1,19 @@
-import { HOLD_MS, isIosPlatform } from "../device/types.js";
+import { isIosPlatform } from "../device/types.js";
 import { TeaError } from "../errors.js";
-import { PressKeySchema } from "../params.js";
-import {
-  type ClickRequest,
-  ClickRequestSchema,
-  PressKeyArgsSchema,
-  parseOrThrow,
-  SetClipboardArgsSchema,
-  TypeTextArgsSchema,
-} from "../protocol/index.js";
+import type { RpcArgs } from "../protocol/method-specs.js";
+import type { ClickRequest } from "../protocol/index.js";
 import type { Session } from "../session.js";
 import type { TraceCallContext } from "./scope.js";
 import { assertCoordRange, type KernelContext } from "./types.js";
-
-function parseArgOrThrow<T>(
-  ctx: KernelContext,
-  schema: {
-    safeParse: (
-      v: unknown,
-    ) => { success: true; data: T } | { success: false; error: import("zod/v4").ZodError };
-  },
-  raw: unknown,
-  opName: string,
-): T {
-  try {
-    return parseOrThrow(schema as import("zod/v4").ZodType<T>, raw, opName);
-  } catch (err) {
-    if (err instanceof TeaError) {
-      throw ctx.kernelError(err, opName);
-    }
-    throw err;
-  }
-}
 
 function throwIfCancelled(signal: AbortSignal | undefined, session: Session): void {
   if (signal?.aborted || session.closed) {
     throw TeaError.cancelled("Operation cancelled because the run or session ended.");
   }
+}
+
+function pressLabel(ms?: number): string {
+  return ms === undefined ? "" : `, durationMs=${ms}`;
 }
 
 async function dispatchCoordinateClick(
@@ -48,9 +25,8 @@ async function dispatchCoordinateClick(
   const unit = opts.unit;
   assertCoordRange(ctx, [x, y], unit, "click");
 
-  const longPress = opts.longPress ?? false;
   const resolvedDurationMs =
-    opts.durationMs !== undefined ? Math.round(opts.durationMs) : longPress ? HOLD_MS : undefined;
+    opts.durationMs !== undefined ? Math.round(opts.durationMs) : undefined;
 
   let expectedWidth =
     opts.expectedWidth === undefined ? session.geometry?.width : Math.round(opts.expectedWidth);
@@ -65,7 +41,7 @@ async function dispatchCoordinateClick(
   const rawDesc = opts.description;
   const description =
     rawDesc && rawDesc.trim().length > 0 ? rawDesc.trim() : `point (${coordText})`;
-  const label = `${longPress ? "longPress" : "click"}(${coordText})`;
+  const label = `click(${coordText}${pressLabel(resolvedDurationMs)})`;
 
   if (traceCtx) {
     traceCtx.args = {
@@ -107,27 +83,30 @@ async function dispatchCoordinateClick(
   );
 }
 
-export async function executeClick(ctx: KernelContext, raw: unknown, traceCtx?: TraceCallContext) {
+export async function executeClick(
+  ctx: KernelContext,
+  [request]: RpcArgs<"click">,
+  traceCtx?: TraceCallContext,
+) {
   const session = ctx.requireSession();
   ctx.markTouched();
-  const request = parseArgOrThrow(ctx, ClickRequestSchema, raw, "click");
   if (request.kind === "point") return dispatchCoordinateClick(ctx, session, request, traceCtx);
   const { ref, options: opts = {} } = request;
   if (!session.provider.capabilities().supportsElementRef) {
     throw ctx.invalidArg("click", `Element ref targeting is not supported on ${session.platform}.`);
   }
-  const longPress = opts.longPress ?? false;
   const timeoutMs = opts.timeoutMs ?? 0;
   const offset = opts.offset;
   const hasNonZeroOffset = offset !== undefined && (offset[0] !== 0 || offset[1] !== 0);
-  const op = longPress ? "long_press" : "click_element";
+  const durationMs = opts.durationMs === undefined ? undefined : Math.round(opts.durationMs);
+  const op = durationMs === undefined ? "click_element" : "long_press";
   const offsetPart = hasNonZeroOffset ? `, offset=[${offset[0]},${offset[1]}]` : "";
-  const label = `${longPress ? "longPress" : "click"}(${JSON.stringify(ref)}${offsetPart})`;
+  const label = `click(${JSON.stringify(ref)}${offsetPart}${pressLabel(durationMs)})`;
 
   if (traceCtx) {
     traceCtx.args = {
       ref,
-      longPress,
+      ...(durationMs !== undefined ? { durationMs } : {}),
       ...(opts.timeoutMs !== undefined ? { timeoutMs } : {}),
       ...(offset !== undefined ? { offset } : {}),
     };
@@ -148,7 +127,7 @@ export async function executeClick(ctx: KernelContext, raw: unknown, traceCtx?: 
           body: {
             ref,
             timeout_ms: timeoutMs,
-            ...(longPress ? { duration_ms: Math.round(opts.durationMs ?? HOLD_MS) } : {}),
+            ...(durationMs !== undefined ? { duration_ms: durationMs } : {}),
             ...(hasNonZeroOffset ? { offset_x: offset[0], offset_y: offset[1] } : {}),
           },
         },
@@ -162,15 +141,13 @@ export async function executeClick(ctx: KernelContext, raw: unknown, traceCtx?: 
 
 export async function executeTypeText(
   ctx: KernelContext,
-  rawText: unknown,
-  rawOpts?: unknown,
+  [text, opts]: RpcArgs<"typeText">,
   traceCtx?: TraceCallContext,
 ) {
   const session = ctx.requireSession();
   ctx.markTouched();
   const caps = session.provider.capabilities();
 
-  const [text, opts] = parseArgOrThrow(ctx, TypeTextArgsSchema, [rawText, rawOpts], "typeText");
   if (!caps.supportsInputAppend && opts?.append !== undefined) {
     throw ctx.invalidArg(
       "typeText",
@@ -213,13 +190,12 @@ export async function executeTypeText(
 
 export async function executeSetClipboard(
   ctx: KernelContext,
-  rawText: unknown,
+  [text]: RpcArgs<"setClipboard">,
   traceCtx?: TraceCallContext,
 ) {
   const session = ctx.requireSession();
   ctx.markTouched();
 
-  const [text] = parseArgOrThrow(ctx, SetClipboardArgsSchema, [rawText], "setClipboard");
   if (traceCtx) traceCtx.args = { text };
 
   const signal = ctx.activeScope?.signal;
@@ -242,27 +218,13 @@ export async function executeSetClipboard(
 
 export async function executePressKey(
   ctx: KernelContext,
-  rawKey: unknown,
-  rawOpts?: unknown,
+  [key, opts]: RpcArgs<"pressKey">,
   traceCtx?: TraceCallContext,
 ) {
   const session = ctx.requireSession();
   ctx.markTouched();
 
   const supportedKeys = session.provider.capabilities().supportedKeys;
-  const keyParsed = PressKeySchema.safeParse(rawKey);
-  if (!keyParsed.success) {
-    throw ctx.invalidArg(
-      "pressKey",
-      `pressKey: [0]: Invalid key ${JSON.stringify(rawKey)}; supported keys on ${session.platform}: ${supportedKeys.join(", ") || "(none)"}.`,
-    );
-  }
-  const [key, opts] = parseArgOrThrow(
-    ctx,
-    PressKeyArgsSchema,
-    [keyParsed.data, rawOpts],
-    "pressKey",
-  );
   const count = opts?.count ?? 1;
   const label = count > 1 ? `pressKey(${key}, count=${count})` : `pressKey(${key})`;
   if (traceCtx) traceCtx.args = { key, count };

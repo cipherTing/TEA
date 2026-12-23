@@ -6,11 +6,7 @@ import type {
   FastLocateTargetSpec,
   JevService,
 } from "./jev/service.js";
-import { formatZodError } from "./protocol/format-error.js";
-import {
-  FastFindByImageObjectSchema,
-  FastFindByImagePositionalArgsSchema,
-} from "./protocol/schemas.js";
+import type { RpcArgs } from "./protocol/method-specs.js";
 
 export interface VisionServicePort {
   getJevService(): JevService | Promise<JevService>;
@@ -74,32 +70,16 @@ export function extractVisualDragPoint(
   return { x: cx, y: cy };
 }
 
-function normalizeFastFindArgs(
-  rawArg1: unknown,
-  rawArg2: unknown,
-  rawArg3: unknown,
-): {
+function normalizeFastFindArgs(args: RpcArgs<"fastFindByImage">): {
   shotHandle: ScreenshotHandleLike;
   mode: "single" | "batch";
   targets: Record<string, FastLocateTargetSpec>;
 } {
-  const args: unknown[] = [rawArg1, rawArg2, rawArg3];
-  while (args.length > 0 && args[args.length - 1] === undefined) {
-    args.pop();
-  }
-
   const targets = Object.create(null) as Record<string, FastLocateTargetSpec>;
 
   // Positional form: (shot, target, opts?)
-  if (isScreenshotHandleValue(args[0])) {
-    const parsed = FastFindByImagePositionalArgsSchema.safeParse(args);
-    if (!parsed.success) {
-      throw TeaError.failure(
-        "invalid_argument",
-        formatZodError(args, parsed.error, "fastFindByImage"),
-      );
-    }
-    const [shotHandle, target, extra] = parsed.data;
+  if (args.length !== 1) {
+    const [shotHandle, target, extra] = args;
     targets.target = {
       target,
       ...(extra?.minPresenceProbability !== undefined
@@ -110,20 +90,7 @@ function normalizeFastFindArgs(
   }
 
   // Object form: ({ shot, target | targets, minPresenceProbability? })
-  if (args.length > 1) {
-    throw TeaError.failure(
-      "invalid_argument",
-      "fastFindByImage expects (shot, target, opts?) or ({ shot, target | targets, minPresenceProbability? }).",
-    );
-  }
-  const parsedObj = FastFindByImageObjectSchema.safeParse(args[0]);
-  if (!parsedObj.success) {
-    throw TeaError.failure(
-      "invalid_argument",
-      formatZodError(args[0], parsedObj.error, "fastFindByImage"),
-    );
-  }
-  const obj = parsedObj.data;
+  const obj = args[0];
   const defaultMinProb = obj.minPresenceProbability;
   if ("target" in obj) {
     targets.target = {
@@ -152,19 +119,19 @@ function normalizeFastFindArgs(
 
 export async function executeFastFindByImage(
   port: VisionServicePort,
-  rawArg1: unknown,
-  rawArg2: unknown,
-  rawArg3: unknown,
+  args: RpcArgs<"fastFindByImage">,
   resolveHandle: (handle: ScreenshotHandleLike) => Promise<ResolvedShotInput>,
   signal?: AbortSignal,
 ): Promise<{
   output: FastFindResult | FastLocateBatchOutput;
   meta: FastFindExecutionMetadata;
 }> {
-  const svc = await port.getJevService();
-  const { shotHandle, mode, targets } = normalizeFastFindArgs(rawArg1, rawArg2, rawArg3);
+  const { shotHandle, mode, targets } = normalizeFastFindArgs(args);
 
   const resolved = await resolveHandle(shotHandle);
+  if (signal?.aborted) throw TeaError.cancelled("Vision request cancelled.");
+  const svc = await port.getJevService();
+  if (signal?.aborted) throw TeaError.cancelled("Vision request cancelled.");
   const batchOut = await svc.locate(
     {
       shot: {

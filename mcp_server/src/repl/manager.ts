@@ -1,9 +1,9 @@
 import type { ChildProcess } from "node:child_process";
 import { isAbortLikeError, raceWithAbort } from "../abort.js";
 import { TeaError } from "../errors.js";
-import type { KernelRunScope } from "../kernel.js";
+import type { KernelRunScope, TeaKernel } from "../kernel.js";
 import type { ToolCallResult } from "../reply.js";
-import type { Session } from "../session.js";
+import type { SessionManager } from "../session.js";
 import { normalizeWorkerPlatform } from "./ipc-protocol.js";
 import {
   buildRunResponse,
@@ -17,12 +17,7 @@ import {
   type StreamedOutputRecord,
 } from "./response-builder.js";
 import { TranspileError, transpileUserCodeAsync } from "./transpile.js";
-import {
-  type ReplKernelPort,
-  ReplWorkerClient,
-  type WorkerImageRef,
-  type WorkerRunResult,
-} from "./worker-client.js";
+import { ReplWorkerClient, type WorkerImageRef, type WorkerRunResult } from "./worker-client.js";
 
 export { formatSystemReminder } from "./response-builder.js";
 
@@ -32,26 +27,11 @@ export interface RunCodeRequest {
   timeoutMs?: number;
 }
 
-/** Narrow capability port supplied by `TeaServer` (eliminates circular `server.ts` imports). */
-export interface ReplHostPort {
-  readonly sessions: {
-    getActive(): Session | null;
-  };
-}
-
-export interface ReplManagerKernelPort extends ReplKernelPort {
-  beginRun(
-    runCodeId: number | null,
-    externalSignal?: AbortSignal,
-    runDeadlineHostMs?: number | null,
-  ): KernelRunScope;
-  endRun(scope: KernelRunScope): void;
-  finalizeRun(
-    scope: KernelRunScope,
-    opts?: { timedOut?: boolean; cancelled?: boolean; timeoutMs?: number },
-  ): Promise<void>;
-  flushInFlightAsAborted(scope: KernelRunScope, errorCode?: string, errorMsg?: string): void;
-}
+type ReplHostPort = { sessions: Pick<SessionManager, "getActive" | "transitioning"> };
+type ReplManagerKernelPort = Pick<
+  TeaKernel,
+  "invoke" | "beginRun" | "endRun" | "finalizeRun" | "flushInFlightAsAborted"
+>;
 
 interface ActiveRunEntry {
   runId: number;
@@ -129,7 +109,30 @@ export class ReplManager {
     return this.state.kind === "disposed";
   }
 
-  async runCode(req: RunCodeRequest, signal?: AbortSignal): Promise<ToolCallResult> {
+  async interruptActiveRun(signal?: AbortSignal): Promise<void> {
+    // Keep idle bindings until landing succeeds. A cancelled landing can resume them.
+    if (this.state.kind === "running") await this.reset(signal);
+  }
+
+  private changingSession(): boolean {
+    return !!this.host.sessions.transitioning || this.state.kind === "resetting";
+  }
+
+  async runCode(
+    req: RunCodeRequest,
+    signal?: AbortSignal,
+    prepare?: () => Promise<void>,
+  ): Promise<ToolCallResult> {
+    if (this.changingSession())
+      return cancelledRunResult(
+        "Session transition in progress. Wait for preflight or landing to finish.",
+      );
+    const generation = this.resetGeneration;
+    const owner = this.host.sessions.getActive();
+    const current = () =>
+      generation === this.resetGeneration &&
+      owner === this.host.sessions.getActive() &&
+      !this.changingSession();
     if (this.isDisposed()) {
       return cancelledRunResult(`REPL shut down before execution started (${req.description}).`);
     }
@@ -138,17 +141,14 @@ export class ReplManager {
         `tea_run_code cancelled before execution started (${req.description}).`,
       );
     }
+    if (prepare) await prepare();
+    if (!current()) return cancelledRunResult("Session changed before execution.");
     let startedExecution = false;
-    const run = this.runChain.then(
-      () => {
-        startedExecution = true;
-        return this.executeSerialized(req, signal);
-      },
-      () => {
-        startedExecution = true;
-        return this.executeSerialized(req, signal);
-      },
-    );
+    const run = this.runChain.then(() => {
+      if (!current()) return cancelledRunResult("Session changed while queued.");
+      startedExecution = true;
+      return this.executeSerialized(req, current, signal);
+    });
     this.runChain = run.catch(() => undefined);
     return raceQueuedRun(run, signal, () => startedExecution, req.description);
   }
@@ -229,38 +229,22 @@ export class ReplManager {
     await this.worker.killWorker();
   }
 
-  private async waitForTransitionGate(description: string, signal?: AbortSignal): Promise<void> {
-    while (this.state.kind === "resetting" || this.state.kind === "aborting") {
-      const pending: Promise<unknown> =
-        this.state.kind === "resetting" ? this.state.promise : this.state.cleanup;
-      await raceWithAbort(
-        pending.then(
-          () => undefined,
-          () => undefined,
-        ),
-        signal,
-        () =>
-          TeaError.cancelled(
-            `tea_run_code cancelled while waiting for REPL state transition (${description}).`,
-          ),
-      );
-    }
-  }
-
   private async executeSerialized(
     req: RunCodeRequest,
+    current: () => boolean,
     signal?: AbortSignal,
   ): Promise<ToolCallResult> {
     if (this.isDisposed()) {
       return cancelledRunResult(`REPL shut down before execution started (${req.description}).`);
     }
-    try {
-      await this.waitForTransitionGate(req.description, signal);
-    } catch (err) {
-      return cancelledRunResult(err instanceof Error ? err.message : String(err));
-    }
-    if (this.isDisposed()) {
-      return cancelledRunResult(`REPL shut down before execution started (${req.description}).`);
+    if (this.state.kind === "aborting") {
+      try {
+        await raceWithAbort(this.state.cleanup, signal, () =>
+          TeaError.cancelled("Run cancelled during cleanup."),
+        );
+      } catch (err) {
+        return cancelledRunResult(err instanceof Error ? err.message : String(err));
+      }
     }
     if (signal?.aborted) {
       return cancelledRunResult(
@@ -268,6 +252,7 @@ export class ReplManager {
       );
     }
 
+    if (!current()) return cancelledRunResult("Session changed while queued.");
     const startedAt = Date.now();
     const timeoutMs = normalizeRunTimeoutMs(req.timeoutMs);
     const priorStateCleared = this.stateClearedSinceLastRun;
@@ -289,6 +274,7 @@ export class ReplManager {
     let compiledJs: string;
     try {
       compiledJs = await transpileUserCodeAsync(req.code);
+      if (!current()) throw TeaError.cancelled("Session changed during compilation.");
     } catch (err) {
       const msg = err instanceof TranspileError || err instanceof Error ? err.message : String(err);
       const { result, reminders } = buildTranspileErrorResult(
@@ -336,7 +322,7 @@ export class ReplManager {
         throw err;
       };
 
-      if (this.resetGeneration !== myGen || this.state.kind !== "idle") {
+      if (!current() || this.state.kind !== "idle") {
         await abortPreDispatch(
           TeaError.cancelled(`REPL execution was aborted by REPL reset (${req.description}).`),
           false,
@@ -443,10 +429,16 @@ export class ReplManager {
       await this.kernel.finalizeRun(scope, {
         cancelled: Boolean(signal?.aborted) || scope.isCancelled(),
       });
+      // The worker can return before outstanding device calls have drained.
+      const interrupted = !current();
       const formattedError =
-        !result.ok && result.error ? formatWorkerError(result.error) : undefined;
+        !result.ok && result.error
+          ? formatWorkerError(result.error)
+          : interrupted
+            ? "Session changed while finishing device operations."
+            : undefined;
       return await buildRunResponse({
-        ok: result.ok,
+        ok: result.ok && !interrupted,
         formattedError,
         scope,
         outputs: streamedOutputs,

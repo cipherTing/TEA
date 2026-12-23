@@ -564,7 +564,7 @@ describe("4-tool surface contract, platform neutrality, API reference, and live 
       expect(ref).toContain("tea.setClipboard(");
       expect(ref).toContain("Paste");
       expect(ref).not.toContain("粘贴");
-      expect(ref).toContain("longPress: true");
+      expect(ref).toContain("durationMs: 800");
       expect(ref).toContain("app: string | null; tree: string");
       expect(ref).toContain("[window id=w... type=<app|system|...>");
       expect(ref).toContain("windows?: string[]");
@@ -1285,7 +1285,7 @@ describe("4-tool surface contract, platform neutrality, API reference, and live 
         expect(run1?.result?.structuredContent).toBeUndefined();
         const run1Text = run1?.result?.content?.[0]?.text ?? "";
         expect(run1Text).toMatch(/^status: ok \(\d+\.\ds\)\n\ntimeline:/);
-        expect(run1Text).toContain("DemoE2E");
+        expect(run1Text).toContain("demo-android");
         expect(run1Text).toContain("hasV23Methods: true");
 
         const run2 = responses.find((m) => m.id === 5) as {
@@ -1452,7 +1452,7 @@ describe("4-tool surface contract, platform neutrality, API reference, and live 
           expect(offlineMapRes.isError).not.toBe(true);
           expect(offlineMapRes.structuredContent).toBeUndefined();
           expect(tea.clientRoot).toBe(tmp);
-          expect((offlineMapRes.content[0] as { text?: string })?.text).toContain("RootDemo");
+          expect((offlineMapRes.content[0] as { text?: string })?.text).toContain("rootdemo-android");
 
           // 4. Interleaved text + image content blocks pass through McpServer without structuredContent
           const preRes = await conn.client.callTool({
@@ -1558,7 +1558,7 @@ describe("4-tool surface contract, platform neutrality, API reference, and live 
           });
           expect(runRes.isError).not.toBe(true);
           expect(runRes.structuredContent).toBeUndefined();
-          expect((runRes.content[0] as { text?: string })?.text).toContain("ModernE2E");
+          expect((runRes.content[0] as { text?: string })?.text).toContain("modern-android");
 
           const invalidRes = await client.callTool({
             name: "tea_run_code",
@@ -1788,7 +1788,7 @@ describe("4-tool surface contract, platform neutrality, API reference, and live 
           expect(run1.isError).not.toBe(true);
           expect(singleRootCalls).toBe(1);
           expect(tea1.clientRoot).toBe(tmp);
-          expect((run1.content[0] as { text?: string })?.text).toContain("ScopeDemo");
+          expect((run1.content[0] as { text?: string })?.text).toContain("scopedemo-android");
 
           const run2 = await conn1.client.callTool({
             name: "tea_run_code",
@@ -1926,7 +1926,7 @@ describe("4-tool surface contract, platform neutrality, API reference, and live 
           expect(retryRes.isError).not.toBe(true);
           expect(abortRetryCalls).toBe(2);
           expect(teaAbort.clientRoot).toBe(tmp);
-          expect((retryRes.content[0] as { text?: string })?.text).toContain("ScopeDemo");
+          expect((retryRes.content[0] as { text?: string })?.text).toContain("scopedemo-android");
 
           await connAbort.client.callTool({
             name: "tea_run_code",

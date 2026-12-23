@@ -1,6 +1,5 @@
 import type { z } from "zod/v4";
 import { isPlainObject } from "../abort.js";
-import { TeaError } from "../errors.js";
 
 type AnyIssue = z.core.$ZodIssue;
 
@@ -192,20 +191,4 @@ export function formatZodError(input: unknown, error: z.ZodError, opLabel?: stri
   }
   const summary = deduped.slice(0, 4).join("; ");
   return opLabel ? `${opLabel}: ${summary}` : summary;
-}
-
-/**
- * Format runtime argument errors consistently for all methods.
- */
-export function parseOrThrow<T extends z.ZodType>(
-  schema: T,
-  input: unknown,
-  opLabel: string,
-): z.infer<T> {
-  const res = schema.safeParse(input);
-  if (!res.success) {
-    const message = formatZodError(input, res.error, opLabel);
-    throw TeaError.failure("invalid_argument", message);
-  }
-  return res.data;
 }

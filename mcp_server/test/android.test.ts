@@ -546,6 +546,29 @@ describe("Android adapter parsers and guards", () => {
     expect(boundarySpy).toHaveBeenCalledTimes(2);
   });
 
+  it("uses the start result and both streams without probing or retrying URLs", async () => {
+    const provider = new AndroidProvider("adb");
+    vi.spyOn(provider as unknown as {markActionBoundary:()=>Promise<void>}, "markActionBoundary").mockResolvedValue(undefined);
+    const cmd = vi.spyOn(provider, "adbCmdWithTimeout");
+    const conn = {serial:"test"} as Parameters<typeof provider.openUrl>[0];
+    const url = "example://Exception/Error:denied";
+    const open = () => provider.openUrl(conn, url);
+    cmd.mockResolvedValueOnce({success:true,stdout:`Starting: Intent { dat=${url} }\nStatus: ok`,stderr:"Warning: Activity not started, intent has been delivered"});
+    await expect(open()).resolves.toBe(url);
+    cmd.mockResolvedValueOnce({success:false,exitCode:1,stdout:"Error: unable to resolve Intent",stderr:""});
+    await expect(open()).rejects.toThrow(/exit 1.*unable to resolve Intent/);
+    cmd.mockResolvedValueOnce({success:true,stdout:"Starting: Intent",stderr:"java.lang.SecurityException: Permission Denial"});
+    await expect(open()).rejects.toThrow(/Permission Denial/);
+    cmd.mockResolvedValueOnce({success:true,stdout:"Status: timeout\nComplete",stderr:""});
+    await expect(open()).rejects.toMatchObject({kind:"timeout"});
+    cmd.mockResolvedValueOnce({success:false,stdout:"detail",stderr:"denied"});
+    await expect(open()).rejects.toThrow(/denied\ndetail/);
+    cmd.mockResolvedValueOnce({success:false,stdout:"",stderr:""});
+    await expect(open()).rejects.toThrow(/no diagnostic output/);
+    expect(cmd).toHaveBeenCalledTimes(6);
+    for (const [args] of cmd.mock.calls) expect(args.at(-1)).toMatch(/^am start -W /);
+  });
+
   it("perform_propagates_set_text_rejected_without_adb_fallback", async () => {
     const provider = new AndroidProvider("adb");
     const conn33: AndroidConnection = { serial: "S33", token: "T", port: 41888, sdkInt: 33 };
@@ -1026,7 +1049,7 @@ describe("Android adapter parsers and guards", () => {
     }
   });
 
-  it("setToken accepts result=0 / empty output and throws on commandLineError", async () => {
+  it("setToken accepts result=0 / empty output and reports broadcast diagnostics", async () => {
     const provider = new AndroidProvider("adb");
     const setToken = (
       provider as unknown as { setToken: (serial: string, token: string) => Promise<void> }

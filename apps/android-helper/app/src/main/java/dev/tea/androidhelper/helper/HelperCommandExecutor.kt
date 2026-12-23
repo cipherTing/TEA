@@ -122,7 +122,7 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
             ref = command.ref,
             timeoutMs = command.timeoutMs,
         )
-        val duration = (command.durationMs ?: 700L).coerceIn(200L, 10_000L)
+        val duration = AccessibilityActions.tapDurationMs(command.durationMs ?: 700L)
         return try {
             val (x, y) = AccessibilityActions.click(
                 service = service,
@@ -133,7 +133,7 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
                 onBeforeDispatch = { service.markActionBoundary() },
             )
             SimpleResponse(
-                detail = "long-pressed $targetDesc at ${x.toInt()},${y.toInt()} for ${duration}ms",
+                detail = "pressed $targetDesc at ${x.toInt()},${y.toInt()} for ${duration}ms",
             )
         } finally {
             selected.dispose()
@@ -220,7 +220,10 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
                 "$label (hold-end)",
             )
         }
-        return SimpleResponse(detail = label)
+        return SimpleResponse(
+            detail = label,
+            warning = if (segmentHoldEnd == null) "Gesture has no movement and may trigger a click." else null,
+        )
     }
 
     private fun setText(command: HelperCommand.SetText): CommandResult {

@@ -1,7 +1,8 @@
 import { isIosPlatform } from "../device/types.js";
 import { TeaError } from "../errors.js";
 import { errorDetail } from "../failure.js";
-import { getMethodSpec } from "../protocol/method-specs.js";
+import { formatZodError } from "../protocol/format-error.js";
+import { getMethodSpec, type RpcCall } from "../protocol/method-specs.js";
 import type { Session } from "../session.js";
 import { executeClick, executePressKey, executeSetClipboard, executeTypeText } from "./actions.js";
 import {
@@ -81,6 +82,8 @@ export class TeaKernel implements KernelContext {
 
   endRun(scope: KernelRunScope): void {
     scope.ended = true;
+    if (scope.inFlightCalls.size)
+      scope.abort(TeaError.cancelled("Run finished with pending operations."));
     if (this.activeScope === scope) {
       this.activeScope = null;
     }
@@ -122,6 +125,18 @@ export class TeaKernel implements KernelContext {
     return this.kernelError(TeaError.failure("invalid_argument", message), opName);
   }
 
+  private assertDispatchable(session: Session | null, scope = this.activeScope): void {
+    const { sessions } = this.host;
+    if (
+      sessions.transitioning ||
+      session !== sessions.getActive() ||
+      scope?.ended ||
+      scope?.isCancelled()
+    ) {
+      throw TeaError.cancelled("Run or session is no longer active.");
+    }
+  }
+
   serializeSession<T>(
     session: Session,
     fn: () => Promise<T>,
@@ -129,7 +144,10 @@ export class TeaKernel implements KernelContext {
     signal = this.activeScope?.signal,
   ): Promise<T> {
     const enqueuedAt = Date.now();
+    const scope = this.activeScope;
     return session.serialize(() => {
+      // Pending RPCs may outlive the worker's reply. Check again at the device queue.
+      this.assertDispatchable(session, scope);
       const execStarted = Date.now();
       if (traceCtx && traceCtx.execStartedAtMs === undefined) {
         traceCtx.execStartedAtMs = execStarted;
@@ -193,6 +211,7 @@ export class TeaKernel implements KernelContext {
     targetHint?: string,
     traceCtx?: TraceCallContext,
   ): Promise<ActionResult> {
+    this.assertDispatchable(session);
     if (traceCtx) traceCtx.actionLabel = actionLabel;
 
     return this.wrapDeviceCall(
@@ -315,9 +334,7 @@ export class TeaKernel implements KernelContext {
     traceCtxOverride?: TraceCallContext,
   ): Promise<unknown> {
     const scope = this.activeScope;
-    if (scope && (scope.ended || scope.isCancelled())) {
-      throw TeaError.cancelled("Run already aborted.");
-    }
+    if (scope) this.assertDispatchable(scope.session, scope);
     const spec = getMethodSpec(method);
     const started = Date.now();
     const orderSeq = scope ? scope.allocateOrderSeq() : 0;
@@ -399,51 +416,83 @@ export class TeaKernel implements KernelContext {
     if (!spec) {
       throw new Error(`Unknown tea method: ${method}`);
     }
-    switch (spec.name) {
+    const schema =
+      "iosArgsSchema" in spec && isIosPlatform(this.host.sessions.getActive()?.platform)
+        ? spec.iosArgsSchema
+        : spec.argsSchema;
+    const parsed = schema.safeParse(args);
+    if (!parsed.success) {
+      const issues = parsed.error.issues;
+      if (method === "pressKey" && issues.some((i) => i.path[0] === 0)) {
+        const session = this.host.sessions.getActive();
+        if (session) {
+          const keys = session.provider.capabilities().supportedKeys;
+          throw this.invalidArg(
+            method,
+            `Invalid key ${JSON.stringify(args[0])}. Supported keys on ${session.platform}: ${keys.join(", ") || "(none)"}.`,
+          );
+        }
+      }
+      const detail = formatZodError(args, parsed.error, method);
+      if (
+        method === "waitTransient" &&
+        issues.every(
+          (i) =>
+            (i.path[1] === "matchText" || i.path[1] === "matchMode") &&
+            (i.code === "custom" || i.code === "invalid_value") &&
+            typeof (args[0] as Record<string, unknown>)[i.path[1]] === "string",
+        )
+      )
+        throw TeaError.failure("invalid_selector", detail);
+      throw this.invalidArg(method, detail);
+    }
+    // The selected registry entry determines both the discriminant and its tuple.
+    const call = { name: spec.name, args: parsed.data } as RpcCall;
+    switch (call.name) {
       case "getCapabilities":
         return executeGetCapabilities(this, traceCtx);
       case "listApps":
-        return executeListApps(this, args[0], traceCtx);
+        return executeListApps(this, call.args, traceCtx);
       case "openApp":
-        return executeOpenApp(this, args[0], args[1], traceCtx);
+        return executeOpenApp(this, call.args, traceCtx);
       case "closeApp":
-        return executeCloseApp(this, args[0], traceCtx);
+        return executeCloseApp(this, call.args, traceCtx);
       case "openUrl":
-        return executeOpenUrl(this, args[0], traceCtx);
+        return executeOpenUrl(this, call.args, traceCtx);
       case "isAccessibilityReady":
-        return executeIsAccessibilityReady(this, args, traceCtx);
+        return executeIsAccessibilityReady(this, call.args, traceCtx);
       case "uiTree":
-        return executeUiTree(this, args[0], traceCtx);
+        return executeUiTree(this, call.args, traceCtx);
       case "waitFor":
-        return executeWaitForRead(this, args[0], traceCtx);
+        return executeWaitForRead(this, call.args, traceCtx);
       case "screenshot":
-        return executeScreenshot(this, args[0], traceCtx);
+        return executeScreenshot(this, traceCtx);
       case "click":
-        return executeClick(this, args[0], traceCtx);
+        return executeClick(this, call.args, traceCtx);
       case "typeText":
-        return executeTypeText(this, args[0], args[1], traceCtx);
+        return executeTypeText(this, call.args, traceCtx);
       case "setClipboard":
-        return executeSetClipboard(this, args[0], traceCtx);
+        return executeSetClipboard(this, call.args, traceCtx);
       case "scroll":
-        return executeDirectionalOrExplicitGesture(this, "scroll", args[0], traceCtx);
+        return executeDirectionalOrExplicitGesture(this, "scroll", call.args, traceCtx);
       case "swipe":
-        return executeDirectionalOrExplicitGesture(this, "swipe", args[0], traceCtx);
+        return executeDirectionalOrExplicitGesture(this, "swipe", call.args, traceCtx);
       case "drag":
-        return executeDrag(this, args[0], args[1], args[2], traceCtx);
+        return executeDrag(this, call.args, traceCtx);
       case "pressKey":
-        return executePressKey(this, args[0], args[1], traceCtx);
+        return executePressKey(this, call.args, traceCtx);
       case "fastFindByImage":
-        return executeFastFindByImage(this, args[0], args[1], args[2], traceCtx);
+        return executeFastFindByImage(this, call.args, traceCtx);
       case "waitTransient":
-        return executeWaitTransient(this, args[0], traceCtx);
+        return executeWaitTransient(this, call.args, traceCtx);
       case "sleep":
-        return executeSleep(this, args[0], traceCtx);
+        return executeSleep(this, call.args, traceCtx);
       case "map.overview":
-        return executeMapOverview(this, args[0], traceCtx);
+        return executeMapOverview(this, call.args, traceCtx);
       case "map.inspect":
-        return executeMapInspect(this, args[0], traceCtx);
+        return executeMapInspect(this, call.args, traceCtx);
       case "map.route":
-        return executeMapRoute(this, args[0], traceCtx);
+        return executeMapRoute(this, call.args, traceCtx);
     }
   }
 

@@ -210,6 +210,15 @@ function narrowByPlatform(matches: readonly string[], activePlatform?: string | 
   return exact.length > 0 ? exact : compatible;
 }
 
+function requireCompatibleProject(dir: string, activePlatform?: string | null): string {
+  if (!narrowByPlatform([dir], activePlatform).length) {
+    throw new Error(
+      `Project ${path.basename(dir)} does not match the active platform ${activePlatform}. Pass its directory name to select it explicitly.`,
+    );
+  }
+  return dir;
+}
+
 async function verifyInsideWorkspace(workspaceRoot: string, projectDir: string): Promise<string> {
   const canonical = await realpath(projectDir);
   if (canonical !== workspaceRoot && !canonical.startsWith(`${workspaceRoot}${path.sep}`)) {
@@ -616,6 +625,8 @@ export class MapCache {
           appMatches.push(dir);
         }
       }
+      if (appMatches.length === 1 && appMatches[0])
+        requireCompatibleProject(appMatches[0], activePlatform);
       const narrowed = narrowByPlatform(appMatches, activePlatform);
       if (narrowed.length === 1 && narrowed[0] !== undefined) {
         return verifyInsideWorkspace(workspaceRoot, narrowed[0]);
@@ -638,7 +649,10 @@ export class MapCache {
     }
 
     if (candidates.length === 1 && candidates[0] !== undefined) {
-      return verifyInsideWorkspace(workspaceRoot, candidates[0]);
+      return verifyInsideWorkspace(
+        workspaceRoot,
+        requireCompatibleProject(candidates[0], activePlatform),
+      );
     }
     if (candidates.length === 0) {
       throw new Error(`no project directories found under ${workspaceRoot}/projects/.`);
@@ -669,7 +683,10 @@ export class MapCache {
         return {
           kind: "graph",
           graph: await this.loadProjectDir(
-            await verifyInsideWorkspace(workspaceRoot, candidates[0]),
+            await verifyInsideWorkspace(
+              workspaceRoot,
+              requireCompatibleProject(candidates[0], activePlatform),
+            ),
           ),
         };
       }

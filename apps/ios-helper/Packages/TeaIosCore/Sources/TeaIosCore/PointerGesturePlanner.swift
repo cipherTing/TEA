@@ -31,6 +31,10 @@ public struct PlannedSwipe: Equatable, Sendable {
     public let y2: Int
     public let holdEnd: Bool
     public let holdStartMs: Int
+
+    public var warning: String? {
+        plan.endPt == nil ? "Gesture has no movement and may trigger a click." : nil
+    }
 }
 
 /// Pure-Swift gesture validator and portrait-space pointer timeline planner.
@@ -49,6 +53,10 @@ public enum PointerGesturePlanner {
     /// 180ms end-of-drag hold for `scroll` (`hold_end: true`) so `UIPanGestureRecognizer`
     /// terminal velocity drops to zero and `UIScrollView` does not coast or swallow the next tap.
     public static let defaultScrollEndHoldSec: Double = 0.18
+
+    public static func clickDurationMs(_ requested: Int) -> Int {
+        min(maxClickDurationMs, max(minClickDurationMs, requested))
+    }
 
     public static func planTap(
         atScreenPt: IosPointPt,
@@ -130,7 +138,7 @@ public enum PointerGesturePlanner {
             throw HelperCommandError(code: .displayMetricsUnavailable, message: "Display metrics are unavailable.")
         }
         let screenSizePt = IosSizePt(width: Double(screenWidthPx) / scale, height: Double(screenHeightPx) / scale)
-        let holdSec = durationMs.map { Double(min(maxClickDurationMs, max(minClickDurationMs, $0))) / 1000.0 }
+        let holdSec = durationMs.map { Double(clickDurationMs($0)) / 1000.0 }
             ?? defaultTapHoldSec
         return planTap(
             atScreenPt: IosPointPt(x: pxX / scale, y: pxY / scale),

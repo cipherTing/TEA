@@ -13,6 +13,7 @@ export const DEFAULT_UI_TREE_MIN_INTERVAL_MS = 500;
 /** Narrow capability port supplied by `TeaServer` (eliminates circular `server.ts` imports). */
 export interface KernelHostPort {
   readonly sessions: {
+    readonly transitioning: boolean;
     getActive(): Session | null;
     requireActive(): Session;
   };

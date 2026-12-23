@@ -32,12 +32,11 @@ function buildFallbackActionLabel(method: string, args: readonly unknown[]): str
 
   if (method === "click") {
     const request = first as ClickRequest | undefined;
-    const action = request?.options?.longPress ? "longPress" : "click";
     if (request?.kind === "node") {
       const offset = formatFallbackOffset(request.options?.offset);
-      return `${action}(${JSON.stringify(request.ref)}${offset ? `, ${offset}` : ""})`;
+      return `click(${JSON.stringify(request.ref)}${offset ? `, ${offset}` : ""})`;
     }
-    return `${action}(${formatTargetFallback(request?.point)})`;
+    return `click(${formatTargetFallback(request?.point)})`;
   }
   if (method === "drag") {
     return `drag(${formatTargetFallback(first)}->${formatTargetFallback(second)})`;

@@ -31,8 +31,6 @@ export interface Frame {
   meta: FrameMeta;
 }
 
-export const HOLD_MS = 700;
-
 export function platformOsFamily(platform: TargetPlatform | OsFamily): OsFamily {
   return platform === "android" ? "android" : "ios";
 }

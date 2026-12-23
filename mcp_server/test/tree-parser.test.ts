@@ -1343,3 +1343,17 @@ describe("parseCompactTree", () => {
     expect(() => parsedIos.find({ matchText: "[", matchMode: "regex" })).toThrow(TypeError);
   });
 });
+
+it.each(["\u2028", "\u2029"])("keeps quoted separators and the real parent in both tree formats (%s)", sep => {
+  for (const [root,child] of [["d0 ","d1 "],["- ","  - "]] as const) {
+    const tree=parseCompactTree(`[100x100]\n${root}@abc111 Group text="A${sep}B" [0,0][100,100]\n${child}@abc222 Button text="C" [0,0][30,30]`);
+    const parent=tree.byRef("@abc111");
+    expect(parent?.text).toBe(`A${sep}B`);
+    expect(tree.byRef("@abc222")?.parent).toBe(parent);
+    for (const m of ["find","filter","some","every"] as const) {
+      expect(()=>tree[m](async ()=>false)).toThrow(/synchronous/);
+    }
+    // biome-ignore lint/suspicious/noThenProperty: deliberately return a non-Promise thenable.
+    expect(()=>parent?.closest(()=>({then(){}}))).toThrow(/synchronous/);
+  }
+});

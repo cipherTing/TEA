@@ -33,7 +33,7 @@ const PRESS_KEYS = [
   "notifications",
 ] as const;
 export type PressKey = (typeof PRESS_KEYS)[number];
-export const PressKeySchema = z.enum(PRESS_KEYS);
+const PressKeySchema = z.enum(PRESS_KEYS);
 
 export const LandingReasonSchema = z.enum(["completed", "blocked"]);
 
@@ -41,6 +41,21 @@ export const LandingReasonSchema = z.enum(["completed", "blocked"]);
 export const ELEMENT_REF_REGEX = /^@[0-9a-z]{6,8}$/;
 
 // ---- Reusable Primitive & Target Schemas ----
+
+// Check the original container before Zod copies its enumerable fields. Otherwise
+// an empty-looking Map, Date or RegExp can silently select all option defaults.
+export function optionsObject<T extends z.ZodRawShape>(shape: T) {
+  return z.preprocess((input, ctx) => {
+    if (input && typeof input === "object") {
+      const proto = Object.getPrototypeOf(input);
+      if (proto !== null && Object.getPrototypeOf(proto) !== null) {
+        ctx.addIssue({ code: "custom", message: "Expected a plain options object." });
+        return z.NEVER;
+      }
+    }
+    return input;
+  }, z.strictObject(shape));
+}
 
 const FiniteNumberSchema = z.number().refine(Number.isFinite, {
   message: "Expected a finite number",
@@ -91,18 +106,18 @@ export const DragTargetSchema = z.union([ElementRefSchema, CoordTupleSchema, Vis
 
 export const NoArgsSchema = z.tuple([]);
 
-export const ListAppsOptionsSchema = z.strictObject({
+export const ListAppsOptionsSchema = optionsObject({
   includeSystemApps: z.boolean().optional(),
   query: z.string().optional(),
 });
 
-export const OpenAppArgsSchema = z.tuple([
-  z.string().trim().min(1, "appId must be a non-empty string"),
-  z.strictObject({ entry: z.string().optional() }).optional(),
-]);
+const AppIdSchema = z.string().trim().min(1, "appId must be a non-empty string");
 
-export const CloseAppArgsSchema = z.tuple([
-  z.string().trim().min(1, "appId must be a non-empty string"),
+export const AppIdOnlyArgsSchema = z.tuple([AppIdSchema], "Expected exactly one argument (appId).");
+
+export const OpenAppArgsSchema = z.tuple([
+  AppIdSchema,
+  optionsObject({ entry: z.string().trim().min(1).optional() }).optional(),
 ]);
 
 export const OpenUrlArgsSchema = z.tuple([
@@ -132,7 +147,7 @@ const WindowIdSchema = z
   .min(1, "window ID must be non-empty")
   .refine((s) => !/[\s,]/.test(s), "window ID must not contain whitespace or commas");
 
-export const UiTreeOptionsSchema = z.strictObject({
+export const UiTreeOptionsSchema = optionsObject({
   includeSystemUi: z.boolean().optional(),
   includeInvisible: z.boolean().optional(),
   windows: z
@@ -147,30 +162,25 @@ export const WaitForReadSchema = z.strictObject({
   nextReadMs: z.number().int().nonnegative().optional(),
 });
 
-export const ScreenshotOptionsSchema = z.strictObject({});
-
 const pressOptions = {
-  longPress: z.boolean().optional(),
   durationMs: FiniteNumberSchema.min(40).max(10_000).optional(),
 };
 
-const RefClickOptionsSchema = z.strictObject({
+const RefClickOptionsSchema = optionsObject({
   ...pressOptions,
   timeoutMs: z.number().int().min(0).max(500).optional(),
   offset: CoordTupleSchema.optional(),
 });
 
-const CoordClickOptionsSchema = z
-  .strictObject({
-    unit: CoordUnitSchema.optional(),
-    description: z.string().optional(),
-    ...pressOptions,
-    expectedWidth: FiniteNumberSchema.positive().optional(),
-    expectedHeight: FiniteNumberSchema.positive().optional(),
-  })
-  .refine((o) => (o.expectedWidth !== undefined) === (o.expectedHeight !== undefined), {
-    message: "Provide both expectedWidth and expectedHeight together",
-  });
+const CoordClickOptionsSchema = optionsObject({
+  unit: CoordUnitSchema.optional(),
+  description: z.string().optional(),
+  ...pressOptions,
+  expectedWidth: z.number().int().positive().optional(),
+  expectedHeight: z.number().int().positive().optional(),
+}).refine((o) => (o.expectedWidth !== undefined) === (o.expectedHeight !== undefined), {
+  message: "Provide both expectedWidth and expectedHeight together",
+});
 
 // The calling method sets the discriminator, never the caller's target value.
 export const ClickRequestSchema = z.discriminatedUnion("kind", [
@@ -187,9 +197,16 @@ export const ClickRequestSchema = z.discriminatedUnion("kind", [
 ]);
 export type ClickRequest = z.infer<typeof ClickRequestSchema>;
 
+const TextSchema = z.string();
+
+export const IosTypeTextArgsSchema = z.tuple(
+  [TextSchema],
+  "Expected exactly one argument (text) on iOS.",
+);
+
 export const TypeTextArgsSchema = z.tuple([
-  z.string(),
-  z.strictObject({ append: z.boolean().optional() }).optional(),
+  TextSchema,
+  optionsObject({ append: z.boolean().optional() }).optional(),
 ]);
 
 export const SetClipboardArgsSchema = z.tuple([
@@ -198,18 +215,23 @@ export const SetClipboardArgsSchema = z.tuple([
 
 export const PressKeyArgsSchema = z.tuple([
   PressKeySchema,
-  z.strictObject({ count: z.number().int().min(1).max(200).optional() }).optional(),
+  optionsObject({ count: z.number().int().min(1).max(200).optional() }).optional(),
 ]);
 
 const WithinTargetSchema = z.union([ElementRefSchema, RectBoundsSchema]);
 
 function makeDirectionalGestureSchema(maxDurationMs: number) {
-  return z.strictObject({
-    direction: SwipeDirectionSchema,
-    within: WithinTargetSchema.optional(),
-    distance: FiniteNumberSchema.min(10).max(90).optional(),
-    durationMs: FiniteNumberSchema.min(50).max(maxDurationMs).optional(),
-  });
+  return z
+    .strictObject({
+      direction: SwipeDirectionSchema,
+      within: WithinTargetSchema.optional(),
+      distance: FiniteNumberSchema.min(10).max(90).optional(),
+      durationMs: FiniteNumberSchema.min(50).max(maxDurationMs).optional(),
+    })
+    .refine(
+      (o) => !("within" in o) || o.within !== undefined,
+      "Provide a valid within target or omit within.",
+    );
 }
 
 function makeExplicitGestureSchema(maxDurationMs: number) {
@@ -231,7 +253,7 @@ export const SwipeOptionsSchema = z.union([
   makeExplicitGestureSchema(1000),
 ]);
 
-export const DragOptionsSchema = z.strictObject({
+export const DragOptionsSchema = optionsObject({
   unit: CoordUnitSchema.optional(),
   holdStartMs: z.number().int().min(0).max(5_000).optional(),
   durationMs: z.number().int().min(50).max(3_000).optional(),
@@ -255,13 +277,13 @@ const MinPresenceProbabilitySchema = FiniteNumberSchema.min(0.01).max(1.0);
 const ScreenshotHandleWireSchema = z.looseObject({
   __teaImageId: z.string().trim().min(1, "ScreenshotHandle requires a non-empty __teaImageId"),
   __teaRelPath: z.string().optional(),
-  width: z.number().optional(),
-  height: z.number().optional(),
+  width: z.number().int().positive().optional(),
+  height: z.number().int().positive().optional(),
   format: z.string().optional(),
   savedPath: z.string().optional(),
 });
 
-const FastFindByImagePositionalOptionsSchema = z.strictObject({
+const FastFindByImagePositionalOptionsSchema = optionsObject({
   minPresenceProbability: MinPresenceProbabilitySchema.optional(),
 });
 
@@ -274,12 +296,46 @@ const FastFindByImageTargetEntrySchema = z.union([
 ]);
 
 const FastFindByImageTargetsMapSchema = z
-  .record(z.string().trim().min(1), FastFindByImageTargetEntrySchema)
+  .preprocess(
+    (input, ctx) => {
+      // z.record drops __proto__ while constructing its output. Validate the input first.
+      if (
+        input &&
+        typeof input === "object" &&
+        Object.keys(input).some((key) => UNSAFE_OBJECT_KEYS.has(key.trim()))
+      ) {
+        ctx.addIssue({
+          code: "custom",
+          message: "targets must not use reserved prototype property names",
+        });
+        return z.NEVER;
+      }
+      return input;
+    },
+    z.record(
+      z.string().refine((k) => k.trim().length > 0, "Target key must be non-empty"),
+      FastFindByImageTargetEntrySchema,
+    ),
+  )
   .refine((targets) => Object.keys(targets).length >= 1 && Object.keys(targets).length <= 8, {
     message: "targets must contain between 1 and 8 entries",
   })
-  .refine((targets) => Object.keys(targets).every((k) => !UNSAFE_OBJECT_KEYS.has(k)), {
-    message: "targets must not use reserved prototype property names",
+  .transform((targets, ctx) => {
+    const seen = new Map<string, string>();
+    const result: typeof targets = Object.create(null);
+    for (const [original, target] of Object.entries(targets)) {
+      const key = original.trim();
+      if (seen.has(key)) {
+        ctx.addIssue({
+          code: "custom",
+          message: `Conflicting target keys after trimming: ${JSON.stringify(seen.get(key))} and ${JSON.stringify(original)}`,
+        });
+        return z.NEVER;
+      }
+      seen.set(key, original);
+      result[key] = target;
+    }
+    return result;
   });
 
 const FastFindByImageSingleObjectSchema = z.strictObject({
@@ -294,21 +350,15 @@ const FastFindByImageBatchObjectSchema = z.strictObject({
   minPresenceProbability: MinPresenceProbabilitySchema.optional(),
 });
 
-export const FastFindByImageObjectSchema = z.union([
+const FastFindByImageObjectSchema = z.union([
   FastFindByImageSingleObjectSchema,
   FastFindByImageBatchObjectSchema,
 ]);
 
-export const FastFindByImagePositionalArgsSchema = z.union([
-  z.tuple([
-    ScreenshotHandleWireSchema,
-    z.string().trim().min(1, "target must be a non-empty English description"),
-  ]),
-  z.tuple([
-    ScreenshotHandleWireSchema,
-    z.string().trim().min(1, "target must be a non-empty English description"),
-    FastFindByImagePositionalOptionsSchema.optional(),
-  ]),
+const FastFindByImagePositionalArgsSchema = z.tuple([
+  ScreenshotHandleWireSchema,
+  z.string().trim().min(1, "target must be a non-empty English description"),
+  FastFindByImagePositionalOptionsSchema.optional(),
 ]);
 
 export const FastFindByImageArgsSchema = z.union([

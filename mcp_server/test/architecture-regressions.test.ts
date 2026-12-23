@@ -564,7 +564,7 @@ describe("Architecture regressions (P0-1..P0-8 & P1 invariants)", () => {
       { workspaceRoot: ws },
       { activePlatform: "android", currentForeground: "com.acme.app.pro/.MainActivity" },
     );
-    expect(proOv).toMatchObject({ initialized: true, project: "Acme Pro", app_id: "com.acme.app.pro" });
+    expect(proOv).toMatchObject({ initialized: true, project: "acme-pro-android", app_id: "com.acme.app.pro" });
 
     // 4. map/parser.ts inline `<div>` does not suppress headings or wikilinks
     const parsedDoc = parseMarkdownDoc(

@@ -175,6 +175,49 @@ ${PROV}
     expect(doc.links[1]!.triggerText).toBe('点击头像入口（`match_id="iv_avatar"`）。');
   });
 
+  it("distinguishes truncation from a unique match and reports route constraints", () => {
+    const {docs,fsCtx} = sampleDocs();
+    const middle = docs.find(d => d.id === "pages/主页/我的")!;
+    middle.frontmatter.status = {kind:"value",value:"broken",line:2};
+    const graph = ProjectGraph.build("demo-android", docs, fsCtx);
+    const result = graph.renderInspect(null,"主页",null,1,"both",null,1);
+    expect(result).toContain("candidates (1, truncated)");
+    expect(result).not.toContain("matched_by");
+    expect(graph.renderInspect(null,null,"branch",1,"both",null,1)).toContain("truncated");
+    expect(() => graph.routeResult("主页","设置",6,1,["Typo","Missing"])).toThrow(/Typo, Missing/);
+    expect(() => graph.routeResult("主页","主页",6,1,["Typo"])).toThrow(/Typo/);
+    const route = graph.routeResult("主页","设置");
+    expect(route.report).toContain("我的 (broken)");
+    expect(route.routes[0]?.steps[0]).toMatchObject({status:"broken"});
+    expect(graph.routeResult("主页","设置",6,1,["我的"]).found).toBe(false);
+  });
+
+  it("rejects exclusions of route endpoints and non-pages after resolving paths and aliases", () => {
+    const { docs, fsCtx } = sampleDocs();
+    const graph = ProjectGraph.build("demo-android", docs, fsCtx);
+    const route = (exclude: string) => graph.routeResult("我的", "设置", 6, 1, [exclude]);
+    expect(() => route("个人中心")).toThrow(/个人中心.*from/);
+    expect(() => route("我的/设置.md")).toThrow(/设置\.md.*to/);
+    expect(() => graph.routeResult("我的", "我的", 6, 1, ["个人中心"])).toThrow(/个人中心/);
+    for (const name of ["features/筛选面板", "domain/glossary", "index"]) {
+      expect(() => route(name)).toThrow(`"${name}" is not a page`);
+    }
+    expect(graph.routeResult("主页", "设置", 6, 1, ["个人中心"]).found).toBe(false);
+  });
+
+  it("excludes all matching intermediate pages and rejects a match that includes an endpoint", () => {
+    const { docs, fsCtx } = sampleDocs();
+    for (const doc of docs) {
+      if (["pages/主页/我的", "pages/主页/发现"].includes(doc.id)) doc.frontmatter.aliases.push("分区");
+    }
+    const graph = ProjectGraph.build("demo-android", docs, fsCtx);
+    for (const to of ["设置", "推荐"]) {
+      expect(graph.routeResult("主页", to).found).toBe(true);
+      expect(graph.routeResult("主页", to, 6, 1, ["分区"]).found).toBe(false);
+    }
+    expect(() => graph.routeResult("主页", "我的", 6, 1, ["分区"])).toThrow(/分区.*to/);
+  });
+
   it("renders overview, lateral edges across contiguous layouts, routing, provenance, and inspect", () => {
     const { docs, fsCtx } = sampleDocs();
     const graph = ProjectGraph.build("示例应用-android", docs, fsCtx);
@@ -333,19 +376,24 @@ ${PROV}
       const initOv = await handleMapOverview(cache, { workspaceRoot: tmp, includeAudit: true }, {});
       expect(initOv).toMatchObject({
         initialized: true,
-        project: "Demo",
+        project: "demo-android",
         project_dir: "projects/demo-android",
         app_id: "com.demo",
         page_count: 1,
         audit_errors: 0,
         audit_warnings: 2,
       });
+      const ios = { activePlatform: "ios-simulator" } as const;
+      await expect(handleMapOverview(cache, {workspaceRoot: tmp}, ios)).rejects.toThrow(/active platform/);
+      await expect(handleMapInspect(cache, {workspaceRoot: tmp, node: "主页"}, ios)).rejects.toThrow(/active platform/);
+      if (!initOv.initialized || "multiple" in initOv) throw new Error("Expected a single project");
+      await expect(handleMapInspect(cache, {workspaceRoot: tmp, project: initOv.project, node: "主页"}, ios)).resolves.toMatchObject({project:"demo-android"});
       expect(String(initOv.report)).toContain("project: Demo (com.demo) [projects/demo-android]");
       expect(String(initOv.report)).toContain("- dead_end_pages (1):\n  * pages/主页");
 
       const inspected = await handleMapInspect(cache, { workspaceRoot: tmp, node: "pages/主页" }, {});
       expect(inspected).toMatchObject({
-        project: "Demo",
+        project: "demo-android",
         app_id: "com.demo",
       });
 
@@ -355,7 +403,7 @@ ${PROV}
         {},
       );
       expect(routed).toMatchObject({
-        project: "Demo",
+        project: "demo-android",
         from: "pages/主页",
         to: "pages/主页",
         found: true,
@@ -709,12 +757,12 @@ ${PROV}
         { workspaceRoot: tmp },
         { currentForeground: "com.alpha/.HomeActivity" },
       );
-      expect(matchedOv).toMatchObject({ initialized: true, project: "Alpha", app_id: "com.alpha" });
+      expect(matchedOv).toMatchObject({ initialized: true, project: "alpha-android", app_id: "com.alpha" });
       expect("multiple" in matchedOv).toBe(false);
 
       // 3. Explicit project selects normally
       const explicitOv = await handleMapOverview(cache, { workspaceRoot: tmp, project: "beta-android" }, {});
-      expect(explicitOv).toMatchObject({ initialized: true, project: "Beta" });
+      expect(explicitOv).toMatchObject({ initialized: true, project: "beta-android" });
       expect("multiple" in explicitOv).toBe(false);
 
       // 4. map.inspect without project still requires disambiguation
@@ -759,7 +807,7 @@ ${PROV}
         );
         expect(iosOv).toMatchObject({
           initialized: true,
-          project: "Shop iOS",
+          project: "shop-ios",
           project_dir: "projects/shop-ios",
         });
         expect("multiple" in iosOv).toBe(false);
@@ -772,7 +820,7 @@ ${PROV}
       );
       expect(androidOv).toMatchObject({
         initialized: true,
-        project: "Shop Android",
+        project: "shop-android",
         project_dir: "projects/shop-android",
       });
       expect("multiple" in androidOv).toBe(false);
@@ -946,7 +994,7 @@ ${PROV}
       );
       expect(androidOv).toMatchObject({
         initialized: true,
-        project: "Shop Android",
+        project: "shop-android",
         project_dir: "projects/shop-android",
       });
       expect("multiple" in androidOv).toBe(false);
@@ -959,7 +1007,7 @@ ${PROV}
         );
         expect(iosOv).toMatchObject({
           initialized: true,
-          project: "Shop iOS",
+          project: "shop-ios",
           project_dir: "projects/shop-ios",
         });
         expect("multiple" in iosOv).toBe(false);

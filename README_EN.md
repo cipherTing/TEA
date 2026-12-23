@@ -266,7 +266,7 @@ unzip tea-skills-v0.1.4.zip -d ~/.claude/skills/
 <details>
 <summary>Reference: 4 MCP tools &amp; <code>tea.*</code> script APIs</summary>
 
-**MCP Tools**: `preflight` (verify helper readiness &amp; attach device) · `tea_get_api_reference` (platform API signatures &amp; orchestration patterns) · `tea_run_code` (run isolated persistent TS/JS flow) · `landing` (end session &amp; preserve `runs/`)
+**MCP Tools**: `preflight` (start a fresh runtime &amp; attach device) · `tea_get_api_reference` (platform API signatures &amp; orchestration patterns) · `tea_run_code` (run TS/JS with session-scoped bindings) · `landing` (end session &amp; preserve `runs/`)
 
 | Category | Available inside `tea_run_code` |
 |---|---|

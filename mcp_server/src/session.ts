@@ -463,6 +463,7 @@ async function rollbackRunDir(runDir: RunDir): Promise<void> {
 export class SessionManager {
   private state: SessionManagerState = { kind: "empty", pendingReplacedRunDir: null };
   private startChain: Promise<void> = Promise.resolve();
+  private lifecycle: Promise<unknown> | null = null;
   private readonly providerFactory: (
     platform: TargetPlatform,
   ) => DeviceProvider | Promise<DeviceProvider>;
@@ -488,7 +489,7 @@ export class SessionManager {
     params: Omit<PreflightParams, "platform"> & { platform: TargetPlatform },
     signal?: AbortSignal,
     hooks?: {
-      onReplaced?: (replacedRunDir: string, signal?: AbortSignal) => Promise<void> | void;
+      onStarting?: (signal?: AbortSignal) => Promise<void> | void;
     },
   ): Promise<{
     session: Session;
@@ -512,129 +513,137 @@ export class SessionManager {
       const platform: TargetPlatform = params.platform;
       RunDir.resolveRoot(params.workspace_root);
       const provider = await this.providerFactory(platform);
+      if (signal?.aborted)
+        throw TeaError.cancelled("Preflight cancelled before replacing session.");
 
       let replacedRunDir: string | null =
         this.state.kind === "empty" || this.state.kind === "starting"
           ? this.state.pendingReplacedRunDir
           : null;
 
-      if (this.state.kind === "active" && !this.state.session.closed) {
-        const prev = this.state.session;
-        replacedRunDir = prev.runDir.relative;
-        this.state = { kind: "starting", pendingReplacedRunDir: replacedRunDir };
-        prev.runDir.appendTrace({
-          type: "session_end",
-          reason: "replaced",
-        });
-        await prev.close();
+      const prev = this.getActive();
+      if (prev) replacedRunDir = prev.runDir.relative;
+      this.state = { kind: "starting", pendingReplacedRunDir: replacedRunDir };
+
+      try {
         try {
-          await hooks?.onReplaced?.(replacedRunDir, signal);
-        } catch (err) {
-          if (this.state.kind === "starting") {
-            this.state = { kind: "empty", pendingReplacedRunDir: replacedRunDir };
+          await hooks?.onStarting?.(signal);
+        } finally {
+          if (prev) {
+            prev.runDir.appendTrace({ type: "session_end", reason: "replaced" });
+            await prev.close();
           }
-          throw err;
-        }
-      } else {
-        this.state = { kind: "starting", pendingReplacedRunDir: replacedRunDir };
-      }
-
-      const resetToEmpty = (): void => {
-        if (this.state.kind === "starting") {
-          this.state = { kind: "empty", pendingReplacedRunDir: replacedRunDir };
-        }
-      };
-
-      if (signal?.aborted) {
-        resetToEmpty();
-        throw TeaError.cancelled("Preflight cancelled before starting session.");
-      }
-
-      return runWithAbortSignal(signal, async () => {
-        const runDir = RunDir.create(params.workspace_root);
-        let prepareResult: Awaited<ReturnType<DeviceProvider["prepare"]>>;
-        try {
-          prepareResult = await provider.prepare(params.device ?? null, {
-            logsDir: runDir.logsPath(),
-          });
-        } catch (err) {
-          await rollbackRunDir(runDir);
-          resetToEmpty();
-          throw err;
         }
 
-        const connection = prepareResult.connection;
-        const disposePrepared = async (): Promise<void> => {
+        if (signal?.aborted) {
+          throw TeaError.cancelled("Preflight cancelled before starting session.");
+        }
+
+        return await runWithAbortSignal(signal, async () => {
+          const runDir = RunDir.create(params.workspace_root);
+          let prepareResult: Awaited<ReturnType<DeviceProvider["prepare"]>>;
           try {
-            await runWithoutAbortSignal(() => Promise.resolve(provider.dispose?.(connection)));
-          } catch {
-            // Best-effort cleanup of prepared provider connection
+            prepareResult = await provider.prepare(params.device ?? null, {
+              logsDir: runDir.logsPath(),
+            });
+          } catch (err) {
+            await rollbackRunDir(runDir);
+            throw err;
           }
-          await rollbackRunDir(runDir);
-          resetToEmpty();
-        };
 
-        if (signal?.aborted) {
-          await disposePrepared();
-          throw TeaError.cancelled("Preflight cancelled.");
-        }
+          const connection = prepareResult.connection;
+          const disposePrepared = async (): Promise<void> => {
+            try {
+              await runWithoutAbortSignal(() => Promise.resolve(provider.dispose?.(connection)));
+            } catch {
+              // Best-effort cleanup of prepared provider connection
+            }
+            await rollbackRunDir(runDir);
+          };
 
-        let epochMs: number;
-        try {
-          epochMs = (await provider.deviceEpochMs(connection)) ?? Date.now();
-        } catch (err) {
-          await disposePrepared();
-          throw err;
-        }
+          if (signal?.aborted) {
+            await disposePrepared();
+            throw TeaError.cancelled("Preflight cancelled.");
+          }
 
-        if (signal?.aborted) {
-          await disposePrepared();
-          throw TeaError.cancelled("Preflight cancelled.");
-        }
+          let epochMs: number;
+          try {
+            epochMs = (await provider.deviceEpochMs(connection)) ?? Date.now();
+          } catch (err) {
+            await disposePrepared();
+            throw err;
+          }
 
-        let session: Session;
-        try {
-          session = new Session({
-            id: randomUUID(),
-            platform,
-            provider,
-            connection,
-            runDir,
-            goal: params.goal,
-            trackedPackages: new Set<string>(),
-            epochMs,
-            warnings: [...prepareResult.warnings],
-          });
-        } catch (err) {
-          await disposePrepared();
-          throw err;
-        }
+          if (signal?.aborted) {
+            await disposePrepared();
+            throw TeaError.cancelled("Preflight cancelled.");
+          }
 
-        try {
-          await session.refreshPage();
-        } catch {
+          let session: Session;
+          try {
+            session = new Session({
+              id: randomUUID(),
+              platform,
+              provider,
+              connection,
+              runDir,
+              goal: params.goal,
+              trackedPackages: new Set<string>(),
+              epochMs,
+              warnings: [...prepareResult.warnings],
+            });
+          } catch (err) {
+            await disposePrepared();
+            throw err;
+          }
+
+          try {
+            await session.refreshPage();
+          } catch {
+            if (signal?.aborted) {
+              await session.close();
+              await rollbackRunDir(runDir);
+              throw TeaError.cancelled("Preflight cancelled.");
+            }
+            // Non-fatal at startup
+          }
+
           if (signal?.aborted) {
             await session.close();
             await rollbackRunDir(runDir);
-            resetToEmpty();
             throw TeaError.cancelled("Preflight cancelled.");
           }
-          // Non-fatal at startup
-        }
 
-        if (signal?.aborted) {
-          await session.close();
-          await rollbackRunDir(runDir);
-          resetToEmpty();
-          throw TeaError.cancelled("Preflight cancelled.");
+          this.state = { kind: "active", session };
+          return { session, replacedRunDir };
+        });
+      } finally {
+        // Even a failure before provider.prepare (e.g. creating runs/) ends the transition.
+        if (this.state.kind === "starting") {
+          this.state = { kind: "empty", pendingReplacedRunDir: replacedRunDir };
         }
-
-        this.state = { kind: "active", session };
-        return { session, replacedRunDir };
-      });
+      }
     });
 
     return raceWithAbort(slot, signal, () => TeaError.cancelled("Preflight cancelled."));
+  }
+
+  // Order complete tool calls, including metadata, rollback and the final receipt.
+  // start/stop keep their own lock because rollback also calls stopAsync.
+  async duringSessionChange<T>(change: () => Promise<T>): Promise<T> {
+    const slot = (this.lifecycle ?? Promise.resolve()).then(change, change);
+    this.lifecycle = slot;
+    try {
+      return await slot;
+    } finally {
+      if (this.lifecycle === slot) this.lifecycle = null;
+    }
+  }
+
+  get transitioning(): boolean {
+    return (
+      this.lifecycle !== null || this.state.kind === "starting" || this.state.kind === "closing"
+    );
   }
 
   getActive(): Session | null {

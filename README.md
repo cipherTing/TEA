@@ -266,7 +266,7 @@ unzip tea-skills-v0.1.4.zip -d ~/.claude/skills/
 <details>
 <summary>速查手册：4 个 MCP 工具与 <code>tea.*</code> 脚本 API</summary>
 
-**MCP 工具**：`preflight`（校验 Helper 就绪并绑定设备）· `tea_get_api_reference`（获取平台 API 签名与编排范例）· `tea_run_code`（运行隔离持久 TS/JS 脚本）· `landing`（结束会话并完整保留 `runs/`）
+**MCP 工具**：`preflight`（创建全新运行环境并绑定设备）· `tea_get_api_reference`（获取平台 API 签名与编排范例）· `tea_run_code`（运行 TS/JS，会话内复用变量）· `landing`（结束会话并完整保留 `runs/`）
 
 | 分类 | `tea_run_code` 内部可用方法 |
 |---|---|

@@ -33,7 +33,7 @@ function buildCoreSection(platform: TargetPlatform, visionConfigured: boolean): 
 - Dispatch confirms input was sent. Verify its effect before repeating uncertain input. TEA never silently retries, switches methods or rolls back. \`tea.typeText\` targets the focused input only.
 
 ## Worker Globals
-- TS types erase. Top-level const/let/function/class persist. No eval, new Function, import, export, enum, namespace or top-level return. Timers include setTimeout/clearTimeout.
+- TS types erase. Top-level bindings persist until preflight, landing or a worker reset. No eval, new Function, import, export, enum, namespace or top-level return. Timers include setTimeout/clearTimeout.
 - \`inspect(...values)\` emits selected text or attaches images. Trees and screenshots auto-save.
 
 ## UI Tree Objects
@@ -77,9 +77,9 @@ tea.openUrl(url: string): Promise<ActionResult>
 
 // Observation
 type UiNodeQuery = Match & { visible?: boolean };
-type UiNodeMatcher = ((node: UiNode) => unknown) | UiNodeQuery; // synchronous predicates only
+type UiNodeMatcher = ((node: UiNode) => unknown) | UiNodeQuery; // synchronous, read-only predicates only
 type Queryable = { find(m: UiNodeMatcher): UiNode | null; filter(m: UiNodeMatcher): UiNode[]; some(m: UiNodeMatcher): boolean; every(m: UiNodeMatcher): boolean; byRef(ref: string): UiNode | null };
-type Press = { longPress?: boolean; durationMs?: number /* 40..10000 */ };
+type Press = { durationMs?: number /* 40..10000, omit for a normal tap */ };
 type NodeClick = Press & { offset?: Point; timeoutMs?: number /* original target only, 0..500, default 0 */ };
 type UiNode = Queryable & {
   readonly ref?: string; tag: string; depth: number; appId?: string;
@@ -106,7 +106,7 @@ tea.screenshot(): Promise<ScreenshotHandle>
 
 // Actions
 type PointClick = Press & { unit?: "px" | "percent"; description?: string;
-  expectedWidth?: number; expectedHeight?: number }; // supply dimensions together or omit both
+  expectedWidth?: number; expectedHeight?: number }; // supply positive integer dimensions together or omit both
 tea.click(point: Point, opts?: PointClick): Promise<ActionResult>
 tea.setClipboard(text: string): Promise<ActionResult> // clipboard write only
 // within: node resolves live, node.bounds stays fixed. Omit for full screen. Explicit undefined is invalid.
@@ -125,16 +125,16 @@ tea.drag(
   },
 ): Promise<ActionResult> // press-hold-move-hold-release
 
-// App Map queries (work before preflight)
-tea.map.overview(opts?: { workspaceRoot?: string; project?: string; root?: string; maxDepth?: number; includeAudit?: boolean }): Promise<{ initialized: boolean; multiple?: boolean; projects?: Array<{ project: string; project_dir: string; app_id?: string }>; report: string; project?: string; project_dir?: string; page_count?: number; feature_count?: number; domain_count?: number; audit_errors?: number; audit_warnings?: number }>
-tea.map.inspect(opts?: { workspaceRoot?: string; project?: string; node?: string; query?: string; route?: "page" | "layout" | "branch" | "modal" | "external"; kind?: "panel" | "section" | "overlay"; depth?: number; direction?: "in" | "out" | "both"; edgeTypes?: Array<"parent" | "nav" | "lateral" | "back" | "feature" | "domain" | "embed" | "index">; limit?: number }): Promise<{ project: string; app_id?: string; report: string }> // node excludes query/route/kind; route excludes kind
-tea.map.route(opts: { workspaceRoot?: string; project?: string; from: string; to: string; maxHops?: number; alternatives?: number; exclude?: string[] }): Promise<{ project: string; found?: boolean; already_at?: boolean; routes?: unknown[]; report: string }>
+// App Map queries (work before preflight). Pass the returned project directory name to reuse it.
+tea.map.overview(opts?: { workspaceRoot?: string; project?: string; root?: string; maxDepth?: number /* 1..8 */; includeAudit?: boolean }): Promise<{ initialized: boolean; multiple?: boolean; projects?: Array<{ project: string; project_dir: string; app_id?: string }>; report: string; project?: string; project_dir?: string; page_count?: number; feature_count?: number; domain_count?: number; audit_errors?: number; audit_warnings?: number }>
+tea.map.inspect(opts: { workspaceRoot?: string; project?: string; node?: string; query?: string; route?: "page" | "layout" | "branch" | "modal" | "external"; kind?: "panel" | "section" | "overlay"; depth?: number /* 0..3 */; direction?: "in" | "out" | "both"; edgeTypes?: Array<"parent" | "nav" | "lateral" | "back" | "feature" | "domain" | "embed" | "index">; limit?: number /* 1..50 */ }): Promise<{ project: string; app_id?: string; report: string }> // supply node alone or query/route/kind (at least one, route excludes kind)
+tea.map.route(opts: { workspaceRoot?: string; project?: string; from: string; to: string; maxHops?: number /* 1..12 */; alternatives?: number /* 1..3 */; exclude?: string[] /* existing pages other than from/to */ }): Promise<{ project: string; found?: boolean; already_at?: boolean; routes?: unknown[]; report: string }>
 \`\`\`
 
 ### Matching & Offsets
 - \`matchType\` matches the node tag. Snapshot \`matchMode: "regex"\` uses JS RegExp (flags \`is\`).
 - Nonzero \`offset?: [dx, dy]\` shifts node taps from the live center. TEA checks screen bounds and occlusion there.
-- \`await node.click({offset:[20,-10]})\` taps 20px right and 10px up. \`node.bounds?.point([20,-10])\` only computes a snapshot coordinate.
+- \`await node.click({offset:[20,-10]})\` taps 20px right and 10px up. \`node.bounds?.point([20,-10])\` only computes a snapshot coordinate. Use \`await node.click({durationMs:800})\` to hold for 800 ms.
 `;
 }
 
@@ -172,12 +172,12 @@ function buildIosPlatformSection(platform: IosPlatformVariant): string {
           "- **Device prerequisites**: Must be paired, unlocked (`device_locked` if locked), Developer Mode enabled, and helper signing trusted.",
         ]
       : [
-          "- **Simulator keyboard**: `(await tea.getCapabilities()).hardwareKeyboardConnected` reports live hardware keyboard state.",
+          "- **Simulator keyboard**: `(await tea.getCapabilities()).hardwareKeyboardConnected` reports the simulator hardware keyboard preference (device override, then global setting).",
         ]),
     '- `appId` is the bundle ID. `matchType` matches element types like `"Button"` or `"TextField"`.',
     "- `openApp(bundleId)` dispatches launch only. Check `(await tea.isAccessibilityReady(bundleId)).ready` before tree or node calls. Page content can load later.",
     "- Default taps may use the element's visible point. Nonzero offsets use the live center, which can round 1px differently from the snapshot. Same-window overlays can receive the tap.",
-    '- `typeText` rejects `""` and `append`. Clear via the clear button or `tea.pressKey("backspace", { count })`. To paste explicitly, use `tea.setClipboard(text)`, show the field menu with `node.click({ longPress: true })` and choose Paste.',
+    '- `typeText` rejects `""` and `append`. Clear via the clear button or `tea.pressKey("backspace", { count })`. To paste explicitly, use `tea.setClipboard(text)`, show the field menu with `node.click({ durationMs: 800 })` and choose Paste.',
     "- Crash/Watchdog `.ips` reports appear in `runs/<id>/logs/` with a `<system-reminder>`.",
   ];
   return `
