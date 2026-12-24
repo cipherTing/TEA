@@ -118,7 +118,7 @@ function captureTree(
           const page = capture.page === undefined ? null : session.observePage(capture.page);
           const dims = parseCompactTreeDimensions(fullTree);
           if (dims) session.recordGeometry(dims.width, dims.height);
-          const saved = session.treeReads.save(session.runDir, fullTree, false);
+          const saved = session.runDir.saveTree(fullTree, "uitree");
           if (traceCtx) {
             const lines = fullTree ? fullTree.split(/\r?\n/).length : 0;
             traceCtx.page = page;

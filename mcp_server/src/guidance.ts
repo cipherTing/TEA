@@ -101,7 +101,9 @@ type UiTreeSnapshot = Queryable & {
 tea.uiTree(opts?: {
   includeSystemUi?: boolean; includeInvisible?: boolean; windows?: string[];
 }): Promise<UiTreeSnapshot>
-tea.waitFor(select: (snap: Omit<UiTreeSnapshot, "savedPath">) => UiNode | null | undefined, opts: { timeoutMs: number /* integer 1..600000 */ }): Promise<UiNode | null>
+tea.waitFor(select: (snap: Omit<UiTreeSnapshot, "savedPath">) => UiNode | null | undefined,
+  opts: { timeoutMs: number /* integer 1..600000 */; includeSnapshot?: boolean }
+): Promise<UiNode | null | { node: UiNode | null; snapshot: UiTreeSnapshot | null }>
 tea.screenshot(): Promise<ScreenshotHandle>
 
 // Actions
@@ -221,7 +223,8 @@ const VISION_UNCONFIGURED_GUIDANCE = `
 
 const ORCHESTRATION = `
 ## Selecting and waiting
-- One \`waitFor\` at a time. A synchronous callback selects a current node or returns null/undefined to retry. Timeout returns null. Errors propagate. Only the final tree is saved or reused.
+- One \`waitFor\` at a time. Select a current node synchronously or return null/undefined to retry. Errors propagate. Only the final tree is saved.
+- \`includeSnapshot\` defaults to false (node only). Set true for \`{ node, snapshot }\` with the matching frame. On timeout the node is null and the snapshot is the last completed frame, or null if none.
 - Bound gestures and check progress. \`sleep\` only delays.
 
 \`\`\`ts
@@ -237,14 +240,14 @@ const hits = row?.filter(n =>
 if (hits.length === 1 && hits[0].ref && !hits[0].disabled) {
   await hits[0].click();
   // Match in the destination even if the old row remains.
-  const ready = await tea.waitFor(s => {
+  const { node, snapshot } = await tea.waitFor(s => {
     const matches = s.filter(n =>
       n.text === title && n.closest(p => p.id === "<destination id>")
     );
     return matches.length === 1 ? matches[0] : null;
-  }, { timeoutMs: 3000 });
-  if (ready) inspect(ready.text);
-  else inspect("Timed out", (await tea.uiTree()).diff(before));
+  }, { timeoutMs: 3000, includeSnapshot: true });
+  if (node) inspect(node.text);
+  else inspect("Timed out", snapshot?.diff(before));
 } else inspect(titles.length, hits.map(n => [n.text, n.disabled, n.bounds?.center]));
 \`\`\`
 `;

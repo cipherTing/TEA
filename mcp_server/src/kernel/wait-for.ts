@@ -16,13 +16,13 @@ export async function executeWaitFor(ctx: KernelContext, [step]: RpcArgs<"waitFo
   if (step.kind === "finish") {
     // A failed device read or a concurrent cancellation may already have settled this id.
     if (reads.active?.id === step.id) {
-      reads.active.finish(
+      return reads.active.finish(
         step.outcome === "matched",
         step.outcome === "error" ? (step.errorCode ?? "command_failed") : undefined,
         step.errorMessage,
       );
     }
-    return;
+    return { savedPath: null };
   }
   if (step.kind === "poll") {
     if (reads.active?.id !== step.id)
@@ -57,17 +57,20 @@ export async function executeWaitFor(ctx: KernelContext, [step]: RpcArgs<"waitFo
   if (scope) scope.abortWait = wait.abort;
   return poll();
 
-  function finish(matched: boolean, errorCode?: string, errorMessage?: string): void {
-    if (reads.active !== wait) return;
+  function finish(matched: boolean, errorCode?: string, errorMessage?: string) {
+    if (reads.active !== wait) return { savedPath: null };
     reads.active = null;
     if (scope) scope.abortWait = undefined;
     controller.abort();
     const durationMs = Math.max(0, Date.now() - hostEpochMs);
     const timedOut = !matched && !errorCode;
     const status = errorCode ? `error ${errorCode}` : matched ? "matched" : "timed out";
+    let savedPath: string | null = null;
     if (last) {
       traceCtx.page = session.observePage(last.page);
-      traceCtx.tree = reads.save(session.runDir, last.tree, true).runRelPath;
+      const saved = session.runDir.saveTree(last.tree, "uitree");
+      traceCtx.tree = saved.runRelPath;
+      savedPath = saved.relPath;
     }
     traceCtx.result = { polls: wait.polls, matched, timedOut };
     traceCtx.callSummary = `${status} (polls=${wait.polls})${errorCode ? ` ${formatDurationSec(durationMs)}` : ""}`;
@@ -84,6 +87,7 @@ export async function executeWaitFor(ctx: KernelContext, [step]: RpcArgs<"waitFo
       errorCode,
       errorMsg: errorMessage,
     });
+    return { savedPath };
   }
 
   async function poll() {

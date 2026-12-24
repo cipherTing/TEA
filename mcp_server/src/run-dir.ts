@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, realpathSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { appendFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { TeaError } from "./errors.js";
@@ -103,11 +103,6 @@ export interface SavedRunFile {
   readonly runRelPath: string;
 }
 
-interface TreeWrite {
-  file: SavedRunFile;
-  status: "pending" | "saved" | "failed";
-}
-
 function localDateString(date: Date): string {
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
@@ -146,7 +141,6 @@ export class RunDir {
   private traceSeq = 0;
   private shotSeq = 0;
   private treeSeq = 0;
-  private lastTree?: TreeWrite;
   private crashSeq = 0;
   private anrSeq = 0;
   private watchdogSeq = 0;
@@ -329,17 +323,7 @@ export class RunDir {
     };
   }
 
-  saveTree(content: string, tag = "uitree", reuse?: SavedRunFile): SavedRunFile {
-    const previous = this.lastTree;
-    if (previous && previous.file === reuse) {
-      if (previous.status === "saved" && existsSync(previous.file.absPath)) return previous.file;
-      if (previous.status === "pending") {
-        // Share the reserved path, but give the duplicate its own turn in the
-        // queue if the first write fails or its file disappears meanwhile.
-        this.enqueueWrite(() => this.writeTree(previous, content));
-        return previous.file;
-      }
-    }
+  saveTree(content: string, tag = "uitree"): SavedRunFile {
     this.treeSeq += 1;
     const safeTag = sanitizeTag(tag, "uitree");
     const fileName = `${String(this.treeSeq).padStart(4, "0")}-${safeTag}.txt`;
@@ -348,24 +332,8 @@ export class RunDir {
       relPath: path.posix.join(this.relative, "trees", fileName),
       runRelPath: path.posix.join("trees", fileName),
     };
-    // Reserve synchronously in submission order. Late completions mutate
-    // their own entry and can never replace a newer reservation.
-    const entry: TreeWrite = { file, status: "pending" };
-    this.lastTree = entry;
-    this.enqueueWrite(() => this.writeTree(entry, content));
+    this.enqueueWrite(() => writeFile(file.absPath, content, "utf8"));
     return file;
-  }
-
-  private async writeTree(entry: TreeWrite, content: string): Promise<void> {
-    if (entry.status === "saved" && existsSync(entry.file.absPath)) return;
-    entry.status = "pending";
-    try {
-      await writeFile(entry.file.absPath, content, "utf8");
-      entry.status = "saved";
-    } catch (err) {
-      entry.status = "failed";
-      throw err;
-    }
   }
 
   private allocateLogFile(prefix: string, seq: number): SavedRunFile {

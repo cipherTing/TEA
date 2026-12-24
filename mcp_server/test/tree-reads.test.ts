@@ -81,121 +81,48 @@ it("records the finish of a failed or late actual attempt, but no fictitious ski
   expect(await regular).toBe(500);
 });
 
-it("orders pending saves by submission, including consecutive equal frames and A-B-A", async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tea-pending-tree-"));
+it("assigns a new sequential file to every save, including identical pending and flushed trees", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tea-tree-order-"));
   const run = RunDir.create(dir);
-  const reads = new SessionTreeReads();
-  let unlock = () => {};
-  const pending = new Promise<void>((resolve) => {
-    unlock = resolve;
-  });
-  const writer = run as unknown as { enqueueWrite: (fn: () => Promise<void>) => void };
-  writer.enqueueWrite(() => pending);
   try {
-    const a = reads.save(run, "A", false);
-    const same = reads.save(run, "A", true);
-    expect(same).toEqual(a);
-    unlock();
-    await run.waitForWrites();
-    const b = reads.save(run, "B", false);
-    const last = reads.save(run, "A", true);
-    expect(last.runRelPath).not.toBe(a.runRelPath);
-    expect(last.runRelPath).not.toBe(b.runRelPath);
-    expect(reads.save(run, "A", true)).toEqual(last);
+    const trees = ["树\n", "树\n", "树\r\n", "树\n"];
+    const files = trees.map((tree) => run.saveTree(tree));
     await run.flush();
-    expect(reads.save(run, "A", true)).toEqual(last);
-    expect(
-      fs
-        .readdirSync(run.treesPath())
-        .sort()
-        .map((f) => fs.readFileSync(path.join(run.treesPath(), f), "utf8")),
-    ).toEqual(["A", "B", "A"]);
-  } finally {
-    unlock();
-    await run.waitForWrites();
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-it("preserves a pending duplicate when the original write fails before the duplicate's turn", async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tea-tree-pending-failure-"));
-  const run = RunDir.create(dir);
-  const reads = new SessionTreeReads();
-  const writer = run as unknown as { enqueueWrite: (fn: () => Promise<void>) => void };
-  try {
-    fs.rmdirSync(run.treesPath());
-    reads.save(run, "A", false);
-    writer.enqueueWrite(async () => {
-      fs.mkdirSync(run.treesPath());
-    });
-    const same = reads.save(run, "A", true);
-    await expect(run.flush()).rejects.toMatchObject({ code: "ENOENT" });
-    expect(fs.readFileSync(same.absPath, "utf8")).toBe("A");
-    expect(reads.save(run, "A", true)).toEqual(same);
+    files.push(run.saveTree("树\n"));
     await run.flush();
-    expect(fs.readdirSync(run.treesPath())).toHaveLength(1);
+    expect(files.map((file) => file.runRelPath)).toEqual([
+      "trees/0001-uitree.txt",
+      "trees/0002-uitree.txt",
+      "trees/0003-uitree.txt",
+      "trees/0004-uitree.txt",
+      "trees/0005-uitree.txt",
+    ]);
+    expect(files.map((file) => fs.readFileSync(file.absPath, "utf8"))).toEqual([...trees, "树\n"]);
   } finally {
     await run.waitForWrites();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-it("never reuses a failed or removed tree before flush consumes the error", async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tea-pending-error-"));
+it("reports earlier write failures while saving subsequent identical trees independently", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tea-tree-error-"));
   const run = RunDir.create(dir);
-  const reads = new SessionTreeReads();
   try {
     fs.rmdirSync(run.treesPath());
-    const failed = reads.save(run, "A", false);
+    const failed = run.saveTree("A");
     await run.waitForWrites();
     fs.mkdirSync(run.treesPath());
-    const retry = reads.save(run, "A", true);
-    expect(retry.runRelPath).not.toBe(failed.runRelPath);
-    await run.waitForWrites();
-    fs.unlinkSync(retry.absPath);
-    const next = reads.save(run, "A", true);
-    expect(next.runRelPath).not.toBe(retry.runRelPath);
+    const retry = run.saveTree("A");
     await expect(run.flush()).rejects.toMatchObject({ code: "ENOENT" });
+    expect(retry.runRelPath).not.toBe(failed.runRelPath);
+    expect(fs.readFileSync(retry.absPath, "utf8")).toBe("A");
+    fs.unlinkSync(retry.absPath);
+    const next = run.saveTree("A");
+    await run.flush();
+    expect(next.runRelPath).not.toBe(retry.runRelPath);
     expect(fs.readFileSync(next.absPath, "utf8")).toBe("A");
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-it("reuses only identical last saved bytes and recovers from failed or deleted files", async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tea-tree-cache-"));
-  try {
-    const run = RunDir.create(dir);
-    const reads = new SessionTreeReads();
-    const one = reads.save(run, "树\n", false);
-    await run.flush();
-    expect(reads.save(run, "树\n", true)).toEqual(one);
-    const two = reads.save(run, "树\r\n", true);
-    await run.flush();
-    expect(two.runRelPath).not.toBe(one.runRelPath);
-    expect(fs.readFileSync(two.absPath, "utf8")).toBe("树\r\n");
-    const explicit = reads.save(run, "树\r\n", false);
-    await run.flush();
-    expect(explicit.runRelPath).not.toBe(two.runRelPath);
-    expect(reads.save(run, "树\r\n", true)).toEqual(explicit);
-    fs.unlinkSync(explicit.absPath);
-    const restored = reads.save(run, "树\r\n", true);
-    expect(restored.runRelPath).not.toBe(explicit.runRelPath);
-    await run.flush();
-    fs.rmSync(run.treesPath(), { recursive: true });
-    const failed = reads.save(run, "changed", false);
-    await expect(run.flush()).rejects.toMatchObject({ code: "ENOENT" });
-    fs.mkdirSync(run.treesPath());
-    const retry = reads.save(run, "changed", true);
-    await run.flush();
-    expect(retry.runRelPath).not.toBe(failed.runRelPath);
-    expect(fs.readFileSync(retry.absPath, "utf8")).toBe("changed");
-    const nextDir = RunDir.create(dir);
-    const fresh = reads.save(nextDir, "changed", true);
-    await nextDir.flush();
-    expect(fresh.absPath).not.toBe(retry.absPath);
-    expect(fs.readFileSync(fresh.absPath, "utf8")).toBe("changed");
-  } finally {
+    await run.waitForWrites();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

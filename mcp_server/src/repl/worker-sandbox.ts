@@ -287,12 +287,15 @@ export const SANDBOX_BOOTSTRAP_SOURCE = String.raw`(function bootstrapTeaSandbox
     return val;
   }
 
-  function UiTreeSnapshot(fields, platform) {
-    const cloned = cloneToSandbox(fields);
-    const keys = objectGetOwnPropertyNames(cloned);
-    for (let i = 0; i < keys.length; i += 1) defData(this, keys[i], cloned[keys[i]]);
-    weakMapSet.call(snapshotState, this, { platform, parsed: null, owner: {} });
+  function UiTreeSnapshot(fields, state) {
+    const keys = objectGetOwnPropertyNames(fields);
+    for (let i = 0; i < keys.length; i += 1) defData(this, keys[i], fields[keys[i]]);
+    weakMapSet.call(snapshotState, this, state);
     objectFreeze(this);
+  }
+  function finalizeSnapshotWithSavedPath(snap, savedPath) {
+    // Keep the selector's frozen view pathless and share its lazy parse and node ownership.
+    return new UiTreeSnapshot({ ...snap, savedPath }, weakMapGet.call(snapshotState, snap));
   }
   attachQueryMethods(UiTreeSnapshot.prototype, (self) => getParsedSnapshot(self).roots);
   UiTreeSnapshot.prototype.diff = function diff(base) {
@@ -342,8 +345,9 @@ export const SANDBOX_BOOTSTRAP_SOURCE = String.raw`(function bootstrapTeaSandbox
         args,
         (kind, value, wireA, wireB) => {
           if (kind === "image") resolve(wrapScreenshot(value, wireA, wireB));
-          else if (kind === "tree") resolve(new UiTreeSnapshot(value, wireA));
-          else if (method === "fastFindByImage") resolve(wrapVision(value));
+          else if (kind === "tree") {
+            resolve(new UiTreeSnapshot(cloneToSandbox(value), { platform: wireA, parsed: null, owner: {} }));
+          } else if (method === "fastFindByImage") resolve(wrapVision(value));
           else resolve(cloneToSandbox(value));
         },
         (name, message, code) => reject(createSandboxError(name, message, code)),

@@ -1597,6 +1597,206 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
     }
   });
 
+  it.each(["android", "ios-simulator"] as const)(
+    "waitFor validates options before RPC and preserves the default node result on %s",
+    async (platform) => {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-wait-options-"));
+      const h = createMockHarness();
+      h.trees = [buttonTree("@abc123")];
+      const provider = { ...h.provider, platform };
+      const server = new TeaServer({ sessions: new SessionManager(() => provider) });
+      const tools = createDirectToolHandlers(server);
+      try {
+        await tools.get("preflight")!({ platform, workspace_root: tmp, goal: "Check wait options" });
+        const invoke = vi.spyOn(server.kernel, "invoke");
+        const before = h.pageCalls;
+        const invalid = await tools.get("tea_run_code")!({
+          description: "Reject invalid options locally",
+          code: `
+            const bad = [undefined, null, 1, "true",
+              ...[[], new Date(), new Map(), /abc/].map(x => Object.assign(x, { timeoutMs: 1000 })),
+              new (class { timeoutMs = 1000 })(), Object.create({ timeoutMs: 1000 }),
+              { timeoutMs: 1000, extra: true }, { timeoutMs: 1000, [Symbol()]: true },
+              Object.defineProperty({ timeoutMs: 1000 }, "extra", { value: true }),
+              ...[null, 1, "true", {}, []].map(includeSnapshot => ({ timeoutMs: 1000, includeSnapshot }))];
+            for (const options of bad) {
+              try { await tea.waitFor(s => s.roots[0], options); }
+              catch (e) { if (e.code === "invalid_argument") continue; throw e; }
+              throw Error("accepted invalid options");
+            }
+          `,
+        });
+        expect(invalid.isError, textOf(invalid)).toBe(false);
+        expect(invoke).not.toHaveBeenCalled();
+        expect(h.treeCalls).toBe(0);
+        expect(h.pageCalls).toBe(before);
+        expect(h.performs).toHaveLength(0);
+        server.kernel.uiTreeMinIntervalMs = 0;
+        const legacy = await tools.get("tea_run_code")!({
+          description: "Return the selected node by default",
+          code: `
+            for (const opts of [{}, { includeSnapshot: false }, { includeSnapshot: undefined }]) {
+              let selected;
+              const result = await tea.waitFor(s => selected = s.roots[0], { timeoutMs: 2000, ...opts });
+              if (result !== selected || result.ref !== "@abc123") throw Error("changed default return");
+            }
+          `,
+        });
+        expect(legacy.isError, textOf(legacy)).toBe(false);
+        expect(h.treeCalls).toBe(3);
+      } finally {
+        await server.dispose();
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each(["android", "ios-simulator"] as const)(
+    "waitFor includeSnapshot shares the matching %s tree and preserves selector errors",
+    async (platform) => {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-wait-match-"));
+      const h = createMockHarness();
+      const ready = '[200x300 rotation=0]\nd0 @abc123 Button text="Ready" [0,0][50,40]';
+      h.trees = [ready.replace("Ready", "Busy"), ready];
+      const provider: DeviceProvider = {
+        ...h.provider, platform,
+        async tree(...args) {
+          return { ...await h.provider.tree(...args), page: "example.app" };
+        },
+      };
+      const server = new TeaServer({ sessions: new SessionManager(() => provider) });
+      const tools = createDirectToolHandlers(server);
+      try {
+        await tools.get("preflight")!({ platform, workspace_root: tmp, goal: "Check matching frame" });
+        server.kernel.uiTreeMinIntervalMs = 0;
+        const { runDir } = server.sessions.requireActive();
+        const result = await tools.get("tea_run_code")!({
+          description: "Query the matching frame and reject its nodes in later waits",
+          code: `
+            const frames = [];
+            const options = { timeoutMs: 2000, includeSnapshot: true };
+            const { node, snapshot } = await tea.waitFor(s => {
+              if ("savedPath" in s) throw Error("premature savedPath");
+              frames.push(s);
+              return s.find({ matchText: "Ready" });
+            }, options);
+            if (frames.length !== 2 || frames.some(s => "savedPath" in s)) throw Error("changed callback view");
+            if (!Object.isFrozen(snapshot) || snapshot.roots !== frames[1].roots ||
+                snapshot.find(n => n === node) !== node || snapshot.byRef("@abc123") !== node ||
+                snapshot.width !== 200 || snapshot.${platform === "android" ? "page" : "app"} !== "example.app" ||
+                snapshot.diff(frames[1].tree) !== "[diff unchanged]" ||
+                !snapshot.diff(frames[0].tree).includes("Ready")) throw Error("wrong snapshot");
+            inspect(snapshot.savedPath, node.text);
+            let stale;
+            try { await tea.waitFor(() => snapshot.roots[0], options); } catch (e) { stale = e.code; }
+            if (stale !== "invalid_argument") throw Error("accepted previous node");
+            const original = new Error("original selector error");
+            let caught;
+            try { await tea.waitFor(() => { throw original; }, options); } catch (e) { caught = e; }
+            if (caught !== original) throw Error("lost original error");
+          `,
+        });
+        expect(result.isError, textOf(result)).toBe(false);
+        const rows = fs.readFileSync(runDir.tracePath(), "utf8").trim().split("\n")
+          .map(line => JSON.parse(line)).filter(row => row.op === "waitFor");
+        expect(rows).toHaveLength(3);
+        expect(rows[0]).toMatchObject({
+          tree: "trees/0001-uitree.txt", result: { polls: 2, matched: true, timedOut: false },
+        });
+        expect(textOf(result)).toContain(`${runDir.relative}/${rows[0].tree}`);
+        expect(fs.readFileSync(path.join(runDir.absPath(), rows[0].tree), "utf8")).toBe(ready);
+        expect(rows[1].error_code).toBe("invalid_argument");
+        expect(rows[2].error_msg).toBe("original selector error");
+        expect(h.treeCalls).toBe(4);
+      } finally {
+        await server.dispose();
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each(["android", "ios-simulator"] as const)(
+    "waitFor includeSnapshot returns the last completed %s frame on timeout, or null without one",
+    async (platform) => {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-wait-timeout-"));
+      const h = createMockHarness();
+      h.trees = [buttonTree("@first1"), buttonTree("@final2"), buttonTree("@third3")];
+      const provider = { ...h.provider, platform };
+      const server = new TeaServer({ sessions: new SessionManager(() => provider) });
+      const tools = createDirectToolHandlers(server);
+      try {
+        await tools.get("preflight")!({ platform, workspace_root: tmp, goal: "Check timeout frames" });
+        const session = server.sessions.requireActive();
+        const { runDir } = session;
+        server.kernel.uiTreeMinIntervalMs = 60_000;
+        const invoke = server.kernel.invoke.bind(server.kernel);
+        let deadline = 0;
+        vi.spyOn(server.kernel, "invoke").mockImplementation(async (method, args) => {
+          const value = await invoke(method, args);
+          if (method === "waitFor") {
+            const step = args[0] as { kind: string; deadlineMs: number };
+            if (step.kind === "start") deadline = step.deadlineMs;
+            // Complete the second capture on time but deliver it after the worker deadline.
+            if (step.kind === "poll" && value !== null) {
+              await new Promise(resolve => setTimeout(resolve, deadline - Date.now() + 10));
+            }
+          }
+          return value;
+        });
+        const result = await tools.get("tea_run_code")!({
+          description: "Time out in transit, then during cooldown",
+          code: `
+            let calls = 0;
+            const late = await tea.waitFor(s => {
+              calls++;
+              return s.byRef("@final2");
+            }, { timeoutMs: 600, includeSnapshot: true });
+            if (calls !== 1 || late.node !== null || !late.snapshot.byRef("@final2")) throw Error("lost last frame");
+            inspect(late.snapshot.savedPath);
+            const empty = await tea.waitFor(() => { throw Error("unexpected frame"); },
+              { timeoutMs: 500, includeSnapshot: true });
+            if (empty.node !== null || empty.snapshot !== null) throw Error("expected no frame");
+            for (const opts of [{}, { includeSnapshot: false }, { includeSnapshot: undefined }]) {
+              const missed = await tea.waitFor(() => null, { timeoutMs: 500, ...opts });
+              if (missed !== null) throw Error("changed default timeout");
+            }
+          `,
+        });
+        expect(result.isError, textOf(result)).toBe(false);
+        expect(h.treeCalls).toBe(2);
+        // Allow one regular read. A null poll must not erase the previous snapshot.
+        session.lastUiTreeFinishedAtMs = null;
+        const missed = await tools.get("tea_run_code")!({
+          description: "Keep the last frame after a null poll",
+          code: `
+            let seen;
+            const miss = await tea.waitFor(s => { seen = s; }, { timeoutMs: 2000, includeSnapshot: true });
+            if (miss.node !== null || miss.snapshot.roots !== seen.roots ||
+                !miss.snapshot.byRef("@third3") || "savedPath" in seen) throw Error("wrong last frame");
+            inspect(miss.snapshot.savedPath);
+          `,
+        });
+        expect(missed.isError, textOf(missed)).toBe(false);
+        expect(h.treeCalls).toBe(3);
+        const rows = fs.readFileSync(runDir.tracePath(), "utf8").trim().split("\n")
+          .map(line => JSON.parse(line)).filter(row => row.op === "waitFor");
+        expect(rows.map(row => row.result)).toEqual(
+          [2, 0, 0, 0, 0, 1].map(polls => ({ polls, matched: false, timedOut: true })),
+        );
+        for (const row of rows.slice(1, 5)) expect(row).not.toHaveProperty("tree");
+        expect(fs.readdirSync(runDir.treesPath())).toHaveLength(2);
+        for (const [row, output, tree] of [[rows[0], result, h.trees[1]], [rows[5], missed, h.trees[2]]] as const) {
+          expect(row.tree).toMatch(/^trees\//);
+          expect(textOf(output)).toContain(`${runDir.relative}/${row.tree}`);
+          expect(fs.readFileSync(path.join(runDir.absPath(), row.tree), "utf8")).toBe(tree);
+        }
+      } finally {
+        await server.dispose();
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    },
+  );
+
   it.each(["android", "ios-simulator"] as const)("waitFor never backfills an absent final foreground on %s", async platform => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-wait-missing-"));
     const h = createMockHarness();
@@ -1641,7 +1841,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
     }
   });
 
-  it("waitFor isolates concurrent callers, keeps the last foreground and reuses only saved tree bytes", async () => {
+  it("waitFor isolates concurrent callers and saves each final frame with its own foreground and path", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-wait-summary-"));
     const h = createMockHarness();
     const first = '[200x300]\nd0 @abc123 Button text="Busy" [0,0][50,40]';
@@ -1696,11 +1896,12 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
         .map(line=>JSON.parse(line)).filter(r=>r.op==="uiTree"||r.op==="waitFor");
       expect(reads.map(r=>r.app)).toEqual(["new.app",null,null,"explicit.app","later.app",null]);
       expect(reads.map(r=>r.result.polls)).toEqual([2,1,1,undefined,1,1]);
-      expect(reads[0].tree).toBe(reads[1].tree);
-      expect(reads[1].tree).toBe(reads[2].tree);
-      expect(reads[3].tree).toBe(reads[4].tree);
-      expect(reads[4].tree).not.toBe(reads[5].tree);
-      expect(fs.readdirSync(session.runDir.treesPath())).toHaveLength(3);
+      expect(reads.map(r => r.tree)).toEqual(
+        [1, 2, 3, 4, 5, 6].map(i => `trees/000${i}-uitree.txt`),
+      );
+      expect(reads.map(r => fs.readFileSync(path.join(session.runDir.absPath(), r.tree), "utf8")))
+        .toEqual([ready, ready, ready, first, first, `${first}\n`]);
+      expect(fs.readdirSync(session.runDir.treesPath())).toHaveLength(6);
     } finally {
       await server.dispose();
       fs.rmSync(tmp,{recursive:true,force:true});
@@ -1753,7 +1954,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(rows).toHaveLength(2);
       expect(rows[0]).toMatchObject({ok:false,result:{polls:1,matched:false,timedOut:false}});
       expect(rows[1]).toMatchObject({ok:true,result:{polls:1,matched:true,timedOut:false}});
-      expect(rows[0].tree).toBe(rows[1].tree);
+      expect(rows.map(r => r.tree)).toEqual(["trees/0001-uitree.txt", "trees/0002-uitree.txt"]);
       expect(rows[0].run_code_id).not.toBe(rows[1].run_code_id);
     } finally {
       await server.dispose();
@@ -1783,8 +1984,8 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(rows).toHaveLength(3);
       expect(rows[0]).toMatchObject({ok:false,error_msg:"stop selector",result:{polls:1,matched:false,timedOut:false}});
       expect(rows[1]).toMatchObject({ok:false,error_code:"timeout",result:{polls:1,matched:false,timedOut:false}});
-      expect(rows[0].tree).toBeTruthy();
-      expect(rows[1].tree).toBe(rows[0].tree);
+      expect(rows[0].tree).toBe("trees/0001-uitree.txt");
+      expect(rows[1].tree).toBe("trees/0002-uitree.txt");
       expect(rows[2]).toMatchObject({ok:false,error_code:"cancelled"});
       expect(session.treeReads.active).toBeNull();
     } finally {
