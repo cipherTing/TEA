@@ -92,6 +92,12 @@ describe("v0.1.4 Automated Contract Gates", () => {
     for (const platform of ["android","ios-simulator","ios-device"] as const) {
       const configured = buildApiReference({hasJevService:()=>true},platform);
       expect(Buffer.byteLength(configured,"utf8")).toBeLessThanOrEqual(platform==="android"?12_500:13_000);
+      for (const ref of [configured, buildApiReference({hasJevService:()=>false}, platform)]) {
+        expect(Buffer.byteLength(ref, "utf8")).toBeLessThanOrEqual(platform === "android" ? 12_500 : 13_000);
+        expect(ref).toContain("Reuse `snapshot` for queries/diff; skip `uiTree()` right after.");
+        expect(ref).toContain('if (node) inspect(node.text, snapshot?.find({ matchText: "<next>" })?.text)');
+        expect(ref).not.toContain("null in `waitFor`");
+      }
     }
     for (const ref of [androidRef, iosSimRef, iosDevRef]) {
       expect(ref).not.toContain("Error-Code Recovery Quick Table");
@@ -175,6 +181,24 @@ describe("v0.1.4 Automated Contract Gates", () => {
     }
     expect(iosRef).toContain("tea.isAccessibilityReady(");
     expect(androidRef).not.toContain("tea.isAccessibilityReady(");
+    expect(TEA_METHOD_NAMES).not.toContain("isAccessibilityReady");
+    expect(TEA_METHOD_NAMES).not.toContain("waitForPage");
+    expect(TEA_METHOD_SPECS.find(s => s.name === "waitForPage")).toMatchObject({
+      androidOnly: true, namespace: "top", category: "call", traceType: "observe", readOnlyTimeout: true,
+    });
+    expect(TEA_ALL_METHOD_NAMES).toContain("waitForPage");
+    expect(TEA_WORKER_TOP_METHODS).toContain("waitForPage");
+    expect(TEA_RPC_SCHEMAS).toHaveProperty("waitForPage");
+    expect(androidRef).toContain("tea.waitForPage(");
+    for (const vision of [false, true]) {
+      const port = { hasJevService: () => vision };
+      expect(buildApiReference(port, "android")).toContain(
+        "tea.waitForPage(page: string | RegExp, opts: { timeoutMs: number }): Promise<UiTreeSnapshot | null>",
+      );
+      for (const platform of ["ios-simulator", "ios-device"] as const) {
+        expect(buildApiReference(port, platform)).not.toContain("waitForPage");
+      }
+    }
   });
 
   it("Gate 4: enforces core module max-line guard (src/kernel/*.ts <= 550, src/repl/*.ts <= 500)", () => {
@@ -203,6 +227,7 @@ describe("Whole RPC argument lists", () => {
     isAccessibilityReady: ["example.app"],
     uiTree: [{}],
     waitFor: [{kind:"start",id:1,deadlineMs:1000,timeoutMs:1000}],
+    waitForPage: [{kind:"start",id:1,deadlineMs:1000,timeoutMs:1000}],
     screenshot: [],
     click: [{kind:"node",ref:"@save01",options:{durationMs:40}}],
     typeText: ["test",{}],

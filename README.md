@@ -271,7 +271,7 @@ unzip tea-skills-v0.1.5.zip -d ~/.claude/skills/
 |---|---|
 | **会话信息** | `tea.getCapabilities()` |
 | **应用与链接** | `tea.listApps()`、`tea.openApp()`、`tea.openUrl()`、`tea.closeApp()` |
-| **观察与等待** | `tea.uiTree()`、`tea.screenshot()`、`tea.waitFor()`、`tea.waitTransient()`、`tea.sleep()`、`tea.isAccessibilityReady()` *（仅 iOS）* |
+| **观察与等待** | `tea.uiTree()`、`tea.screenshot()`、`tea.waitFor()`、`tea.waitForPage()` *（仅 Android）*、`tea.waitTransient()`、`tea.sleep()`、`tea.isAccessibilityReady()` *（仅 iOS）* |
 | **节点与位置** | 在快照中用 `snap.filter(n => n.bounds?.contains([x, y]))` 列出覆盖某点的节点，确认目标后用 `await node.click()` 点击 |
 | **交互操作** | `tea.click(point)`、`tea.typeText()`、`tea.setClipboard()`、`tea.scroll()`、`tea.swipe()`、`tea.drag()`、`tea.pressKey()` |
 | **视觉定位** | `tea.fastFindByImage()` *（可选，需配置 `JEV_*`）* |

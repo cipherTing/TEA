@@ -11,6 +11,10 @@ import { formatUiTreeThrottleDelay, sanitizeTraceValue } from "./types.js";
 
 const FINALIZE_TIMEOUT_MS = 5_000;
 
+export function isTreeWaitMethod(method: string): boolean {
+  return method === "waitFor" || method === "waitForPage";
+}
+
 function formatFallbackOffset(rawOffset: unknown): string | null {
   if (rawOffset === undefined) return null;
   if (Array.isArray(rawOffset) && rawOffset.length === 2) {
@@ -145,7 +149,7 @@ export function recordCallOutcome(opts: {
         ? { queue_wait_ms: traceCtx.queueWaitMs }
         : {}),
       ...(ok && traceCtx.actionWarning !== undefined ? { warning: traceCtx.actionWarning } : {}),
-      ...((ok || method === "waitFor") && traceCtx.result !== undefined
+      ...((ok || isTreeWaitMethod(method)) && traceCtx.result !== undefined
         ? { result: traceCtx.result }
         : {}),
       ...(!ok && errorCode ? { error_code: errorCode } : {}),
@@ -191,7 +195,7 @@ export function recordCallOutcome(opts: {
     orderSeq,
     op: spec.name,
     detail:
-      ok || (method === "waitFor" && traceCtx.callSummary)
+      ok || (isTreeWaitMethod(method) && traceCtx.callSummary)
         ? (traceCtx.callSummary ?? "ok")
         : `error ${errorCode ?? "command_failed"} ${formatDurationSec(durationMs)}${delaySuffix}`,
     durationMs,
@@ -233,7 +237,7 @@ export async function finalizeRun(
   opts?: { timedOut?: boolean; cancelled?: boolean; timeoutMs?: number },
 ): Promise<void> {
   // A worker may return a result without awaiting its last operation.
-  scope.abortWait?.(opts?.timedOut ? "timeout" : "cancelled", "Run ended during waitFor.");
+  scope.abortWait?.(opts?.timedOut ? "timeout" : "cancelled", "Run ended during a tree wait.");
   const session = scope.session;
   if (!session || session.closed) return;
 

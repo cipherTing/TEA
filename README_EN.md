@@ -271,7 +271,7 @@ unzip tea-skills-v0.1.5.zip -d ~/.claude/skills/
 |---|---|
 | **Session Info** | `tea.getCapabilities()` |
 | **Apps &amp; Links** | `tea.listApps()`, `tea.openApp()`, `tea.openUrl()`, `tea.closeApp()` |
-| **Observe &amp; Wait** | `tea.uiTree()`, `tea.screenshot()`, `tea.waitFor()`, `tea.waitTransient()`, `tea.sleep()`, `tea.isAccessibilityReady()` *(iOS only)* |
+| **Observe &amp; Wait** | `tea.uiTree()`, `tea.screenshot()`, `tea.waitFor()`, `tea.waitForPage()` *(Android only)*, `tea.waitTransient()`, `tea.sleep()`, `tea.isAccessibilityReady()` *(iOS only)* |
 | **Nodes &amp; positions** | Use `snap.filter(n => n.bounds?.contains([x, y]))` to list nodes covering a point in the snapshot. Once you identify the target, use `await node.click()`. |
 | **Interactions** | `tea.click(point)`, `tea.typeText()`, `tea.setClipboard()`, `tea.scroll()`, `tea.swipe()`, `tea.drag()`, `tea.pressKey()` |
 | **Visual Locate** | `tea.fastFindByImage()` *(optional, requires `JEV_*`)* |

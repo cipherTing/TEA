@@ -365,6 +365,7 @@ export const SANDBOX_BOOTSTRAP_SOURCE = String.raw`(function bootstrapTeaSandbox
     const m = topMethods[i];
     if (m === "click") def(teaApi, m, click);
     else if (m === "waitFor") def(teaApi, m, waitFor);
+    else if (m === "waitForPage") def(teaApi, m, waitForPage);
     else def(teaApi, m, function teaMethod(...args) { return rpcCall(m, args); });
   }
   const mapApi = objectCreate(null);

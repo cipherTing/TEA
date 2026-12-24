@@ -20,7 +20,7 @@ function buildCoreSection(platform: TargetPlatform, visionConfigured: boolean): 
   const visionTarget = visionConfigured ? " | FastFindResult" : "";
   const windowHeaderRule = isIos
     ? "`uiTree()` always emits `[window id=w... type=<app|system|...> layer=N bounds=[x1,y1][x2,y2]? focused? filtered?]` headers in descending Z-order."
-    : "Multi-window or `windows`-filtered `uiTree()` dumps emit `[window id=w... type=<app|ime|system|...> layer=N bounds=[x1,y1][x2,y2]? focused? filtered?]` headers in descending Z-order.";
+    : "Multi-window or `windows`-filtered trees use `[window id=w... type=<app|ime|system|...> layer=N bounds=[x1,y1][x2,y2]? focused? filtered?]` headers in descending Z-order.";
   const simKeyboardField =
     platform === "ios-simulator" ? " hardwareKeyboardConnected?: boolean | null;" : "";
 
@@ -28,8 +28,8 @@ function buildCoreSection(platform: TargetPlatform, visionConfigured: boolean): 
 
 ## Observe, act and verify
 - Reuse a snapshot or read \`const snap = await tea.uiTree()\`. Compare \`inspect(snap.tree)\` with \`inspect(await tea.screenshot())\`.
-- \`await node.click()\` follows a moving control. \`await tea.click([x,y])\` taps a fixed point. Bounds are snapshots.
-- Use \`tea.waitFor\` with context to distinguish identical labels across screens.
+- \`await node.click()\` tracks a moving control. \`await tea.click([x,y])\` taps a fixed point. Bounds are snapshots.
+- Use screen context in \`tea.waitFor\` to distinguish identical labels.
 - Verify effects before repeating input. No silent retries, method changes or rollback. \`tea.typeText\` targets the focused input.
 
 ## Worker Globals
@@ -37,16 +37,16 @@ function buildCoreSection(platform: TargetPlatform, visionConfigured: boolean): 
 - \`inspect(...values)\` shows text or images. Explicit captures auto-save.
 
 ## UI Tree Objects
-- Local queries use pre-order DFS including self. \`find\`/\`byRef\` return the first hit. Check uniqueness with \`filter\`. \`closest\` tests self then parents.
-- \`node.ref\` may repeat or be absent. Recheck the target on a fresh tree after \`stale_element\`.
+- Local pre-order DFS includes self. \`find\`/\`byRef\` return the first hit. Check uniqueness with \`filter\`. \`closest\` tests self then parents.
+- \`node.ref\` may repeat or be absent. After \`stale_element\`, recheck on a fresh tree.
 - \`snap.filter(n => n.bounds?.contains([x,y]))\` includes occluded nodes.
 - \`uiTree()\` interval: 500ms. Successful actions except \`setClipboard\` reset it.
-- \`snap.tree\`: physical pixels, \`[WxH rotation=R]\`, depth prefix \`d<N>\`. \`includeInvisible: true\` adds hidden/off-screen nodes without refs.
+- \`snap.tree\`: physical px, \`[WxH rotation=R]\`, depth prefix \`d<N>\`. \`includeInvisible: true\` adds hidden/off-screen nodes without refs.
 - Default: app windows, dialogs, keyboard and focused alerts. \`includeSystemUi: true\` adds unfocused system bars.
-- ${windowHeaderRule} Unknown window bounds are omitted (\`null\`). Empty bounds retain measured origins. Both reject gestures but may have usable children. \`windows: ["w..."]\` filters windows (focused system alerts stay expanded).
+- ${windowHeaderRule} Unknown window bounds are omitted (\`null\`). Empty bounds retain measured origins. Both reject gestures but may have usable children. \`windows: ["w..."]\` filters windows except focused system alerts.
 - \`after.diff(before)\`: local +/-, \`[diff unchanged]\` or full tree with reason.
 
-## Core API (all \`tea.*\` methods are async)
+## Core API (\`tea.*\` is async)
 \`\`\`ts
 type ActionResult = { dispatched: true; detail?: string; warning?: string };
 type ScreenshotHandle = { width: number; height: number; format: string; savedPath: string };
@@ -77,7 +77,7 @@ tea.openUrl(url: string): Promise<ActionResult>
 
 // Observation
 type UiNodeQuery = Match & { visible?: boolean };
-type UiNodeMatcher = ((node: UiNode) => unknown) | UiNodeQuery; // synchronous, read-only predicates only
+type UiNodeMatcher = ((node: UiNode) => unknown) | UiNodeQuery; // synchronous, read-only predicates
 type Queryable = { find(m: UiNodeMatcher): UiNode | null; filter(m: UiNodeMatcher): UiNode[]; some(m: UiNodeMatcher): boolean; every(m: UiNodeMatcher): boolean; byRef(ref: string): UiNode | null };
 type Press = { durationMs?: number /* 40..10000, omit for a normal tap */ };
 type NodeClick = Press & { offset?: Point; timeoutMs?: number /* original target only, 0..500, default 0 */ };
@@ -108,7 +108,7 @@ tea.screenshot(): Promise<ScreenshotHandle>
 
 // Actions
 type PointClick = Press & { unit?: "px" | "percent"; description?: string;
-  expectedWidth?: number; expectedHeight?: number }; // supply positive integer dimensions together or omit both
+  expectedWidth?: number; expectedHeight?: number }; // both positive integers or both omitted
 tea.click(point: Point, opts?: PointClick): Promise<ActionResult>
 tea.setClipboard(text: string): Promise<ActionResult> // clipboard write only
 // within: node resolves live, node.bounds stays fixed. Omit for full screen. Explicit undefined is invalid.
@@ -127,15 +127,15 @@ tea.drag(
   },
 ): Promise<ActionResult> // press-hold-move-hold-release
 
-// App Map works offline. Reuse the returned project directory name.
+// Offline App Map. Reuse the returned project_dir.
 tea.map.overview(opts?: { workspaceRoot?: string; project?: string; root?: string; maxDepth?: number /* 1..8 */; includeAudit?: boolean }): Promise<{ initialized: boolean; multiple?: boolean; projects?: Array<{ project: string; project_dir: string; app_id?: string }>; report: string; project?: string; project_dir?: string; page_count?: number; feature_count?: number; domain_count?: number; audit_errors?: number; audit_warnings?: number }>
 tea.map.inspect(opts: { workspaceRoot?: string; project?: string; node?: string; query?: string; route?: "page" | "layout" | "branch" | "modal" | "external"; kind?: "panel" | "section" | "overlay"; depth?: number /* 0..3 */; direction?: "in" | "out" | "both"; edgeTypes?: Array<"parent" | "nav" | "lateral" | "back" | "feature" | "domain" | "embed" | "index">; limit?: number /* 1..50 */ }): Promise<{ project: string; app_id?: string; report: string }> // supply node alone or query/route/kind (at least one, route excludes kind)
 tea.map.route(opts: { workspaceRoot?: string; project?: string; from: string; to: string; maxHops?: number /* 1..12 */; alternatives?: number /* 1..3 */; exclude?: string[] /* existing pages other than from/to */ }): Promise<{ project: string; found?: boolean; already_at?: boolean; routes?: unknown[]; report: string }>
 \`\`\`
 
 ### Matching & Offsets
-- \`matchType\` matches tags. Snapshot regex uses JS RegExp (flags \`is\`).
-- \`offset?: [dx, dy]\` shifts the live center in px. Screen and occlusion checks use the shifted point.
+- \`matchType\` matches tags. Node regex uses JS RegExp (flags \`is\`).
+- \`offset?: [dx, dy]\` shifts the live center in px before screen and occlusion checks.
 - \`node.click({offset:[20,-10]})\` taps right 20, up 10. \`node.bounds?.point([20,-10])\` only computes. \`node.click({durationMs:800})\` holds 800 ms.
 `;
 }
@@ -151,13 +151,15 @@ tea.waitTransient(opts: { matchText: string; matchMode?: "contains" | "exact" | 
 
 const ANDROID_PLATFORM_SECTION = `
 ## Platform Specification: Android (\`platform: "android"\`)
-- \`appId\` = package name, \`matchType\` = widget class, \`page\` = \`pkg/FullActivity\` (separate read, null in \`waitFor\`). Extra fields: \`.clickable\`, \`.longClickable\`, \`.checkable\`, \`.focusable\`, \`.inputType\`.
-- \`ACTION_SET_TEXT\` replaces (\`""\` clears). \`{append:true}\` appends. To paste, focus the field, \`tea.setClipboard(text)\`, then \`tea.pressKey("paste")\`.
+- \`appId\` = package name, \`matchType\` = widget class, \`page\` = \`pkg/FullActivity\` (separate read). Extra fields: \`.clickable\`, \`.longClickable\`, \`.checkable\`, \`.focusable\`, \`.inputType\`.
+- \`ACTION_SET_TEXT\` replaces (\`""\` clears). \`{append:true}\` appends. Paste: focus, \`tea.setClipboard(text)\`, \`tea.pressKey("paste")\`.
 - Crash/ANR logs: \`runs/<id>/logs/\` plus \`<system-reminder>\`. Manual touches: \`user_interaction\`.
 
 \`\`\`ts
 tea.listApps(opts?: { includeSystemApps?: boolean; query?: string }): Promise<{ total: number; matched: number; query?: string; apps: Array<{ appId: string; name: string | null; entries?: string[] }> }>
 tea.openApp(appId: string, opts?: { entry?: string }): Promise<ActionResult>
+// Wait for Activity (substring/regex). Final snapshot or null on timeout. For controls use tea.waitFor(s => ...).
+tea.waitForPage(page: string | RegExp, opts: { timeoutMs: number }): Promise<UiTreeSnapshot | null>
 tea.typeText(text: string, opts?: { append?: boolean }): Promise<ActionResult>
 tea.pressKey(key: "home" | "enter" | "backspace" | "paste" | "back" | "recents" | "notifications", opts?: { count?: number }): Promise<ActionResult>
 ${transientSignature(false)}
@@ -223,30 +225,26 @@ const VISION_UNCONFIGURED_GUIDANCE = `
 
 const ORCHESTRATION = `
 ## Selecting and waiting
-- One \`waitFor\` at a time. Select a current node synchronously or return null/undefined to retry. Errors propagate. Only the final tree is saved.
-- \`includeSnapshot\` defaults to false (node only). Set true for \`{ node, snapshot }\` with the matching frame. On timeout the node is null and the snapshot is the last completed frame, or null if none.
+- One tree wait at a time. \`waitFor\`: select a current node synchronously or retry via null/undefined. Errors propagate. Only the final tree is saved.
+- \`includeSnapshot\` (default false: node only) returns \`{ node, snapshot }\` (timeout: null node, last frame or null). Reuse \`snapshot\` for queries/diff; skip \`uiTree()\` right after.
 - Bound gestures and check progress. \`sleep\` only delays.
 
 \`\`\`ts
-// The destination must be absent before the tap.
+// Destination must be absent before tapping.
 const before = await tea.uiTree();
 const title = "<title>";
 const isRow = n => n.tag === "<row type>";
 const titles = before.filter(n => n.text === title);
 const row = titles.length === 1 ? titles[0].closest(isRow) : null;
-const hits = row?.filter(n =>
-  n.tag === "<control type>" && n.text === "<action>" && n.closest(isRow) === row
-) ?? [];
+const hits = row?.filter(n => n.tag === "<control type>" && n.text === "<action>" && n.closest(isRow) === row) ?? [];
 if (hits.length === 1 && hits[0].ref && !hits[0].disabled) {
   await hits[0].click();
-  // Match in the destination even if the old row remains.
+  // The old row may remain.
   const { node, snapshot } = await tea.waitFor(s => {
-    const matches = s.filter(n =>
-      n.text === title && n.closest(p => p.id === "<destination id>")
-    );
+    const matches = s.filter(n => n.text === title && n.closest(p => p.id === "<destination id>"));
     return matches.length === 1 ? matches[0] : null;
   }, { timeoutMs: 3000, includeSnapshot: true });
-  if (node) inspect(node.text);
+  if (node) inspect(node.text, snapshot?.find({ matchText: "<next>" })?.text); // No new uiTree().
   else inspect("Timed out", snapshot?.diff(before));
 } else inspect(titles.length, hits.map(n => [n.text, n.disabled, n.bounds?.center]));
 \`\`\`

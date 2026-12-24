@@ -6,7 +6,7 @@ import { RunDir } from "../src/run-dir.js";
 import { SessionTreeReads, type TreeWait } from "../src/session/tree-reads.js";
 
 function nextWait(deadlineMs: number): TreeWait {
-  return { id: 1, deadlineMs, polls: 0, abort: vi.fn(), finish: vi.fn(), poll: vi.fn() };
+  return { method: "waitFor", id: 1, deadlineMs, polls: 0, abort: vi.fn(), finish: vi.fn(), poll: vi.fn() };
 }
 
 afterEach(() => {

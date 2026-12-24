@@ -6,6 +6,7 @@ const FAST_POLLS = 6;
 const FAST_WINDOW_MS = 600;
 
 export interface TreeWait {
+  readonly method: "waitFor" | "waitForPage";
   id: number;
   deadlineMs: number;
   polls: number;

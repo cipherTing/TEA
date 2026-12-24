@@ -1811,6 +1811,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       await tools.get("preflight")!({platform,workspace_root:tmp,goal:"Check missing foreground"});
       const session = server.sessions.requireActive();
       session.observePage("stale.app");
+      h.currentPage = null;
       const poll = vi.spyOn(session, "pollDeviceEvents");
       const before = h.pageCalls;
       const key = platform==="android" ? "page" : "app";
@@ -1830,7 +1831,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(poll.mock.calls.map(args=>args[0])).toEqual([null]);
       expect(session.currentPage).toBeNull();
       expect(session.observedPages.has("middle.app")).toBe(false);
-      expect(h.pageCalls).toBe(before);
+      expect(h.pageCalls).toBe(before + (platform === "android" ? 2 : 0));
       const rows = fs.readFileSync(session.runDir.tracePath(),"utf8").trim().split("\n")
         .map(line=>JSON.parse(line)).filter(r=>r.op==="waitFor");
       expect(rows).toHaveLength(1);
@@ -1838,6 +1839,238 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
     } finally {
       await server.dispose();
       fs.rmSync(tmp,{recursive:true,force:true});
+    }
+  });
+
+  it("waitFor reads Android trees and pages together, observing and saving only the last pair", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-wait-activity-"));
+    const h = createMockHarness();
+    const server = new TeaServer({ sessions: new SessionManager(() => h.provider) });
+    const tools = createDirectToolHandlers(server);
+    try {
+      await tools.get("preflight")!({ platform: "android", workspace_root: tmp, goal: "Wait for Activity" });
+      const session = server.sessions.requireActive();
+      const observe = vi.spyOn(session, "observePage");
+      const save = vi.spyOn(session.runDir, "saveTree");
+      h.pageSequence = ["demo/.Loading", "demo/.Detail"];
+      h.trees = [buttonTree("@first1"), buttonTree("@final2")];
+      h.readOrder.length = 0;
+      const tree = h.provider.tree;
+      h.provider.tree = async (...args) => {
+        const frame = await tree(...args);
+        // Both calls must have started before the tree resolves, even on the first poll.
+        expect(h.readOrder.slice(-2)).toEqual(["tree", "page"]);
+        expect(observe).not.toHaveBeenCalled();
+        expect(save).not.toHaveBeenCalled();
+        return frame;
+      };
+      const result = await tools.get("tea_run_code")!({
+        description: "Select a node only on the destination page",
+        code: `
+          const pages = [];
+          const { node, snapshot } = await tea.waitFor(s => {
+            pages.push(s.page);
+            return s.page === "demo/.Detail" ? s.roots[0] : null;
+          }, { timeoutMs: 3000, includeSnapshot: true });
+          inspect(JSON.stringify(pages), node.ref, snapshot.page, snapshot.savedPath);
+        `,
+      });
+      const output = textOf(result);
+      expect(result.isError, output).toBe(false);
+      expect(output).toContain('["demo/.Loading","demo/.Detail"] @final2 demo/.Detail');
+      expect(output).toContain(`${session.runDir.relative}/trees/0001-uitree.txt`);
+      expect(output.match(/waitFor\s+matched/g)).toHaveLength(1);
+      expect(h.readOrder).toEqual(["tree", "page", "tree", "page"]);
+      expect(h.treeArgs).toEqual(Array(2).fill({ system: false, opts: undefined }));
+      expect(observe.mock.calls).toEqual([["demo/.Detail"]]);
+      expect(session.observedPages.has("demo/.Loading")).toBe(false);
+      expect(session.observedPages.has("demo/.Detail")).toBe(true);
+      expect(save.mock.calls).toEqual([[h.trees[1], "uitree"]]);
+      const rows = fs.readFileSync(session.runDir.tracePath(), "utf8").trim().split("\n")
+        .map(line => JSON.parse(line)).filter(row => row.op === "waitFor");
+      expect(rows).toEqual([expect.objectContaining({
+        page: "demo/.Detail", tree: "trees/0001-uitree.txt", result: { matched: true, polls: 2, timedOut: false },
+      })]);
+    } finally {
+      await server.dispose();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("waitForPage matches locally across polls, returns queryable snapshots and saves the last miss", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-page-snapshots-"));
+    const h = createMockHarness();
+    const server = new TeaServer({ sessions: new SessionManager(() => h.provider) });
+    const tools = createDirectToolHandlers(server);
+    try {
+      await tools.get("preflight")!({ platform: "android", workspace_root: tmp, goal: "Match pages" });
+      const session = server.sessions.requireActive();
+      server.kernel.uiTreeMinIntervalMs = 0;
+      const ready = '[200x300 rotation=0]\nd0 @abc123 Button text="Ready" [0,0][50,40]';
+      h.trees = [ready, ready, ready, ready, ready, ready, ready.replace("Ready", "Waiting")];
+      h.pageSequence = [null, "demo/.Details", "demo/.Loading", "demo/.Details",
+        "demo/.Loading", "demo/.Details", "demo/.Other"];
+      const result = await tools.get("tea_run_code")!({
+        description: "Match substrings and reusable global and sticky expressions",
+        code: `
+          const opts = { timeoutMs: 3000 };
+          const global = /details$/ig, sticky = /demo.*Details$/y;
+          for (const pattern of [global, sticky]) {
+            pattern.lastIndex = 99;
+            Object.freeze(pattern);
+          }
+          for (const pattern of ["Detail", global, sticky]) {
+            const snap = await tea.waitForPage(pattern, opts);
+            if (snap.page !== "demo/.Details" || !Object.isFrozen(snap) || snap.width !== 200 ||
+                snap.find({ matchText: "Ready" }).ref !== "@abc123" || snap.filter(n => n.visible).length !== 1 ||
+                snap.diff(snap.tree) !== "[diff unchanged]") throw Error("wrong snapshot");
+            inspect(snap.savedPath);
+          }
+          if (global.lastIndex !== 99 || sticky.lastIndex !== 99) throw Error("modified caller regex");
+        `,
+      });
+      const output = textOf(result);
+      expect(result.isError, output).toBe(false);
+      expect(output.match(/waitForPage\s+matched \(polls=2\)/g)).toHaveLength(3);
+      expect(h.treeCalls).toBe(6);
+      expect(session.observedPages.has("demo/.Loading")).toBe(false);
+      server.kernel.uiTreeMinIntervalMs = 60_000;
+      session.lastUiTreeFinishedAtMs = null;
+      const timeout = await tools.get("tea_run_code")!({
+        description: "Save the last completed miss, then time out before the next read",
+        code: `
+          inspect("miss", await tea.waitForPage("Details", { timeoutMs: 2000 }));
+          inspect("empty", await tea.waitForPage(/Other/, { timeoutMs: 1 }));
+        `,
+      });
+      expect(timeout.isError, textOf(timeout)).toBe(false);
+      expect(textOf(timeout)).toContain("miss null");
+      expect(textOf(timeout)).toContain("empty null");
+      expect(textOf(timeout).match(/waitForPage\s+timed out/g)).toHaveLength(2);
+      expect(session.treeReads.active).toBeNull();
+      expect(session.currentPage).toBe("demo/.Other");
+      expect(h.treeCalls).toBe(7);
+      const rows = fs.readFileSync(session.runDir.tracePath(), "utf8").trim().split("\n")
+        .map(line => JSON.parse(line)).filter(row => row.op?.startsWith("waitFor"));
+      expect(rows).toHaveLength(5);
+      expect(rows.map(row => row.result.polls)).toEqual([2, 2, 2, 1, 0]);
+      for (const [index, row] of rows.entries()) {
+        expect(row).toMatchObject({
+          type: "observe", op: "waitForPage", ok: true,
+          page: index < 3 ? "demo/.Details" : index === 3 ? "demo/.Other" : null,
+          result: { matched: index < 3, timedOut: index >= 3 },
+        });
+        if (index === 4) {
+          expect(row).not.toHaveProperty("tree");
+          continue;
+        }
+        expect(row.tree).toBe(`trees/000${index + 1}-uitree.txt`);
+        if (index < 3) expect(output).toContain(`${session.runDir.relative}/${row.tree}`);
+        expect(fs.readFileSync(path.join(session.runDir.absPath(), row.tree), "utf8"))
+          .toBe(index < 3 ? ready : h.trees[6]);
+      }
+      expect(fs.readdirSync(session.runDir.treesPath())).toHaveLength(4);
+    } finally {
+      await server.dispose();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("waitForPage rejects malformed matches and options before any RPC", async () => {
+    const server = new TeaServer();
+    const invoke = vi.spyOn(server.kernel, "invoke");
+    try {
+      const result = await createDirectToolHandlers(server).get("tea_run_code")!({
+        description: "Validate waitForPage arguments locally",
+        code: `
+          const valid = { timeoutMs: 100 };
+          const invalid = [
+            [], ["page"], ["page", valid, undefined],
+            ...["", "  ", null, undefined, 1, true, {}, [], () => true, { test: () => true },
+                Object.create(RegExp.prototype),
+                Object.create(RegExp.prototype, { source: { value: "x" }, flags: { value: "" } })].map(x => [x, valid]),
+            ...[null, undefined, false, "100", {},
+                ...[[], new Date(), new Map(), /x/].map(x => Object.assign(x, valid)),
+                new (class { timeoutMs = 100 })(), Object.create(valid),
+                { ...valid, includeSnapshot: false }, { ...valid, includeSnapshot: undefined },
+                { ...valid, [Symbol()]: 1 }, Object.defineProperty({ ...valid }, "extra", { value: 1 }),
+                ...[0, -1, 600001, 1.5, "1", NaN, Infinity, Number.MAX_SAFE_INTEGER + 1].map(timeoutMs => ({ timeoutMs })),
+            ].map(x => [/page/, x]),
+          ];
+          for (const args of invalid) {
+            try { await tea.waitForPage(...args); }
+            catch (e) { if (e.code === "invalid_argument") continue; throw e; }
+            throw Error("accepted invalid waitForPage arguments");
+          }
+        `,
+      });
+      expect(result.isError, textOf(result)).toBe(false);
+      expect(invoke).not.toHaveBeenCalled();
+    } finally {
+      await server.dispose();
+    }
+  });
+
+  it("waitForPage shares the active wait slot with waitFor in either order", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-page-active-"));
+    const h = createMockHarness();
+    const server = new TeaServer({ sessions: new SessionManager(() => h.provider) });
+    const tools = createDirectToolHandlers(server);
+    try {
+      await tools.get("preflight")!({ platform: "android", workspace_root: tmp, goal: "Exclusive waits" });
+      const session = server.sessions.requireActive();
+      const result = await tools.get("tea_run_code")!({
+        description: "Reject overlapping node and page waits",
+        code: `
+          const opts = { timeoutMs: 3000 };
+          const page = () => tea.waitForPage("Main", opts);
+          const node = () => tea.waitFor(s => s.roots[0], opts);
+          for (const [start, conflict] of [[page, node], [node, page]]) {
+            const pending = start();
+            try { await conflict(); throw Error("accepted overlapping waits"); }
+            catch (e) { if (e.code !== "invalid_argument") throw e; }
+            if (!await pending) throw Error("lost the first wait");
+          }
+        `,
+      });
+      expect(result.isError, textOf(result)).toBe(false);
+      expect(session.treeReads.active).toBeNull();
+      expect(h.treeCalls).toBe(2);
+      const rows = fs.readFileSync(session.runDir.tracePath(), "utf8").trim().split("\n")
+        .map(line => JSON.parse(line)).filter(row => row.op?.startsWith("waitFor"));
+      expect(rows.map(row => row.op)).toEqual(["waitForPage", "waitFor"]);
+      expect(rows.every(row => row.ok && row.result.matched)).toBe(true);
+    } finally {
+      await server.dispose();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["ios-simulator", "ios-device"] as const)("rejects waitForPage before reading or reserving on %s", async platform => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-page-ios-"));
+    const h = createMockHarness();
+    const provider = { ...h.provider, platform };
+    const server = new TeaServer({ sessions: new SessionManager(() => provider) });
+    const tools = createDirectToolHandlers(server);
+    try {
+      await tools.get("preflight")!({ platform, workspace_root: tmp, goal: "Check platform gate" });
+      const session = server.sessions.requireActive();
+      const pageCalls = h.pageCalls;
+      const result = await tools.get("tea_run_code")!({
+        description: "Reject an unsupported wait",
+        code: 'await tea.waitForPage("Main", {timeoutMs: 600000})',
+      });
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toMatch(/\[invalid_argument\] op=waitForPage .*only supported on Android/);
+      expect(textOf(result)).toContain("tea.waitFor(select, opts)");
+      expect(textOf(result)).toContain("tea.isAccessibilityReady()");
+      expect(h.pageCalls).toBe(pageCalls);
+      expect(h.treeCalls).toBe(0);
+      expect(session.treeReads.active).toBeNull();
+      expect(session.lastUiTreeFinishedAtMs).toBeNull();
+    } finally {
+      await server.dispose();
+      fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
 
@@ -2175,6 +2408,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(pre.isError).not.toBe(true);
       const { traceFile } = extractPreflightPaths(pre);
       const before = h.pageCalls;
+      h.currentPage = null;
       h.trees = [
         '[500x900]\nd0 @abc123 Button text="Ready" [0,0][90,60]\nd0 @def456 Button text="Ready" [0,60][90,120]',
         '[500x900]\nd0 @def456 Button text="Ready" [0,60][90,120]',
@@ -2191,7 +2425,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(textOf(found)).toContain("true");
       expect(textOf(found)).not.toContain("uiTree() was throttled");
       expect(h.treeCalls).toBe(2);
-      expect(h.pageCalls).toBe(before);
+      expect(h.pageCalls).toBe(before + (platform === "android" ? 2 : 0));
       const session = server.sessions.requireActive();
       expect(session.geometry).toEqual({width:500,height:900});
       expect(fs.readdirSync(session.runDir.treesPath())).toHaveLength(1);
@@ -2219,6 +2453,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
           () => tea.waitFor(s=>null,{timeoutMs:0}),
           () => tea.waitFor(s=>null,{timeoutMs:100,poll:10}),
           () => tea.waitFor(s=>selected,{timeoutMs:1000}),
+          () => tea.waitFor(()=>false,{timeoutMs:1000}),
           () => tea.waitFor(s=>s.some({matchText:"Ready"}),{timeoutMs:1000}),
           () => tea.waitFor(async s=>s.roots[0],{timeoutMs:1000}),
           () => tea.waitFor(async s=>{const hit=await s.roots[0];await hit.click();return hit},{timeoutMs:1000}),
@@ -2491,7 +2726,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(fullText).toMatch(/delayed \d+\.\ds by uiTree throttle/);
       expect(fullText).toContain("<system-reminder>");
       expect(fullText).toMatch(
-        /uiTree\(\) was throttled \(minimum interval 500ms, waited \d+ms\)\. Reuse the snapshot.*tea\.waitFor/,
+        /uiTree\(\) was throttled \(minimum interval 500ms, waited \d+ms\)\. Reuse existing snapshots—including waitFor\(\.\.\., \{ includeSnapshot: true \}\)\.snapshot—instead of calling uiTree\(\) right after waitFor\(\); use tea\.waitFor\(\) for delayed UI targets\./,
       );
       expect(fullText).not.toContain('com.demo.MainActivity ("DemoApp")');
       expect(fullText).toContain('com.demo.views.ConfirmDialog ("Confirm?")');
@@ -2802,7 +3037,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(multiThrottleRes.isError, textOf(multiThrottleRes)).toBe(false);
       const multiThrottleText = textOf(multiThrottleRes);
       expect(multiThrottleText).toMatch(
-        /uiTree\(\) was throttled 2 times \(minimum interval 500ms, waited \d+\.\ds total\)\. Reuse the snapshot.*tea\.waitFor/,
+        /uiTree\(\) was throttled 2 times \(minimum interval 500ms, waited \d+\.\ds total\)\. Reuse existing snapshots—including waitFor\(\.\.\., \{ includeSnapshot: true \}\)\.snapshot—instead of calling uiTree\(\) right after waitFor\(\); use tea\.waitFor\(\) for delayed UI targets\./,
       );
 
       // 6. Idle worker unexpected exit between runs triggers REPL-cleared <system-reminder> on next run
@@ -3924,11 +4159,12 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
             const caps = await tea.getCapabilities();
             let errCode = "";
             try { await tea.isAccessibilityReady(); } catch (e) { errCode = (e as { code?: string }).code ?? ""; }
-            inspect({ hasMethod: caps.methods.includes("isAccessibilityReady"), errCode });
+            inspect({ hasMethod: caps.methods.includes("isAccessibilityReady"), hasPage: caps.methods.includes("waitForPage"), errCode });
           `,
         });
         expect(offlineRes.isError, textOf(offlineRes)).toBe(false);
         expect(textOf(offlineRes)).toContain("hasMethod: false");
+        expect(textOf(offlineRes)).toContain("hasPage: false");
         expect(textOf(offlineRes)).toContain("errCode: 'session_missing'");
 
         // 2. Android: getCapabilities omits isAccessibilityReady; calling it throws invalid_argument
@@ -3951,11 +4187,13 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
             }
             await tea.openApp("com.demo");
             await tea.swipe({ direction: "up", within: "@home01" }).catch(() => null);
-            inspect({ hasMethod: caps.methods.includes("isAccessibilityReady"), errCode, errMsg });
+            inspect({ hasMethod: caps.methods.includes("isAccessibilityReady"),
+              hasPage: caps.methods[caps.methods.indexOf("waitFor") + 1] === "waitForPage", errCode, errMsg });
           `,
         });
         expect(androidRes.isError, textOf(androidRes)).toBe(false);
         expect(textOf(androidRes)).toContain("hasMethod: false");
+        expect(textOf(androidRes)).toContain("hasPage: true");
         expect(textOf(androidRes)).toContain("errCode: 'invalid_argument'");
         expect(textOf(androidRes)).toContain("is only supported on iOS platforms");
         expect("pendingLaunchAppId" in server.sessions.getActive()!).toBe(false);
@@ -3996,12 +4234,13 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
             const okZero = await tea.isAccessibilityReady();
             const okUndef = await (tea.isAccessibilityReady as (a?: unknown) => Promise<unknown>)(undefined);
             const okStr = await tea.isAccessibilityReady("  com.example.StrApp  ");
-            inspect({ hasMethod: caps.methods.includes("isAccessibilityReady"), argErrors, okZero, okUndef, okStr });
+            inspect({ hasMethod: caps.methods.includes("isAccessibilityReady"), hasPage: caps.methods.includes("waitForPage"), argErrors, okZero, okUndef, okStr });
           `,
         });
         expect(validationRun.isError, textOf(validationRun)).toBe(false);
         const valOut = textOf(validationRun);
         expect(valOut).toContain("hasMethod: true");
+        expect(valOut).toContain("hasPage: false");
         for (const key of [
           "emptyStr",
           "blankStr",
@@ -6716,7 +6955,8 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
         .replaceAll("<row type>", "Row")
         .replaceAll("<control type>", "Button")
         .replaceAll("<action>", "Open")
-        .replaceAll("<destination id>", "detail");
+        .replaceAll("<destination id>", "detail")
+        .replaceAll("<next>", "Continue");
       const cases: Array<[string, string | null]> = [
         [nested.replace(/d2 @open02[^\n]*\n/, ""), null],
         [nested, "@open02"],
@@ -6731,6 +6971,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       const destination = [
         'd0 @pane01 Group id="detail" [0,0][1080,600]',
         'd1 @name01 Text text="Beta" [0,0][400,200]',
+        'd1 @next01 Button text="Continue" [0,200][400,400]',
       ].join("\n");
       for (const [tree, expectedRef] of cases) {
         // First wait sample still shows only the original row. Then both titles coexist.
@@ -6742,6 +6983,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
         expect(result.isError, textOf(result)).toBe(false);
         expect(harness.treeCalls - reads).toBe(expectedRef ? 3 : 1);
         if (expectedRef) expect(textOf(result)).toMatch(/inspect\s+Beta/);
+        if (expectedRef) expect(textOf(result)).toMatch(/inspect\s+Beta Continue/);
         expect(harness.performs.map((p) => [p.op, p.body.ref]), tree).toEqual(
           expectedRef ? [["click_element", expectedRef]] : [],
         );

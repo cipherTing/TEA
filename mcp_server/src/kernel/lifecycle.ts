@@ -2,7 +2,7 @@ import { abortableSleep } from "../abort.js";
 import { isIosPlatform, type ProviderRuntimeInfo } from "../device/types.js";
 import { TeaError } from "../errors.js";
 import { validateOpenUrl } from "../params.js";
-import type { RpcArgs } from "../protocol/method-specs.js";
+import { methodNamesForPlatform, type RpcArgs } from "../protocol/method-specs.js";
 import { type PressKey, TEA_METHOD_NAMES } from "../protocol/index.js";
 import { filterAppsByQuery } from "../reply.js";
 import { formatDurationSec } from "../timeline.js";
@@ -39,15 +39,7 @@ export async function executeGetCapabilities(ctx: KernelContext, traceCtx?: Trac
   if (traceCtx) traceCtx.args = {};
   const active = ctx.host.sessions.getActive();
   const caps = active ? active.provider.capabilities() : null;
-  const uiTreeIdx = TEA_METHOD_NAMES.indexOf("uiTree");
-  const methods: string[] =
-    active && isIosPlatform(active.platform)
-      ? [
-          ...TEA_METHOD_NAMES.slice(0, uiTreeIdx),
-          "isAccessibilityReady",
-          ...TEA_METHOD_NAMES.slice(uiTreeIdx),
-        ]
-      : [...TEA_METHOD_NAMES];
+  const methods = active ? methodNamesForPlatform(active.platform) : [...TEA_METHOD_NAMES];
 
   const activeSignal = ctx.activeScope?.signal;
   let runtimeInfo: ProviderRuntimeInfo | null = null;

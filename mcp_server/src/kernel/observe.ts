@@ -54,15 +54,15 @@ function summarizeFastFindForTimeline(output: unknown, mode: string): string {
   return summarizeSingleLocateResult(output);
 }
 
-async function readTree(session: Session, system: boolean, opts: TreeCaptureOptions | undefined) {
+export async function readTree(session: Session, system: boolean, opts?: TreeCaptureOptions) {
   const { provider, connection } = session;
   const tree = opts ? provider.tree(connection, system, opts) : provider.tree(connection, system);
   if (session.platform === "android") {
     // Both reads must settle before releasing the device queue, even on failure.
     const [capture, foreground] = await Promise.allSettled([tree, provider.page(connection)]);
     if (capture.status === "rejected") throw capture.reason;
-    if (capture.value.page !== undefined) return capture.value;
     if (foreground.status === "rejected") throw foreground.reason;
+    if (capture.value.page !== undefined) return capture.value;
     return { tree: capture.value.tree, page: foreground.value };
   }
   const capture = await tree;

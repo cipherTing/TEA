@@ -8,6 +8,7 @@ import { executeClick, executePressKey, executeSetClipboard, executeTypeText } f
 import {
   finalizeRun as finalizeRunImpl,
   flushInFlightAsAborted as flushInFlightAsAbortedImpl,
+  isTreeWaitMethod,
   recordCallOutcome,
 } from "./dispatch.js";
 import { executeDirectionalOrExplicitGesture, executeDrag } from "./gestures.js";
@@ -81,7 +82,7 @@ export class TeaKernel implements KernelContext {
   }
 
   endRun(scope: KernelRunScope): void {
-    scope.abortWait?.("cancelled", "Run ended during waitFor.");
+    scope.abortWait?.("cancelled", "Run ended during a tree wait.");
     scope.ended = true;
     if (scope.inFlightCalls.size)
       scope.abort(TeaError.cancelled("Run finished with pending operations."));
@@ -342,7 +343,7 @@ export class TeaKernel implements KernelContext {
   ): Promise<unknown> {
     const scope = this.activeScope;
     // Internal phases share the logical wait record allocated at its first read.
-    if (method === "waitFor") {
+    if (isTreeWaitMethod(method)) {
       try {
         if (scope) this.assertDispatchable(scope.session, scope);
         return await this.dispatch(method, args, {});
@@ -477,7 +478,8 @@ export class TeaKernel implements KernelContext {
       case "uiTree":
         return executeUiTree(this, call.args, traceCtx);
       case "waitFor":
-        return executeWaitFor(this, call.args);
+      case "waitForPage":
+        return executeWaitFor(this, call.name, call.args);
       case "screenshot":
         return executeScreenshot(this, traceCtx);
       case "click":

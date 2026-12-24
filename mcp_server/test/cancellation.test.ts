@@ -470,6 +470,16 @@ describe("end-to-end cancellation, queuing, and error formatting", () => {
       expect(output).toContain("offline false false");
       expect(output).toMatch(/session_missing \[session_missing\] op=waitFor \| detail: .+ \| next: .*preflight/);
       expect(output.match(/op=waitFor/g)).toHaveLength(1);
+      const page = await tools.get("tea_run_code")!({
+        description: "Check page wait error wrapping without a session",
+        code: `
+          try { await tea.waitForPage("Main", { timeoutMs: 600000 }); }
+          catch (e) { inspect(e.code, e.message); }
+        `,
+      });
+      expect(page.isError, textOf(page)).toBe(false);
+      expect(textOf(page)).toMatch(/session_missing \[session_missing\] op=waitForPage \| detail: .+ \| next: .*preflight/);
+      expect(textOf(page).match(/op=waitForPage/g)).toHaveLength(1);
     } finally {
       await server.dispose();
       fs.rmSync(tmp, { recursive: true, force: true });
@@ -517,6 +527,55 @@ describe("end-to-end cancellation, queuing, and error formatting", () => {
       await session.runDir.flush();
       const rows = readTraceRows(session.runDir.tracePath()).filter(r => r.op === "waitFor");
       expect(rows.map(row => row.error_msg)).toEqual(errors.map(error => error.message));
+    } finally {
+      await server.dispose();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["endRun", "close"] as const)("cancels a pending waitForPage on %s and records one error", async action => {
+    const tmp = createTestWorkspace();
+    const provider = createAbortAwareProvider();
+    const server = new TeaServer({ sessions: new SessionManager(() => provider) });
+    const entered = createDeferred();
+    try {
+      await createDirectToolHandlers(server).get("preflight")!({
+        platform: "android", workspace_root: tmp, goal: "Stop during a page query",
+      });
+      const session = server.sessions.requireActive();
+      const scope = server.kernel.beginRun(1);
+      const cancelled = vi.fn();
+      provider.page = () => new Promise((_resolve, reject) => {
+        currentAbortSignal()!.addEventListener("abort", () => {
+          cancelled();
+          reject(DeviceError.cancelled("dumpsys aborted"));
+        }, { once: true });
+        entered.resolve();
+      });
+      const pending = server.kernel.invoke("waitForPage", [
+        { kind: "start", id: 1, deadlineMs: Date.now() + 5000, timeoutMs: 5000 },
+      ]);
+      await entered.promise;
+      const rejection = expect(pending).rejects.toMatchObject({
+        code: "timeout",
+        message: expect.stringMatching(/^\[timeout\] op=waitForPage \| detail: Operation cancelled .* \| next: .+/),
+      });
+      if (action === "close") await session.close();
+      server.kernel.endRun(scope);
+      await rejection;
+      expect(cancelled).toHaveBeenCalledTimes(1);
+      expect(session.treeReads.active).toBeNull();
+      expect(scope.abortWait).toBeUndefined();
+      expect(scope.calls).toEqual([expect.objectContaining({
+        op: "waitForPage", detail: expect.stringMatching(/^error cancelled \(polls=1\) \d+\.\ds$/),
+      })]);
+      await session.runDir.flush();
+      const rows = readTraceRows(session.runDir.tracePath()).filter(r => r.op === "waitForPage");
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        ok: false, error_code: "cancelled", result: { polls: 1, matched: false, timedOut: false },
+      });
+      expect(rows[0]).not.toHaveProperty("tree");
     } finally {
       await server.dispose();
       fs.rmSync(tmp, { recursive: true, force: true });
@@ -653,6 +712,120 @@ describe("end-to-end cancellation, queuing, and error formatting", () => {
       expect(session.treeReads.active).toBeNull();
     } finally {await server.dispose();fs.rmSync(tmp,{recursive:true,force:true});}
   });
+
+  it.each(["waitFor", "waitForPage"] as const)(
+    "%s keeps the last complete pair when the next page read hits the deadline after tree success",
+    async method => {
+      const tmp = createTestWorkspace();
+      const provider = createAbortAwareProvider();
+      const server = new TeaServer({ sessions: new SessionManager(() => provider) });
+      const tools = createDirectToolHandlers(server);
+      try {
+        await tools.get("preflight")!({ platform: "android", workspace_root: tmp, goal: "Page timeout" });
+        const session = server.sessions.requireActive();
+        const completed = "[200x300]\nd0 @first1 Button [0,0][80,60]";
+        const tree = vi.spyOn(provider, "tree")
+          .mockResolvedValueOnce({ tree: completed })
+          .mockResolvedValueOnce({ tree: "[500x600]" });
+        const abort = vi.fn();
+        const page = vi.spyOn(provider, "page").mockResolvedValueOnce("demo/.Loading")
+          .mockImplementationOnce(() => new Promise((_resolve, reject) => {
+            currentAbortSignal()!.addEventListener("abort", () => {
+              abort();
+              reject(DeviceError.cancelled("dumpsys interrupted"));
+            }, { once: true });
+          }));
+        const result = await tools.get("tea_run_code")!({
+          description: "Ignore the incomplete second pair",
+          code: method === "waitFor"
+            ? 'inspect("timeout", await tea.waitFor(s => s.page === "demo/.Loading" ? null : s.roots[0], { timeoutMs: 600 }))'
+            : 'inspect("timeout", await tea.waitForPage("Detail", { timeoutMs: 600 }))',
+        });
+        expect(result.isError, textOf(result)).toBe(false);
+        expect(textOf(result)).toContain("timeout null");
+        expect(textOf(result).match(new RegExp(`${method}\\s+timed out \\(polls=2\\)`, "g"))).toHaveLength(1);
+        expect(tree).toHaveBeenCalledTimes(2);
+        expect(page).toHaveBeenCalledTimes(2);
+        expect(abort).toHaveBeenCalledTimes(1);
+        expect(session.treeReads.active).toBeNull();
+        expect(session.geometry).toEqual({ width: 200, height: 300 });
+        const rows = readTraceRows(session.runDir.tracePath()).filter(row => row.op === method);
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject({
+          ok: true, page: "demo/.Loading", tree: "trees/0001-uitree.txt",
+          result: { polls: 2, matched: false, timedOut: true },
+        });
+        expect(fs.readdirSync(session.runDir.treesPath())).toEqual(["0001-uitree.txt"]);
+        expect(fs.readFileSync(path.join(session.runDir.treesPath(), "0001-uitree.txt"), "utf8")).toBe(completed);
+      } finally {
+        await server.dispose();
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each(["waitFor", "waitForPage"] as const)(
+    "%s drains both reads on a page error and releases the queue with one failed summary",
+    async method => {
+      const tmp = createTestWorkspace();
+      const entered = createDeferred();
+      const release = createDeferred();
+      const provider = createAbortAwareProvider();
+      const server = new TeaServer({ sessions: new SessionManager(() => provider) });
+      try {
+        await createDirectToolHandlers(server).get("preflight")!({
+          platform: "android", workspace_root: tmp, goal: "Propagate page errors",
+        });
+        const session = server.sessions.requireActive();
+        const scope = server.kernel.beginRun(1);
+        const order: string[] = [];
+        provider.tree = async () => {
+          order.push("tree");
+          await release.promise;
+          order.push("tree settled");
+          return { tree: "[300x400]", page: "bundled" };
+        };
+        provider.page = async () => {
+          order.push("page failed");
+          entered.resolve();
+          throw DeviceError.command("dumpsys failed");
+        };
+        const pending = server.kernel.invoke(method, [
+          { kind: "start", id: 1, deadlineMs: Date.now() + 3000, timeoutMs: 3000 },
+        ]);
+        const rejection = expect(pending).rejects.toMatchObject({
+          code: "command_failed",
+          message: expect.stringContaining(`[command_failed] op=${method} | detail: dumpsys failed`),
+        });
+        await entered.promise;
+        const next = session.serialize(async () => { order.push("next"); });
+        await new Promise(resolve => setImmediate(resolve));
+        expect(order).toEqual(["tree", "page failed"]);
+        release.resolve();
+        await Promise.all([rejection, next]);
+        expect(order).toEqual(["tree", "page failed", "tree settled", "next"]);
+        expect(session.treeReads.active).toBeNull();
+        expect(scope.abortWait).toBeUndefined();
+        server.kernel.endRun(scope);
+        expect(scope.calls).toEqual([expect.objectContaining({
+          op: method, detail: expect.stringMatching(/^error command_failed \(polls=1\) \d+\.\ds$/),
+        })]);
+        await session.runDir.flush();
+        const rows = readTraceRows(session.runDir.tracePath()).filter(row => row.op === method);
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject({
+          ok: false, error_code: "command_failed", page: null,
+          result: { polls: 1, matched: false, timedOut: false },
+        });
+        expect(rows[0]).not.toHaveProperty("tree");
+        expect(fs.readdirSync(session.runDir.treesPath())).toHaveLength(0);
+      } finally {
+        release.resolve();
+        await server.dispose();
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("limits waitFor reads without cancelling the session and propagates external cancellation", async () => {
     const tmp = createTestWorkspace();

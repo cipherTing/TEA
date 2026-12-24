@@ -6,16 +6,27 @@ import type { TreeWait } from "../session/tree-reads.js";
 import { parseCompactTreeDimensions } from "../text.js";
 import { formatDurationSec } from "../timeline.js";
 import { recordCallOutcome } from "./dispatch.js";
+import { readTree } from "./observe.js";
 import type { TraceCallContext } from "./scope.js";
 import { attachUiTreeWireMeta, type KernelContext } from "./types.js";
 
-export async function executeWaitFor(ctx: KernelContext, [step]: RpcArgs<"waitFor">) {
+export async function executeWaitFor(
+  ctx: KernelContext,
+  method: TreeWait["method"],
+  [step]: RpcArgs<TreeWait["method"]>,
+) {
   const scope = ctx.activeScope;
   const session = ctx.requireSession();
+  if (method === "waitForPage" && session.platform !== "android") {
+    throw ctx.invalidArg(
+      method,
+      "tea.waitForPage() is only supported on Android. Use tea.waitFor(select, opts) or tea.isAccessibilityReady() on iOS.",
+    );
+  }
   const reads = session.treeReads;
   if (step.kind === "finish") {
     // A failed device read or a concurrent cancellation may already have settled this id.
-    if (reads.active?.id === step.id) {
+    if (reads.active?.id === step.id && reads.active.method === method) {
       return reads.active.finish(
         step.outcome === "matched",
         step.outcome === "error" ? (step.errorCode ?? "command_failed") : undefined,
@@ -25,14 +36,14 @@ export async function executeWaitFor(ctx: KernelContext, [step]: RpcArgs<"waitFo
     return { savedPath: null };
   }
   if (step.kind === "poll") {
-    if (reads.active?.id !== step.id)
-      throw ctx.invalidArg("waitFor", "No matching active waitFor.");
+    if (reads.active?.id !== step.id || reads.active.method !== method)
+      throw ctx.invalidArg(method, `No matching active ${method}.`);
     return reads.active.poll();
   }
   if (reads.active) {
     throw ctx.invalidArg(
-      "waitFor",
-      "Another waitFor is active. Combine conditions in one selector callback.",
+      method,
+      `Another ${reads.active.method} is active. Combine conditions in one selector callback.`,
     );
   }
   ctx.markTouched();
@@ -44,6 +55,7 @@ export async function executeWaitFor(ctx: KernelContext, [step]: RpcArgs<"waitFo
   let last: TreeCaptureResult | undefined;
   let polling = false;
   const wait: TreeWait = {
+    method,
     id: step.id,
     deadlineMs: step.deadlineMs,
     polls: 0,
@@ -77,7 +89,7 @@ export async function executeWaitFor(ctx: KernelContext, [step]: RpcArgs<"waitFo
     recordCallOutcome({
       scope,
       boundSession: session,
-      method: "waitFor",
+      method,
       args: [],
       traceCtx,
       hostEpochMs,
@@ -91,7 +103,7 @@ export async function executeWaitFor(ctx: KernelContext, [step]: RpcArgs<"waitFo
   }
 
   async function poll() {
-    if (polling) throw ctx.invalidArg("waitFor", "A waitFor read is already pending.");
+    if (polling) throw ctx.invalidArg(method, `A ${method} read is already pending.`);
     const remaining = wait.deadlineMs - Date.now();
     if (remaining <= 0) return null;
     polling = true;
@@ -102,10 +114,15 @@ export async function executeWaitFor(ctx: KernelContext, [step]: RpcArgs<"waitFo
         async () => {
           const delay = await reads.beforeRead(ctx.uiTreeMinIntervalMs, budget.signal, wait);
           if (delay === null || budget.signal.aborted || Date.now() >= wait.deadlineMs) return null;
-          // Only use foreground metadata from the same capture. Do not advance
-          // the session's observed page or produce evidence for intermediate frames.
-          const capture = await ctx.wrapDeviceCall("waitFor", () =>
-            reads.attempt(() => session.provider.tree(session.connection, false), wait),
+          // Android needs an independent Activity read. On iOS only use the bundled app.
+          const capture = await ctx.wrapDeviceCall(method, () =>
+            reads.attempt(
+              () =>
+                session.platform === "android"
+                  ? readTree(session, false)
+                  : session.provider.tree(session.connection, false),
+              wait,
+            ),
           );
           if (budget.signal.aborted || reads.active !== wait || Date.now() >= wait.deadlineMs)
             return null;
@@ -128,7 +145,7 @@ export async function executeWaitFor(ctx: KernelContext, [step]: RpcArgs<"waitFo
         // The run owner supplies the cancellation/timeout reason during flush.
         throw TeaError.cancelled("Operation cancelled because the run or session ended.");
       }
-      if (budget.timedOut()) return null;
+      if (budget.timedOut() || Date.now() >= wait.deadlineMs) return null;
       const code =
         err && typeof err === "object" && "code" in err && typeof err.code === "string"
           ? err.code

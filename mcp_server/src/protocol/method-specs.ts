@@ -12,6 +12,7 @@ import {
   FastFindByImageArgsSchema,
   IosTypeTextArgsSchema,
   IsAccessibilityReadyArgsSchema,
+  isIosPlatform,
   ListAppsOptionsSchema,
   NoArgsSchema,
   OpenAppArgsSchema,
@@ -21,6 +22,7 @@ import {
   SetClipboardArgsSchema,
   SleepArgsSchema,
   SwipeOptionsSchema,
+  type TargetPlatform,
   TypeTextArgsSchema,
   UiTreeOptionsSchema,
   WaitForStepSchema,
@@ -37,6 +39,7 @@ export interface TeaMethodSpec<
 > {
   readonly name: TName;
   readonly iosOnly?: true;
+  readonly androidOnly?: true;
   readonly namespace: MethodNamespace;
   readonly category: MethodCategory;
   readonly traceType: MethodTraceType;
@@ -111,6 +114,15 @@ export const TEA_METHOD_SPECS = [
   },
   {
     name: "waitFor",
+    namespace: "top",
+    category: "call",
+    traceType: "observe",
+    readOnlyTimeout: true,
+    argsSchema: z.tuple([WaitForStepSchema]),
+  },
+  {
+    name: "waitForPage",
+    androidOnly: true,
     namespace: "top",
     category: "call",
     traceType: "observe",
@@ -243,9 +255,15 @@ export function getMethodSpec(method: string): TeaMethodSpecEntry | undefined {
   return TEA_METHOD_SPEC_MAP.get(method);
 }
 
-export const TEA_METHOD_NAMES: readonly TeaMethodName[] = TEA_METHOD_SPECS.filter(
-  (spec) => !("iosOnly" in spec),
-).map((spec) => spec.name);
+export function methodNamesForPlatform(platform?: TargetPlatform): TeaMethodName[] {
+  return TEA_METHOD_SPECS.filter(
+    (spec) =>
+      (!("iosOnly" in spec) || isIosPlatform(platform)) &&
+      (!("androidOnly" in spec) || platform === "android"),
+  ).map((spec) => spec.name);
+}
+
+export const TEA_METHOD_NAMES: readonly TeaMethodName[] = methodNamesForPlatform();
 
 export const TEA_ALL_METHOD_NAMES: readonly TeaMethodName[] = TEA_METHOD_SPECS.map(
   (spec) => spec.name,

@@ -162,7 +162,7 @@ function collectReminders(
     const times = count === 1 ? "" : ` ${count} times`;
     const waited = count === 1 ? `${total}ms` : `${formatDelaySec(total)} total`;
     reminders.push(
-      `uiTree() was throttled${times} (minimum interval ${scope.uiTreeThrottleMinIntervalMs}ms, waited ${waited}). Reuse the snapshot for local queries. Use tea.waitFor() for a delayed UI target.`,
+      `uiTree() was throttled${times} (minimum interval ${scope.uiTreeThrottleMinIntervalMs}ms, waited ${waited}). Reuse existing snapshots—including waitFor(..., { includeSnapshot: true }).snapshot—instead of calling uiTree() right after waitFor(); use tea.waitFor() for delayed UI targets.`,
     );
   }
 

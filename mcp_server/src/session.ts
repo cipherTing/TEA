@@ -267,7 +267,7 @@ export class Session {
 
   close(): Promise<void> {
     if (this._closed) return this.disposePromise ?? Promise.resolve();
-    this.treeReads.active?.abort("cancelled", "Session closed during waitFor.");
+    this.treeReads.active?.abort("cancelled", "Session closed during a tree wait.");
     this._closed = true;
     this.issuedShots.clear();
     this.readinessWaitStartedAt.clear();
