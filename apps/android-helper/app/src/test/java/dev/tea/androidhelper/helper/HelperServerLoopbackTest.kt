@@ -38,6 +38,10 @@ class HelperServerLoopbackTest {
                 "ping body should include ok, service, tokenSet, sdk_int, now_epoch_ms: ${ping.body()}",
                 ping.body().startsWith("""{"ok":true,"service":"tea-helper","tokenSet":true,"sdk_int":${Build.VERSION.SDK_INT},"now_epoch_ms":"""),
             )
+            assertTrue(
+                "ping body should advertise supportsClickElementDuration=true: ${ping.body()}",
+                ping.body().contains(""""supportsClickElementDuration":true"""),
+            )
 
             val click = http.send(
                 HttpRequest.newBuilder(URI("http://127.0.0.1:$port/click_screen"))
@@ -81,6 +85,10 @@ class HelperServerLoopbackTest {
             assertTrue(
                 "ping body should include ok, service, tokenSet, sdk_int, now_epoch_ms: ${ping.body()}",
                 ping.body().startsWith("""{"ok":true,"service":"tea-helper","tokenSet":true,"sdk_int":${Build.VERSION.SDK_INT},"now_epoch_ms":"""),
+            )
+            assertTrue(
+                "ping body should advertise supportsClickElementDuration=true: ${ping.body()}",
+                ping.body().contains(""""supportsClickElementDuration":true"""),
             )
         } finally {
             server.stop()

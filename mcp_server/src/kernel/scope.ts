@@ -78,6 +78,7 @@ export class KernelRunScope {
   ended = false;
   readonly calls: RunCallRecord[] = [];
   readonly inFlightCalls = new Map<number, InFlightCallRecord>();
+  abortWait?: (code: string, message: string) => void;
   deviceEvents: TimelineEvent[] = [];
   private nextOrderSeq = 1;
 

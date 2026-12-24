@@ -87,7 +87,7 @@ public enum MatchMode: String, Codable, Equatable, Sendable {
 
 // MARK: - Route Request DTOs
 
-/// Shared request payload for `POST /click_element` and `POST /long_press_element`.
+/// Request payload for `POST /click_element`.
 public struct ElementActionRequest: Codable, Equatable, Sendable {
     public var ref: String
     public var duration_ms: Int?
@@ -113,7 +113,7 @@ public struct ElementActionRequest: Codable, Equatable, Sendable {
         try rejectConflictingTargetFields(decoder)
         let values = try decoder.container(keyedBy: CodingKeys.self)
         ref = try values.decode(String.self, forKey: .ref)
-        duration_ms = try values.decodeIfPresent(Int.self, forKey: .duration_ms)
+        duration_ms = try decodeOptionalClickDurationMs(from: values, forKey: .duration_ms)
         timeout_ms = try values.decodeIfPresent(Int.self, forKey: .timeout_ms)
         offset_x = try values.decodeIfPresent(Double.self, forKey: .offset_x)
         offset_y = try values.decodeIfPresent(Double.self, forKey: .offset_y)
@@ -121,6 +121,9 @@ public struct ElementActionRequest: Codable, Equatable, Sendable {
 
     public func validateTarget() throws {
         try validateRef(ref)
+        if let d = duration_ms {
+            _ = try PointerGesturePlanner.validateClickDurationMs(d)
+        }
         if let ox = offset_x, !ox.isFinite {
             throw HelperCommandError(code: .invalidArgument, message: "offset_x must be a finite number.")
         }
@@ -128,6 +131,24 @@ public struct ElementActionRequest: Codable, Equatable, Sendable {
             throw HelperCommandError(code: .invalidArgument, message: "offset_y must be a finite number.")
         }
     }
+}
+
+private func decodeOptionalClickDurationMs<K: CodingKey>(
+    from values: KeyedDecodingContainer<K>,
+    forKey key: K
+) throws -> Int? {
+    guard values.contains(key) else { return nil }
+    let invalidMsg = "duration_ms must be an integer between \(PointerGesturePlanner.minClickDurationMs) and \(PointerGesturePlanner.maxClickDurationMs)."
+    if (try? values.decodeNil(forKey: key)) == true {
+        throw HelperCommandError(code: .invalidArgument, message: invalidMsg)
+    }
+    let parsed: Int
+    do {
+        parsed = try values.decode(Int.self, forKey: key)
+    } catch {
+        throw HelperCommandError(code: .invalidArgument, message: invalidMsg)
+    }
+    return try PointerGesturePlanner.validateClickDurationMs(parsed)
 }
 
 private func validateRef(_ ref: String) throws {
@@ -187,6 +208,17 @@ public struct ClickScreenRequest: Codable, Equatable, Sendable {
         self.duration_ms = duration_ms
         self.expected_width = expected_width
         self.expected_height = expected_height
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        x = try values.decode(Double.self, forKey: .x)
+        y = try values.decode(Double.self, forKey: .y)
+        unit = try values.decodeIfPresent(String.self, forKey: .unit)
+        description = try values.decode(String.self, forKey: .description)
+        duration_ms = try decodeOptionalClickDurationMs(from: values, forKey: .duration_ms)
+        expected_width = try values.decodeIfPresent(Int.self, forKey: .expected_width)
+        expected_height = try values.decodeIfPresent(Int.self, forKey: .expected_height)
     }
 }
 
@@ -297,6 +329,7 @@ public struct PingResponse: Codable, Equatable, Sendable {
     public var scale: Double
     public var rotation: Int?
     public var now_epoch_ms: Int64?
+    public let supportsClickElementDuration: Bool
 
     public init(
         ok: Bool = true,
@@ -305,7 +338,8 @@ public struct PingResponse: Codable, Equatable, Sendable {
         height_pt: Double,
         scale: Double,
         rotation: Int? = nil,
-        now_epoch_ms: Int64? = nil
+        now_epoch_ms: Int64? = nil,
+        supportsClickElementDuration: Bool = true
     ) {
         self.ok = ok
         self.service = service
@@ -314,6 +348,19 @@ public struct PingResponse: Codable, Equatable, Sendable {
         self.scale = scale
         self.rotation = rotation
         self.now_epoch_ms = now_epoch_ms
+        self.supportsClickElementDuration = supportsClickElementDuration
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        ok = try values.decode(Bool.self, forKey: .ok)
+        service = try values.decode(String.self, forKey: .service)
+        width_pt = try values.decode(Double.self, forKey: .width_pt)
+        height_pt = try values.decode(Double.self, forKey: .height_pt)
+        scale = try values.decode(Double.self, forKey: .scale)
+        rotation = try values.decodeIfPresent(Int.self, forKey: .rotation)
+        now_epoch_ms = try values.decodeIfPresent(Int64.self, forKey: .now_epoch_ms)
+        supportsClickElementDuration = try values.decodeIfPresent(Bool.self, forKey: .supportsClickElementDuration) ?? false
     }
 }
 

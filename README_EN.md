@@ -72,8 +72,7 @@ status: ok (0.9s)
 timeline:
    +0.0s  uiTree     runs/.../trees/0001-uitree.txt (32 lines)  0.2s
    +0.2s  >>> click("@7k2mpq")  ok 0.3s
-   +0.5s  waitFor    runs/.../trees/0002-uitree.txt (38 lines)  0.2s
-   +0.7s  waitFor    runs/.../trees/0003-uitree.txt (46 lines)  0.2s
+   +0.5s  waitFor    matched (polls=2)  0.4s
    +0.9s  inspect    Blue mug
 ```
 
@@ -146,7 +145,7 @@ Every App Archive is stored as plain Markdown and Wikilinks that open directly i
   "mcpServers": {
     "tea": {
       "command": "npx",
-      "args": ["-y", "tea-mcp@0.1.4"]
+      "args": ["-y", "tea-mcp@0.1.5"]
     }
   }
 }
@@ -173,19 +172,19 @@ When testing **Android**, if your MCP client does not auto-detect `adb` from `PA
 
 - **Claude Code**:
   ```bash
-  claude mcp add tea -- npx -y tea-mcp@0.1.4
+  claude mcp add tea -- npx -y tea-mcp@0.1.5
   ```
-  *(Place `-e` flags before `--`: for explicit Android `adb`, run `claude mcp add tea -e TEA_ADB=/path/to/adb -- npx -y tea-mcp@0.1.4`; for optional visual locate, also pass `-e JEV_PROVIDER=typesafe -e JEV_API_KEY=your-api-key -e JEV_BASE_URL=https://api.typesafe.ai -e JEV_MODEL=jev-latest` before `--`)*
+  *(Place `-e` flags before `--`: for explicit Android `adb`, run `claude mcp add tea -e TEA_ADB=/path/to/adb -- npx -y tea-mcp@0.1.5`; for optional visual locate, also pass `-e JEV_PROVIDER=typesafe -e JEV_API_KEY=your-api-key -e JEV_BASE_URL=https://api.typesafe.ai -e JEV_MODEL=jev-latest` before `--`)*
 - **VS Code**:
   ```bash
-  code --add-mcp '{"name":"tea","command":"npx","args":["-y","tea-mcp@0.1.4"]}'
+  code --add-mcp '{"name":"tea","command":"npx","args":["-y","tea-mcp@0.1.5"]}'
   ```
   *(Android with explicit `adb`: add `"env":{"TEA_ADB":"/path/to/adb"}` to the JSON object)*
 - **Codex CLI** (`~/.codex/config.toml`):
   ```toml
   [mcp_servers.tea]
   command = "npx"
-  args = ["-y", "tea-mcp@0.1.4"]
+  args = ["-y", "tea-mcp@0.1.5"]
 
   # Optional environment variables:
   # [mcp_servers.tea.env]
@@ -201,7 +200,7 @@ When testing **Android**, if your MCP client does not auto-detect `adb` from `PA
     "mcp": {
       "tea": {
         "type": "local",
-        "command": ["npx", "-y", "tea-mcp@0.1.4"]
+        "command": ["npx", "-y", "tea-mcp@0.1.5"]
       }
     }
   }
@@ -212,10 +211,10 @@ When testing **Android**, if your MCP client does not auto-detect `adb` from `PA
 
 **2. Install the matching companion skills** (upfront alignment, autonomous execution, evidence reports &amp; App Archive maintenance):
 
-Download the matching `tea-skills-v0.1.4.zip` from [GitHub Releases](https://github.com/cipherTing/TEA/releases) and extract it into your agent's skills directory (for example `~/.claude/skills/`):
+Download the matching `tea-skills-v0.1.5.zip` from [GitHub Releases](https://github.com/cipherTing/TEA/releases) and extract it into your agent's skills directory (for example `~/.claude/skills/`):
 
 ```bash
-unzip tea-skills-v0.1.4.zip -d ~/.claude/skills/
+unzip tea-skills-v0.1.5.zip -d ~/.claude/skills/
 ```
 
 **3. Try your first prompt** (with an Android device/emulator connected via `adb`, or an iOS Simulator running):

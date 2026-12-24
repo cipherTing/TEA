@@ -759,12 +759,13 @@ describe("Android adapter parsers and guards", () => {
     };
 
     const withPingSdk = setupProvider(
-      JSON.stringify({ ok: true, tokenSet: true, sdk_int: 34 }),
+      JSON.stringify({ ok: true, tokenSet: true, sdk_int: 34, supportsClickElementDuration: true }),
       "29\n",
     );
     const prepPing = await withPingSdk.provider.prepare("SER1");
     expect(prepPing.warnings).toEqual([]);
     expect(prepPing.connection.sdkInt).toBe(34);
+    expect(prepPing.connection.supportsClickElementDuration).toBe(true);
     expect(withPingSdk.shellSpy).not.toHaveBeenCalledWith("SER1", "getprop ro.build.version.sdk");
     await withPingSdk.provider.dispose(prepPing.connection);
 
@@ -775,6 +776,7 @@ describe("Android adapter parsers and guards", () => {
     const prepFallback = await withFallbackSdk.provider.prepare("SER1");
     expect(prepFallback.warnings).toEqual([]);
     expect(prepFallback.connection.sdkInt).toBe(28);
+    expect(prepFallback.connection.supportsClickElementDuration).toBe(false);
     expect(withFallbackSdk.shellSpy).toHaveBeenCalledWith("SER1", "getprop ro.build.version.sdk");
     await withFallbackSdk.provider.dispose(prepFallback.connection);
     expect(hasAppListPermission("+ permission:com.android.permission.GET_INSTALLED_APPS\n  package:other")).toBe(true);

@@ -44,6 +44,20 @@ internal data class SelectedElement(
 internal object AccessibilityActions {
     internal const val DEFAULT_CLICK_TIMEOUT_MS = 0L
     internal const val MAX_CLICK_TIMEOUT_MS = 500L
+    internal const val DEFAULT_TAP_DURATION_MS = 60L
+    internal const val MIN_CLICK_DURATION_MS = 40L
+    internal const val MAX_CLICK_DURATION_MS = 10_000L
+
+    internal fun validateClickDurationMs(requested: Long?): Long {
+        if (requested == null) return DEFAULT_TAP_DURATION_MS
+        if (requested !in MIN_CLICK_DURATION_MS..MAX_CLICK_DURATION_MS) {
+            throw HelperCommandException(
+                ErrorCode.INVALID_ARGUMENT,
+                "duration_ms must be an integer between $MIN_CLICK_DURATION_MS and $MAX_CLICK_DURATION_MS.",
+            )
+        }
+        return requested
+    }
 
     private fun snapshotWindows(
         windows: List<AccessibilityWindowInfo>,
@@ -222,11 +236,12 @@ internal object AccessibilityActions {
     suspend fun click(
         service: AccessibilityService,
         selected: SelectedElement,
-        durationMs: Long = 60L,
+        durationMs: Long? = null,
         offsetX: Float = 0f,
         offsetY: Float = 0f,
         onBeforeDispatch: () -> Unit = {},
     ): Pair<Float, Float> {
+        val resolvedDurationMs = validateClickDurationMs(durationMs)
         val match = selected.match
         val bounds = match.bounds
         if (bounds.isEmpty) {
@@ -245,7 +260,7 @@ internal object AccessibilityActions {
             offsetY = offsetY,
         )
         onBeforeDispatch()
-        dispatchTap(service, x, y, durationMs)
+        dispatchTapExact(service, x, y, resolvedDurationMs)
         return x to y
     }
 
@@ -270,8 +285,9 @@ internal object AccessibilityActions {
             resolvedWidth = size?.x ?: screenWidth
             resolvedHeight = size?.y ?: screenHeight
         }
-        return when (
-            val res = ClickOcclusionGuard.resolveTapTarget(
+        return unwrapTapResolution(
+            match = match,
+            res = ClickOcclusionGuard.resolveTapTarget(
                 targetBounds = targetBox,
                 targetWindowId = match.windowId,
                 targetWindowLayer = match.windowLayer,
@@ -282,11 +298,20 @@ internal object AccessibilityActions {
                 screenHeight = resolvedHeight,
                 offsetX = offsetX,
                 offsetY = offsetY,
-            )
-        ) {
-            is TargetTapResolution.TapPoint -> res.x to res.y
-            is TargetTapResolution.InvalidPoint -> throw HelperCommandException(ErrorCode.BAD_REQUEST, res.reason)
-            is TargetTapResolution.Occluded -> throwOccludedException(match, res.finding)
+            ),
+        )
+    }
+
+    internal fun unwrapTapResolution(
+        match: ElementMatch?,
+        res: TargetTapResolution,
+    ): Pair<Float, Float> = when (res) {
+        is TargetTapResolution.TapPoint -> res.x to res.y
+        is TargetTapResolution.InvalidPoint -> throw HelperCommandException(ErrorCode.INVALID_ARGUMENT, res.reason)
+        is TargetTapResolution.DisplayMetricsUnavailable -> throw HelperCommandException(ErrorCode.DISPLAY_METRICS_UNAVAILABLE, res.reason)
+        is TargetTapResolution.Occluded -> {
+            val desc = match?.let(::describe) ?: "target"
+            throw HelperCommandException(ErrorCode.TARGET_OCCLUDED, formatOccludedDetail(desc, res.finding))
         }
     }
 
@@ -297,10 +322,6 @@ internal object AccessibilityActions {
         } else {
             "Target [$targetDesc] is covered by upper window ${finding.occluderLabel} ([${b.left},${b.top}][${b.right},${b.bottom}])."
         }
-    }
-
-    private fun throwOccludedException(match: ElementMatch, finding: OcclusionFinding): Nothing {
-        throw HelperCommandException(ErrorCode.TARGET_OCCLUDED, formatOccludedDetail(describe(match), finding))
     }
 
     suspend fun clickScreen(
@@ -314,6 +335,7 @@ internal object AccessibilityActions {
         expectedHeight: Int? = null,
         onBeforeDispatch: () -> Unit = {},
     ): Pair<Float, Float> {
+        val resolvedDurationMs = validateClickDurationMs(durationMs)
         if (description.isBlank()) {
             throw HelperCommandException(ErrorCode.BAD_REQUEST, "Describe what is at the screen point.")
         }
@@ -354,7 +376,7 @@ internal object AccessibilityActions {
             )
         }
         onBeforeDispatch()
-        dispatchTap(service, px, py, durationMs ?: 60L)
+        dispatchTapExact(service, px, py, resolvedDurationMs)
         return px to py
     }
 
@@ -418,15 +440,12 @@ internal object AccessibilityActions {
         }
     }
 
-    internal fun tapDurationMs(requested: Long) = requested.coerceIn(40L, 10_000L)
-
-    internal suspend fun dispatchTap(service: AccessibilityService, x: Float, y: Float, durationMs: Long) {
-        val clampedDuration = tapDurationMs(durationMs)
+    internal suspend fun dispatchTapExact(service: AccessibilityService, x: Float, y: Float, durationMs: Long) {
         val path = Path().apply { moveTo(x, y) }
         val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0L, clampedDuration))
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, durationMs))
             .build()
-        dispatchGestureAndAwait(service, gesture, clampedDuration, "tap")
+        dispatchGestureAndAwait(service, gesture, durationMs, "tap")
     }
 
 }

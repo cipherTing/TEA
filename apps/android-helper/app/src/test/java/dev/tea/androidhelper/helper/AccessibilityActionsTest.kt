@@ -14,9 +14,68 @@ import org.junit.Test
 class AccessibilityActionsTest {
 
     @Test
-    fun `tap duration preserves short and long presses`() {
-        for (ms in listOf(40L, 80L, 800L, 10_000L)) {
-            assertEquals(ms, AccessibilityActions.tapDurationMs(ms))
+    fun `click duration defaults to 60ms tap, preserves 40 to 10000ms, and rejects out-of-range without clamping`() {
+        assertEquals(60L, AccessibilityActions.validateClickDurationMs(null))
+        assertEquals(40L, AccessibilityActions.validateClickDurationMs(40L))
+        assertEquals(800L, AccessibilityActions.validateClickDurationMs(800L))
+        assertEquals(10_000L, AccessibilityActions.validateClickDurationMs(10_000L))
+
+        for (invalid in listOf(Long.MIN_VALUE, -1L, 0L, 39L, 10_001L, 60_000L, Long.MAX_VALUE)) {
+            try {
+                AccessibilityActions.validateClickDurationMs(invalid)
+                fail("Expected INVALID_ARGUMENT for duration_ms=$invalid")
+            } catch (ex: HelperCommandException) {
+                assertEquals("duration_ms=$invalid", ErrorCode.INVALID_ARGUMENT, ex.code)
+            }
+        }
+    }
+
+    @Test
+    fun `clickScreen validates duration_ms before display lookup or dispatch`() = runBlocking {
+        var dispatched = 0
+        for (invalid in listOf(-1L, 0L, 39L, 10_001L)) {
+            try {
+                AccessibilityActions.clickScreen(
+                    service = HelperAccessibilityService(),
+                    x = 100f,
+                    y = 200f,
+                    unit = "px",
+                    description = "Save",
+                    durationMs = invalid,
+                    onBeforeDispatch = { dispatched += 1 },
+                )
+                fail("Expected INVALID_ARGUMENT for duration_ms=$invalid")
+            } catch (ex: HelperCommandException) {
+                assertEquals("duration_ms=$invalid", ErrorCode.INVALID_ARGUMENT, ex.code)
+            }
+        }
+        assertEquals(0, dispatched)
+    }
+
+    @Test
+    fun `unwrapTapResolution maps DisplayMetricsUnavailable to DISPLAY_METRICS_UNAVAILABLE and InvalidPoint to INVALID_ARGUMENT`() {
+        try {
+            AccessibilityActions.unwrapTapResolution(
+                match = null,
+                res = TargetTapResolution.DisplayMetricsUnavailable(
+                    "Physical display dimensions unavailable for click offset.",
+                ),
+            )
+            fail("Expected DISPLAY_METRICS_UNAVAILABLE")
+        } catch (ex: HelperCommandException) {
+            assertEquals(ErrorCode.DISPLAY_METRICS_UNAVAILABLE, ex.code)
+        }
+
+        try {
+            AccessibilityActions.unwrapTapResolution(
+                match = null,
+                res = TargetTapResolution.InvalidPoint(
+                    "Offset click point (-1,120) is outside 1080x2400 pixels.",
+                ),
+            )
+            fail("Expected INVALID_ARGUMENT")
+        } catch (ex: HelperCommandException) {
+            assertEquals(ErrorCode.INVALID_ARGUMENT, ex.code)
         }
     }
 

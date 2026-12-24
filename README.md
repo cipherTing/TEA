@@ -72,8 +72,7 @@ status: ok (0.9s)
 timeline:
    +0.0s  uiTree     runs/.../trees/0001-uitree.txt (32 lines)  0.2s
    +0.2s  >>> click("@7k2mpq")  ok 0.3s
-   +0.5s  waitFor    runs/.../trees/0002-uitree.txt (38 lines)  0.2s
-   +0.7s  waitFor    runs/.../trees/0003-uitree.txt (46 lines)  0.2s
+   +0.5s  waitFor    matched (polls=2)  0.4s
    +0.9s  inspect    蓝色马克杯
 ```
 
@@ -146,7 +145,7 @@ App 档案以纯 Markdown 与 Wikilink 保存，可直接用 Obsidian 打开为�
   "mcpServers": {
     "tea": {
       "command": "npx",
-      "args": ["-y", "tea-mcp@0.1.4"]
+      "args": ["-y", "tea-mcp@0.1.5"]
     }
   }
 }
@@ -173,19 +172,19 @@ App 档案以纯 Markdown 与 Wikilink 保存，可直接用 Obsidian 打开为�
 
 - **Claude Code**：
   ```bash
-  claude mcp add tea -- npx -y tea-mcp@0.1.4
+  claude mcp add tea -- npx -y tea-mcp@0.1.5
   ```
-  *（`-e` 需放在 `--` 之前：Android 显式指定 `adb` 用 `claude mcp add tea -e TEA_ADB=/path/to/adb -- npx -y tea-mcp@0.1.4`；启用视觉定位再在 `--` 前追加 `-e JEV_PROVIDER=typesafe -e JEV_API_KEY=your-api-key -e JEV_BASE_URL=https://api.typesafe.ai -e JEV_MODEL=jev-latest`）*
+  *（`-e` 需放在 `--` 之前：Android 显式指定 `adb` 用 `claude mcp add tea -e TEA_ADB=/path/to/adb -- npx -y tea-mcp@0.1.5`；启用视觉定位再在 `--` 前追加 `-e JEV_PROVIDER=typesafe -e JEV_API_KEY=your-api-key -e JEV_BASE_URL=https://api.typesafe.ai -e JEV_MODEL=jev-latest`）*
 - **VS Code**：
   ```bash
-  code --add-mcp '{"name":"tea","command":"npx","args":["-y","tea-mcp@0.1.4"]}'
+  code --add-mcp '{"name":"tea","command":"npx","args":["-y","tea-mcp@0.1.5"]}'
   ```
   *（Android 如需显式指定 `adb`，在对象内添加 `"env":{"TEA_ADB":"/path/to/adb"}`）*
 - **Codex CLI**（`~/.codex/config.toml`）：
   ```toml
   [mcp_servers.tea]
   command = "npx"
-  args = ["-y", "tea-mcp@0.1.4"]
+  args = ["-y", "tea-mcp@0.1.5"]
 
   # 按需启用环境变量：
   # [mcp_servers.tea.env]
@@ -201,7 +200,7 @@ App 档案以纯 Markdown 与 Wikilink 保存，可直接用 Obsidian 打开为�
     "mcp": {
       "tea": {
         "type": "local",
-        "command": ["npx", "-y", "tea-mcp@0.1.4"]
+        "command": ["npx", "-y", "tea-mcp@0.1.5"]
       }
     }
   }
@@ -212,10 +211,10 @@ App 档案以纯 Markdown 与 Wikilink 保存，可直接用 Obsidian 打开为�
 
 **2. 安装同版本配套 Skills**（开启开场方案确认、自主测试执行、实证报告与 App 档案维护）：
 
-前往 [GitHub Releases](https://github.com/cipherTing/TEA/releases) 下载对应版本的 `tea-skills-v0.1.4.zip`，解压到你的 Agent Skills 目录（例如 `~/.claude/skills/`）：
+前往 [GitHub Releases](https://github.com/cipherTing/TEA/releases) 下载对应版本的 `tea-skills-v0.1.5.zip`，解压到你的 Agent Skills 目录（例如 `~/.claude/skills/`）：
 
 ```bash
-unzip tea-skills-v0.1.4.zip -d ~/.claude/skills/
+unzip tea-skills-v0.1.5.zip -d ~/.claude/skills/
 ```
 
 **3. 发出第一条指令**（已连接 Android 设备/模拟器，或已启动一台 iOS 模拟器）：

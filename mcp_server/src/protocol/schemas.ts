@@ -156,11 +156,24 @@ export const UiTreeOptionsSchema = optionsObject({
     .optional(),
 });
 
-// Only timing crosses IPC. The callback and its result stay in the sandbox.
-export const WaitForReadSchema = z.strictObject({
-  deadlineMs: z.number().int().positive(),
-  nextReadMs: z.number().int().nonnegative().optional(),
-});
+// Private phases of one public call. The selector and selected node never cross IPC.
+const waitId = z.number().int().positive();
+export const WaitForStepSchema = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("start"),
+    id: waitId,
+    deadlineMs: z.number().int().positive(),
+    timeoutMs: z.number().int().min(1).max(600_000),
+  }),
+  z.strictObject({ kind: z.literal("poll"), id: waitId }),
+  z.strictObject({
+    kind: z.literal("finish"),
+    id: waitId,
+    outcome: z.enum(["matched", "timedOut", "error"]),
+    errorCode: z.string().optional(),
+    errorMessage: z.string().optional(),
+  }),
+]);
 
 const pressOptions = {
   durationMs: FiniteNumberSchema.min(40).max(10_000).optional(),
@@ -218,7 +231,23 @@ export const PressKeyArgsSchema = z.tuple([
   optionsObject({ count: z.number().int().min(1).max(200).optional() }).optional(),
 ]);
 
-const WithinTargetSchema = z.union([ElementRefSchema, RectBoundsSchema]);
+const WithinTargetSchema = z.preprocess(
+  (value, ctx) => {
+    if (
+      typeof value !== "string" &&
+      (!value || typeof value !== "object" || Array.isArray(value))
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        message:
+          "Expected a UI control (UiNode), short @ref, Bounds or rectangle { left, top, right, bottom }.",
+      });
+      return z.NEVER;
+    }
+    return value;
+  },
+  z.union([ElementRefSchema, RectBoundsSchema]),
+);
 
 function makeDirectionalGestureSchema(maxDurationMs: number) {
   return z

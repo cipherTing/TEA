@@ -12,6 +12,7 @@ import type { TimelineEvent } from "../../timeline.js";
 import {
   abortableDeviceSleep,
   buildTreeEndpoint,
+  checkElementDuration,
   computePerformBudgetMs,
   opPath,
   parseScreenshotResponse,
@@ -56,16 +57,11 @@ const STATE_REQUEST_TIMEOUT_MS = 5_000;
 const READINESS_REQUEST_TIMEOUT_MS = 6_000;
 const ACTION_BOUNDARY_REQUEST_TIMEOUT_MS = 2_000;
 const IOS_TREE_REQUEST_TIMEOUT_MS = 30_000;
-const IOS_SELECTOR_MIN_BUDGET_MS = 30_000;
+const IOS_ELEMENT_MIN_BUDGET_MS = 30_000;
 const IOS_TEXT_TYPING_CHARS_PER_SEC = 30;
 const IOS_TEXT_MIN_BUDGET_MS = 10_000;
 const IOS_TEXT_BUDGET_OVERHEAD_MS = 8_000;
-const IOS_SELECTOR_OR_GESTURE_OPS = new Set<DeviceOp>([
-  "resolve_target",
-  "click_element",
-  "long_press",
-  "swipe",
-]);
+const IOS_ELEMENT_OR_GESTURE_OPS = new Set<DeviceOp>(["resolve_target", "click_element", "swipe"]);
 const IOS_SUPPORTED_KEYS = new Set<PressKey>(["home", "enter", "backspace"]);
 
 export type IosHelperConnection = IosHostConnection;
@@ -108,6 +104,7 @@ export function parsePingPayload(raw: string): PingInfo | null {
       : null;
 
   return {
+    ...(parsed.supportsClickElementDuration === true ? { supportsClickElementDuration: true } : {}),
     scale: rawScale,
     widthPx: Math.max(0, Math.round(widthPt * rawScale)),
     heightPx: Math.max(0, Math.round(heightPt * rawScale)),
@@ -635,6 +632,7 @@ export class IosProvider<TConn extends IosHostConnection = IosHostConnection>
   }
 
   async perform(c: TConn, op: DeviceOp, body: Record<string, unknown>): Promise<string> {
+    checkElementDuration(this.platform, c, op, body);
     if (op === "type_text") {
       if (body.append !== undefined) {
         throw TeaError.failure(
@@ -661,8 +659,8 @@ export class IosProvider<TConn extends IosHostConnection = IosHostConnection>
               1000 +
               IOS_TEXT_BUDGET_OVERHEAD_MS,
           )
-        : IOS_SELECTOR_OR_GESTURE_OPS.has(op)
-          ? computePerformBudgetMs(body, IOS_SELECTOR_MIN_BUDGET_MS)
+        : IOS_ELEMENT_OR_GESTURE_OPS.has(op)
+          ? computePerformBudgetMs(body, IOS_ELEMENT_MIN_BUDGET_MS)
           : computePerformBudgetMs(body);
 
     const raw = await this.requestText(c, opPath(op), body, budgetMs);

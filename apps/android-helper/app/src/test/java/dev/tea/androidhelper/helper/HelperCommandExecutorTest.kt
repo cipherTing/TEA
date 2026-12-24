@@ -250,6 +250,106 @@ class HelperCommandExecutorTest {
         assertEquals(500L, HelperCommandExecutor.resolveClickTimeoutMs(3000L))
     }
 
+    @Test
+    fun `executeClickElement validates duration_ms up front, formats tap vs timed detail, and always disposes`() = runBlocking {
+        // 1. Out-of-range durationMs rejects before resolving target, clicking, or disposing.
+        for (invalid in listOf(-1L, 0L, 39L, 10_001L)) {
+            var resolves = 0
+            var clicks = 0
+            var disposes = 0
+            try {
+                HelperCommandExecutor.executeClickElement(
+                    command = HelperCommand.ClickElement(ref = "@abc123", durationMs = invalid),
+                    resolveTarget = { _, _ ->
+                        resolves += 1
+                        "node" to "@abc123 Button"
+                    },
+                    performClick = { _, _, _, _ ->
+                        clicks += 1
+                        10f to 20f
+                    },
+                    dispose = { disposes += 1 },
+                )
+                fail("Expected INVALID_ARGUMENT for duration_ms=$invalid")
+            } catch (ex: HelperCommandException) {
+                assertEquals("duration_ms=$invalid", ErrorCode.INVALID_ARGUMENT, ex.code)
+            }
+            assertEquals("duration_ms=$invalid resolves", 0, resolves)
+            assertEquals("duration_ms=$invalid clicks", 0, clicks)
+            assertEquals("duration_ms=$invalid disposes", 0, disposes)
+        }
+
+        // 2. Timed press preserves exact duration, emits "pressed ... for Xms", and disposes once.
+        for (validDuration in listOf(40L, 800L, 10_000L)) {
+            val passedDurations = mutableListOf<Long?>()
+            var disposes = 0
+            val res = HelperCommandExecutor.executeClickElement(
+                command = HelperCommand.ClickElement(ref = "@abc123", durationMs = validDuration, offsetX = 5f, offsetY = -3f),
+                resolveTarget = { ref, _ -> "sel-$validDuration" to "$ref Button" },
+                performClick = { _, durationMs, ox, oy ->
+                    passedDurations += durationMs
+                    assertEquals(5f, ox, 0.001f)
+                    assertEquals(-3f, oy, 0.001f)
+                    123.4f to 456.8f
+                },
+                dispose = { disposes += 1 },
+            )
+            assertEquals(listOf<Long?>(validDuration), passedDurations)
+            assertEquals(SimpleResponse(detail = "pressed @abc123 Button at 123,456 for ${validDuration}ms"), res)
+            assertEquals(1, disposes)
+        }
+
+        // 3. Omitted durationMs passes null (default 60ms tap), emits "clicked ...", and disposes once.
+        val tapDurations = mutableListOf<Long?>()
+        var tapDisposes = 0
+        val tapRes = HelperCommandExecutor.executeClickElement(
+            command = HelperCommand.ClickElement(ref = "@abc123"),
+            resolveTarget = { ref, _ -> "tap-node" to "$ref Button" },
+            performClick = { _, durationMs, _, _ ->
+                tapDurations += durationMs
+                50f to 60f
+            },
+            dispose = { tapDisposes += 1 },
+        )
+        assertEquals(listOf<Long?>(null), tapDurations)
+        assertEquals(SimpleResponse(detail = "clicked @abc123 Button at 50,60"), tapRes)
+        assertEquals(1, tapDisposes)
+
+        // 4. Exception during performClick propagates and still calls dispose once.
+        for (errCode in listOf(ErrorCode.INVALID_ARGUMENT, ErrorCode.TARGET_OCCLUDED)) {
+            val disposed = mutableListOf<String>()
+            try {
+                HelperCommandExecutor.executeClickElement(
+                    command = HelperCommand.ClickElement(ref = "@abc123", durationMs = 800L),
+                    resolveTarget = { ref, _ -> "err-node-$errCode" to "$ref Button" },
+                    performClick = { _, _, _, _ -> throw HelperCommandException(errCode, "boom") },
+                    dispose = { disposed += it },
+                )
+                fail("Expected $errCode")
+            } catch (ex: HelperCommandException) {
+                assertEquals(errCode, ex.code)
+            }
+            assertEquals(listOf("err-node-$errCode"), disposed)
+        }
+
+        // 5. Direct executor entry rejects invalid durationMs for both ClickElement and ClickScreen.
+        val executor = HelperCommandExecutor(HelperAccessibilityService())
+        for (invalid in listOf(39L, 10_001L)) {
+            try {
+                executor.execute(HelperCommand.ClickElement(ref = "@abc123", durationMs = invalid))
+                fail("Expected INVALID_ARGUMENT for ClickElement duration_ms=$invalid")
+            } catch (ex: HelperCommandException) {
+                assertEquals(ErrorCode.INVALID_ARGUMENT, ex.code)
+            }
+            try {
+                executor.execute(HelperCommand.ClickScreen(x = 10f, y = 20f, description = "Save", durationMs = invalid))
+                fail("Expected INVALID_ARGUMENT for ClickScreen duration_ms=$invalid")
+            } catch (ex: HelperCommandException) {
+                assertEquals(ErrorCode.INVALID_ARGUMENT, ex.code)
+            }
+        }
+    }
+
     // ----- API < 30 screenshot -----
 
     @Test

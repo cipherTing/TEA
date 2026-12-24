@@ -54,8 +54,14 @@ public enum PointerGesturePlanner {
     /// terminal velocity drops to zero and `UIScrollView` does not coast or swallow the next tap.
     public static let defaultScrollEndHoldSec: Double = 0.18
 
-    public static func clickDurationMs(_ requested: Int) -> Int {
-        min(maxClickDurationMs, max(minClickDurationMs, requested))
+    public static func validateClickDurationMs(_ requested: Int) throws -> Int {
+        guard requested >= minClickDurationMs, requested <= maxClickDurationMs else {
+            throw HelperCommandError(
+                code: .invalidArgument,
+                message: "duration_ms must be an integer between \(minClickDurationMs) and \(maxClickDurationMs)."
+            )
+        }
+        return requested
     }
 
     public static func planTap(
@@ -134,11 +140,12 @@ public enum PointerGesturePlanner {
         scale: Double,
         rotation: Int?
     ) throws -> PointerGesturePlan {
+        let validDurationMs = try durationMs.map(validateClickDurationMs)
         guard scale.isFinite, scale > 0 else {
             throw HelperCommandError(code: .displayMetricsUnavailable, message: "Display metrics are unavailable.")
         }
         let screenSizePt = IosSizePt(width: Double(screenWidthPx) / scale, height: Double(screenHeightPx) / scale)
-        let holdSec = durationMs.map { Double(clickDurationMs($0)) / 1000.0 }
+        let holdSec = validDurationMs.map { Double($0) / 1000.0 }
             ?? defaultTapHoldSec
         return planTap(
             atScreenPt: IosPointPt(x: pxX / scale, y: pxY / scale),

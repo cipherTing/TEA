@@ -18,6 +18,7 @@ import { TeaError } from "./errors.js";
 import type { PreflightParams } from "./params.js";
 import { RunDir } from "./run-dir.js";
 import { type PollDeviceEventsResult, runPollDeviceEvents } from "./session/poller.js";
+import { SessionTreeReads } from "./session/tree-reads.js";
 import { TimelineBuffer, type TimelineEvent } from "./timeline.js";
 
 export type { PollDeviceEventsResult };
@@ -67,7 +68,7 @@ export class Session {
   private _crashWatermarkMs: number;
   private _eventWatermarkMs: number;
   private _clockOffsetMs: number;
-  private _lastUiTreeFinishedAtMs: number | null = null;
+  readonly treeReads = new SessionTreeReads();
   private _activeRunCodeId: number | null = null;
   private _closed = false;
   private readonly _pollWarnings: string[] = [];
@@ -141,11 +142,11 @@ export class Session {
   }
 
   get lastUiTreeFinishedAtMs(): number | null {
-    return this._lastUiTreeFinishedAtMs;
+    return this.treeReads.lastFinishedAtMs;
   }
 
   set lastUiTreeFinishedAtMs(value: number | null) {
-    this._lastUiTreeFinishedAtMs = value;
+    this.treeReads.lastFinishedAtMs = value;
   }
 
   get activeRunCodeId(): number | null {
@@ -266,6 +267,7 @@ export class Session {
 
   close(): Promise<void> {
     if (this._closed) return this.disposePromise ?? Promise.resolve();
+    this.treeReads.active?.abort("cancelled", "Session closed during waitFor.");
     this._closed = true;
     this.issuedShots.clear();
     this.readinessWaitStartedAt.clear();

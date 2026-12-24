@@ -99,7 +99,6 @@ export async function executeClick(
   const offset = opts.offset;
   const hasNonZeroOffset = offset !== undefined && (offset[0] !== 0 || offset[1] !== 0);
   const durationMs = opts.durationMs === undefined ? undefined : Math.round(opts.durationMs);
-  const op = durationMs === undefined ? "click_element" : "long_press";
   const offsetPart = hasNonZeroOffset ? `, offset=[${offset[0]},${offset[1]}]` : "";
   const label = `click(${JSON.stringify(ref)}${offsetPart}${pressLabel(durationMs)})`;
 
@@ -123,7 +122,7 @@ export async function executeClick(
         label,
         {
           kind: "device",
-          op,
+          op: "click_element",
           body: {
             ref,
             timeout_ms: timeoutMs,

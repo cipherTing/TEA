@@ -1597,6 +1597,371 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
     }
   });
 
+  it.each(["android", "ios-simulator"] as const)("waitFor never backfills an absent final foreground on %s", async platform => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-wait-missing-"));
+    const h = createMockHarness();
+    const tree = '[200x300]\nd0 @abc123 Button text="Ready" [0,0][50,40]';
+    let calls = 0;
+    const provider: DeviceProvider = {...h.provider, platform, async tree() {
+      return ++calls === 1 ? {tree, page:"middle.app"} : {tree};
+    }};
+    const server = new TeaServer({sessions:new SessionManager(()=>provider)});
+    const tools = createDirectToolHandlers(server);
+    try {
+      await tools.get("preflight")!({platform,workspace_root:tmp,goal:"Check missing foreground"});
+      const session = server.sessions.requireActive();
+      session.observePage("stale.app");
+      const poll = vi.spyOn(session, "pollDeviceEvents");
+      const before = h.pageCalls;
+      const key = platform==="android" ? "page" : "app";
+      const result = await tools.get("tea_run_code")!({description:"Inspect final foreground", code:`
+        const seen = [];
+        await tea.waitFor(s=>{
+          seen.push(s.${key});
+          return seen.length===2 ? s.roots[0] : null;
+        },{timeoutMs:2000});
+        inspect(JSON.stringify(seen));
+      `});
+      const output = textOf(result);
+      expect(result.isError, output).toBe(false);
+      expect(output).toContain('["middle.app",null]');
+      expect(output).not.toMatch(/stale\.app|app_changed|page_changed/);
+      expect(output.match(/waitFor\s+matched/g)).toHaveLength(1);
+      expect(poll.mock.calls.map(args=>args[0])).toEqual([null]);
+      expect(session.currentPage).toBeNull();
+      expect(session.observedPages.has("middle.app")).toBe(false);
+      expect(h.pageCalls).toBe(before);
+      const rows = fs.readFileSync(session.runDir.tracePath(),"utf8").trim().split("\n")
+        .map(line=>JSON.parse(line)).filter(r=>r.op==="waitFor");
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({[key]:null,result:{polls:2,matched:true,timedOut:false}});
+    } finally {
+      await server.dispose();
+      fs.rmSync(tmp,{recursive:true,force:true});
+    }
+  });
+
+  it("waitFor isolates concurrent callers, keeps the last foreground and reuses only saved tree bytes", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-wait-summary-"));
+    const h = createMockHarness();
+    const first = '[200x300]\nd0 @abc123 Button text="Busy" [0,0][50,40]';
+    const ready = first.replace("Busy","Ready").replace("200x300","300x600");
+    const frames = [{tree:first,page:"hidden"}, {tree:ready,page:"new.app"}, {tree:ready}, {tree:ready,page:null},
+      {tree:first,page:"explicit.app"}, {tree:first,page:"later.app"}, {tree:`${first}\n`, page:null}];
+    const provider: DeviceProvider = {...h.provider, platform:"ios-simulator", async tree() {
+      const frame = frames.shift();
+      if (!frame) throw new Error("extra read");
+      return frame;
+    }};
+    const server = new TeaServer({sessions:new SessionManager(()=>provider)});
+    const tools = createDirectToolHandlers(server);
+    const run = async (code:string) => {
+      const result = await tools.get("tea_run_code")!({description:"Check waiting evidence", code});
+      expect(result.isError,textOf(result)).not.toBe(true);
+      return textOf(result);
+    };
+    try {
+      await tools.get("preflight")!({platform:"ios-simulator",workspace_root:tmp,goal:"Check wait evidence"});
+      const session = server.sessions.requireActive();
+      const before = h.pageCalls;
+      const firstRun = await run(`
+        const picked = tea.waitFor(s => {
+          if ("savedPath" in s || "page" in s) throw Error("unexpected metadata");
+          return s.app==="new.app" ? s.roots[0] : null;
+        }, {timeoutMs:3000});
+        try { await tea.waitFor(()=>null,{timeoutMs:10}); throw Error("concurrent wait accepted"); }
+        catch(e) { inspect(e.code,e.message); }
+        inspect("picked",(await picked).text);
+      `);
+      expect(firstRun).toContain("invalid_argument");
+      expect(firstRun).toContain("Combine conditions");
+      expect(firstRun).toContain("picked Ready");
+      expect(firstRun.indexOf("waitFor ")).toBeLessThan(firstRun.indexOf("invalid_argument"));
+      expect(firstRun.match(/waitFor\s+matched/g)).toHaveLength(1);
+      expect(session.geometry).toEqual({width:300,height:600});
+      expect(session.currentPage).toBe("new.app");
+      expect(session.observedPages.has("hidden")).toBe(false);
+      const wait = 'await tea.click([1,2]); inspect((await tea.waitFor(s=>s.roots[0],{timeoutMs:1500})).ref)';
+      await run(wait);
+      expect(session.currentPage).toBeNull();
+      await run(wait);
+      expect(session.currentPage).toBeNull();
+      const explicit = await run("await tea.click([1,2]); inspect((await tea.uiTree()).savedPath)");
+      expect(explicit).toContain("trees/");
+      await run(wait);
+      await run(wait);
+      expect(frames).toHaveLength(0);
+      expect(h.pageCalls).toBe(before);
+      const reads = fs.readFileSync(session.runDir.tracePath(),"utf8").trim().split("\n")
+        .map(line=>JSON.parse(line)).filter(r=>r.op==="uiTree"||r.op==="waitFor");
+      expect(reads.map(r=>r.app)).toEqual(["new.app",null,null,"explicit.app","later.app",null]);
+      expect(reads.map(r=>r.result.polls)).toEqual([2,1,1,undefined,1,1]);
+      expect(reads[0].tree).toBe(reads[1].tree);
+      expect(reads[1].tree).toBe(reads[2].tree);
+      expect(reads[3].tree).toBe(reads[4].tree);
+      expect(reads[4].tree).not.toBe(reads[5].tree);
+      expect(fs.readdirSync(session.runDir.treesPath())).toHaveLength(3);
+    } finally {
+      await server.dispose();
+      fs.rmSync(tmp,{recursive:true,force:true});
+    }
+  });
+
+  it.each(["ok","fail"] as const)("waitFor stays throttled after an explicit %s read, even after an action",async mode=>{
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-wait-regular-"));
+    const h = createMockHarness();
+    const server = new TeaServer({sessions:new SessionManager(()=>h.provider)});
+    const tools=createDirectToolHandlers(server);
+    try {
+      await tools.get("preflight")!({platform:"android",workspace_root:tmp,goal:"Check explicit read pacing"});
+      h.failNextTree = mode==="fail";
+      const result = await tools.get("tea_run_code")!({description:"Check explicit read pacing",code:`
+        await tea.click([1,2]);
+        await tea.uiTree().catch(()=>null);
+        inspect("short",await tea.waitFor(s=>s.roots[0],{timeoutMs:280}));
+      `});
+      expect(textOf(result)).toContain("short null");
+      expect(textOf(result)).not.toContain("was throttled");
+      expect(h.treeCalls).toBe(1);
+      expect(server.sessions.requireActive().lastUiTreeFinishedAtMs).not.toBeNull();
+    } finally {await server.dispose();fs.rmSync(tmp,{recursive:true,force:true});}
+  });
+
+  it("waitFor flushes once when its worker exits between polls and the next run can wait", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-wait-exit-"));
+    const h = createMockHarness();
+    const server = new TeaServer({sessions:new SessionManager(()=>h.provider)});
+    const tools = createDirectToolHandlers(server);
+    try {
+      await tools.get("preflight")!({platform:"android",workspace_root:tmp,goal:"Check unexpected worker exit"});
+      const session = server.sessions.requireActive();
+      const pending = tools.get("tea_run_code")!({description:"Wait until the worker exits",code:
+        'await tea.waitFor(()=>{while(true){}},{timeoutMs:10000})',timeout_ms:5000});
+      await vi.waitFor(()=>expect(session.geometry).not.toBeNull(),{ timeout:3000, interval:10 });
+      const worker = (server.repl as unknown as {worker:{child:import("node:child_process").ChildProcess}}).worker;
+      expect(worker.child.kill("SIGKILL")).toBe(true);
+      const killed = await pending;
+      expect(killed.isError).toBe(true);
+      expect(textOf(killed)).toContain("worker exited");
+      expect(textOf(killed).match(/waitFor\s+error/g)).toHaveLength(1);
+      expect(session.treeReads.active).toBeNull();
+      const again = await tools.get("tea_run_code")!({description:"Wait after worker exit",code:
+        'inspect((await tea.waitFor(s=>s.roots[0],{timeoutMs:2000})).tag)'});
+      expect(again.isError,textOf(again)).toBe(false);
+      const rows = fs.readFileSync(session.runDir.tracePath(),"utf8").trim().split("\n")
+        .map(line=>JSON.parse(line)).filter(r=>r.op==="waitFor");
+      expect(rows).toHaveLength(2);
+      expect(rows[0]).toMatchObject({ok:false,result:{polls:1,matched:false,timedOut:false}});
+      expect(rows[1]).toMatchObject({ok:true,result:{polls:1,matched:true,timedOut:false}});
+      expect(rows[0].tree).toBe(rows[1].tree);
+      expect(rows[0].run_code_id).not.toBe(rows[1].run_code_id);
+    } finally {
+      await server.dispose();
+      fs.rmSync(tmp,{recursive:true,force:true});
+    }
+  }, 10_000);
+
+  it("waitFor keeps one trace on callback failure, worker timeout and unawaited completion", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-wait-abort-"));
+    const h = createMockHarness();
+    const server = new TeaServer({sessions:new SessionManager(()=>h.provider)});
+    const tools = createDirectToolHandlers(server);
+    try {
+      await tools.get("preflight")!({platform:"android",workspace_root:tmp,goal:"Check wait abort"});
+      const session = server.sessions.requireActive();
+      for (const [selector, timeout_ms] of [['throw Error("stop selector")',3000],["while(true) {}",900]] as const) {
+        const res = await tools.get("tea_run_code")!({description:"Abort after receiving a sample",timeout_ms,
+          code:`await tea.click([1,2]); await tea.waitFor(s=>{${selector}},{timeoutMs:5000})`});
+        expect(res.isError).toBe(true);
+        expect(textOf(res).match(/waitFor\s+error/g)).toHaveLength(1);
+        expect(session.treeReads.active).toBeNull();
+      }
+      const pending = await tools.get("tea_run_code")!({description:"Leave a pending wait behind",code:'void tea.waitFor(()=>null,{timeoutMs:5000})'});
+      expect(textOf(pending).match(/waitFor\s+error/g)).toHaveLength(1);
+      const rows = fs.readFileSync(session.runDir.tracePath(),"utf8").trim().split("\n")
+        .map(line=>JSON.parse(line)).filter(r=>r.op==="waitFor");
+      expect(rows).toHaveLength(3);
+      expect(rows[0]).toMatchObject({ok:false,error_msg:"stop selector",result:{polls:1,matched:false,timedOut:false}});
+      expect(rows[1]).toMatchObject({ok:false,error_code:"timeout",result:{polls:1,matched:false,timedOut:false}});
+      expect(rows[0].tree).toBeTruthy();
+      expect(rows[1].tree).toBe(rows[0].tree);
+      expect(rows[2]).toMatchObject({ok:false,error_code:"cancelled"});
+      expect(session.treeReads.active).toBeNull();
+    } finally {
+      await server.dispose();
+      fs.rmSync(tmp,{recursive:true,force:true});
+    }
+  }, 10_000);
+
+  it("waitFor only re-arms after successful actions and serializes rounded element durations", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-wait-actions-"));
+    const h = createMockHarness();
+    h.trees = ['[300x500]\nd0 @abc123 Button text="Ready" [0,0][80,50]'];
+    const base = h.provider.perform.bind(h.provider);
+    const provider: DeviceProvider = {...h.provider,async perform(c,op,body) {
+      if (op==="click_element" && body.duration_ms===801) throw DeviceError.command("failed action");
+      return base(c,op,body);
+    }};
+    const server = new TeaServer({sessions:new SessionManager(()=>provider)});
+    const tools = createDirectToolHandlers(server);
+    try {
+      await tools.get("preflight")!({platform:"android",workspace_root:tmp,goal:"Check action pacing"});
+      const result = await tools.get("tea_run_code")!({description:"Verify wait rearming",code:`
+        const node = await tea.waitFor(s=>s.roots[0], {timeoutMs:1500});
+        await tea.setClipboard("example");
+        await node.click({durationMs:800.6}).catch(()=>null);
+        inspect("without action",await tea.waitFor(s=>s.roots[0],{timeoutMs:180}));
+        await node.click({durationMs:800.4});
+        await node.click({durationMs:40});
+        inspect("after action", (await tea.waitFor(s=>s.roots[0],{timeoutMs:400})).ref);
+        inspect("consumed", await tea.waitFor(s=>s.roots[0],{timeoutMs:180}));
+      `});
+      const output = textOf(result);
+      expect(result.isError,output).toBe(false);
+      expect(output).toContain("without action null");
+      expect(output).toContain("after action @abc123");
+      expect(output).toContain("consumed null");
+      expect(output).not.toContain("was throttled");
+      expect(h.treeCalls).toBe(2);
+      expect(h.performs.map(p=>[p.op,p.body.duration_ms])).toEqual([["click_element",800],["click_element",40]]);
+    } finally {
+      await server.dispose();
+      fs.rmSync(tmp,{recursive:true,force:true});
+    }
+  });
+
+  it("waitFor rejects timers and keeps thrown getters in the read-only callback scope", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-wait-readonly-"));
+    const h = createMockHarness();
+    const server = new TeaServer({ sessions: new SessionManager(() => h.provider) });
+    const tools = createDirectToolHandlers(server);
+    try {
+      await tools.get("preflight")!({ platform: "android", workspace_root: tmp, goal: "Check callback isolation" });
+      const result = await tools.get("tea_run_code")!({
+        description: "Exercise timer and error getter isolation",
+        code: `
+          let fired = false;
+          const schedule = () => setTimeout(() => { fired = true; }, 0);
+          try { await tea.waitFor(() => { schedule(); return null; }, { timeoutMs: 2500 }); }
+          catch (e) { inspect("timer", e.message); }
+          const attempted = [];
+          const thrown = {
+            get code() {
+              try { tea.pressKey("home"); } catch (e) { attempted.push(e.message); }
+              return "invalid_argument";
+            },
+            get message() {
+              try { schedule(); } catch (e) { attempted.push(e.message); }
+              throw Error("accessor failure");
+            }
+          };
+          try { await tea.waitFor(() => { throw thrown; }, { timeoutMs: 2500 }); }
+          catch (e) { inspect("original", e === thrown); }
+          await tea.sleep(20);
+          inspect("side effects", fired, JSON.stringify(attempted));
+        `,
+      });
+      const output = textOf(result);
+      expect(result.isError, output).toBe(false);
+      expect(output).toContain("timer Tree callbacks cannot schedule timers.");
+      expect(output).toContain("original true");
+      expect(output).toContain('side effects false ["Tree callbacks must only query the snapshot.","Tree callbacks cannot schedule timers."]');
+      expect(h.pressKeyCalls).toHaveLength(0);
+      expect(h.performs).toHaveLength(0);
+      expect(output.match(/waitFor\s+error \w+ \(polls=1\) \d+\.\ds/g)).toHaveLength(2);
+      const session = server.sessions.requireActive();
+      const rows = fs.readFileSync(session.runDir.tracePath(), "utf8").trim().split("\n")
+        .map(line => JSON.parse(line)).filter(r => r.op === "waitFor");
+      expect(rows).toHaveLength(2);
+      expect(rows[0]).toMatchObject({ error_msg: "Tree callbacks cannot schedule timers.", duration_ms: expect.any(Number) });
+      expect(rows[1]).toMatchObject({ error_code: "invalid_argument", error_msg: "waitFor selector failed", duration_ms: expect.any(Number) });
+    } finally {
+      await server.dispose();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("validates coordinate click duration before rounding and dispatches only valid screen clicks", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-screen-duration-"));
+    const h = createMockHarness();
+    const server = new TeaServer({ sessions: new SessionManager(() => h.provider) });
+    const tools = createDirectToolHandlers(server);
+    try {
+      await tools.get("preflight")!({ platform: "android", workspace_root: tmp, goal: "Check coordinate duration" });
+      const result = await tools.get("tea_run_code")!({
+        description: "Validate screen press boundaries before rounding",
+        code: `
+          for (const durationMs of [39.9, 10000.1, Number.MAX_VALUE, -Infinity, NaN, Infinity, null, "800", true, []]) {
+            try { await tea.click([5, 9], { durationMs }); throw Error("invalid duration accepted"); }
+            catch (e) { if (e.code !== "invalid_argument") throw e; }
+          }
+          await tea.click([5, 9]);
+          for (const durationMs of [40, 40.5, 9999.5, 10000]) await tea.click([5, 9], { durationMs });
+        `,
+      });
+      expect(result.isError, textOf(result)).toBe(false);
+      expect(h.performs.map(({ op }) => op)).toEqual(Array(5).fill("click_screen"));
+      expect(h.performs[0]!.body).not.toHaveProperty("duration_ms");
+      expect(h.performs.slice(1).map(({ body }) => body.duration_ms)).toEqual([40, 41, 10000, 10000]);
+    } finally {
+      await server.dispose();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("validates element duration before rounding and never dispatches invalid clicks", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-element-duration-"));
+    const h = createMockHarness();
+    h.trees = [buttonTree("@abc123")];
+    const server = new TeaServer({ sessions: new SessionManager(() => h.provider) });
+    const tools = createDirectToolHandlers(server);
+    try {
+      await tools.get("preflight")!({ platform: "android", workspace_root: tmp, goal: "Check click duration" });
+      const result = await tools.get("tea_run_code")!({ description: "Check element options before dispatch", code: `
+        const target = await tea.waitFor(s => s.roots[0], { timeoutMs: 1500 });
+        for (const durationMs of [39.9, 10000.1, Number.MAX_VALUE, -Infinity, NaN, Infinity, null, "800", true, []]) {
+          try { await target.click({ durationMs }); throw Error("invalid duration accepted"); }
+          catch (e) { if (e.code !== "invalid_argument") throw e; }
+        }
+        await target.click();
+        await target.click({durationMs: 40});
+        await target.click({durationMs: 799.5, offset: [1, -2]});
+        await target.click({durationMs: 10000});
+      ` });
+      expect(result.isError, textOf(result)).toBe(false);
+      expect(h.performs).toEqual([
+        { op: "click_element", body: { ref: "@abc123", timeout_ms: 0 } },
+        { op: "click_element", body: { ref: "@abc123", timeout_ms: 0, duration_ms: 40 } },
+        { op: "click_element", body: { ref: "@abc123", timeout_ms: 0, duration_ms: 800, offset_x: 1, offset_y: -2 } },
+        { op: "click_element", body: { ref: "@abc123", timeout_ms: 0, duration_ms: 10000 } },
+      ]);
+    } finally {
+      await server.dispose();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects invalid within shapes with usable guidance and no device dispatch", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-gesture-shapes-"));
+    const h = createMockHarness();
+    const server = new TeaServer({sessions:new SessionManager(()=>h.provider)});
+    const tools = createDirectToolHandlers(server);
+    try {
+      await tools.get("preflight")!({platform:"android",workspace_root:tmp,goal:"Check gesture validation"});
+      const r = await tools.get("tea_run_code")!({description:"Reject unsupported regions", code:`
+        for(const op of [tea.scroll, tea.swipe]) for(const within of [42,null,[],[1,2]]) {
+          try { await op({direction:"up",within}); throw Error("accepted gesture"); }
+          catch(e) { if (e.code!=="invalid_argument" || !/UiNode.*@ref.*Bounds.*rectangle/.test(e.message)) throw e; }
+        }`});
+      expect(r.isError,textOf(r)).not.toBe(true);
+      expect(h.performs).toHaveLength(0);
+      expect(h.displayMetricsCalls).toBe(0);
+    } finally {
+      await server.dispose();
+      fs.rmSync(tmp,{recursive:true,force:true});
+    }
+  });
+
   it.each(["android", "ios-simulator"] as const)("waitFor samples fresh %s trees locally and returns only a current node", async (platform) => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-wait-"));
     const h = createMockHarness();
@@ -1615,7 +1980,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       ];
       const found = await run(`
         const selected = await tea.waitFor(s => {
-          if ((s.page ?? s.app) != null) throw Error("Unexpected foreground");
+          if ((s.page ?? s.app) != null || "savedPath" in s) throw Error("Unexpected wait metadata");
           const hits = s.filter({ matchText:"^(?=Ready)Ready$", matchMode:"regex" });
           return hits.length === 1 ? hits[0] : null;
         }, {timeoutMs:2000});
@@ -1626,6 +1991,22 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(textOf(found)).not.toContain("uiTree() was throttled");
       expect(h.treeCalls).toBe(2);
       expect(h.pageCalls).toBe(before);
+      const session = server.sessions.requireActive();
+      expect(session.geometry).toEqual({width:500,height:900});
+      expect(fs.readdirSync(session.runDir.treesPath())).toHaveLength(1);
+      const initialRows = fs.readFileSync(path.join(tmp, traceFile), "utf8").trim().split("\n")
+        .map(line => JSON.parse(line)).filter(row => row.op === "waitFor");
+      expect(initialRows).toHaveLength(1);
+      expect(initialRows[0]).toMatchObject({
+        type:"observe", ok:true, result:{polls:2,matched:true,timedOut:false},
+        tree:expect.stringMatching(/^trees\//),duration_ms:expect.any(Number),
+      });
+      expect(fs.readFileSync(path.join(session.runDir.absPath(), initialRows[0].tree), "utf8")).toBe(h.trees[1]);
+      expect(textOf(found).match(/waitFor\s+matched/g)).toHaveLength(1);
+      const repeated = await run("inspect(await tea.waitFor(s=>s.roots[0],{timeoutMs:50}))");
+      expect(textOf(repeated)).toContain("timed out");
+      expect(textOf(repeated)).not.toContain("was throttled");
+      expect(h.treeCalls).toBe(2);
       expect(h.performs).toHaveLength(0);
       const click = await run("await selected.click()");
       expect(click.isError).not.toBe(true);
@@ -1668,13 +2049,16 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       await tools.get("landing")!({ reason: "completed", note: "Verified wait behavior" });
       const trace = fs.readFileSync(path.join(tmp, traceFile), "utf8").trim().split("\n").map(line=>JSON.parse(line));
       const samples = trace.filter(e=>e.op==="waitFor");
+      expect(samples[1]).toMatchObject({ok:true,result:{polls:0,matched:false,timedOut:true}});
+      expect(samples[1]).not.toHaveProperty("tree");
+      expect(samples.filter(e=>e.error_msg==="selector-error")).toHaveLength(1);
       expect(samples.some(e=>e.tree && e.type==="observe")).toBe(true);
       expect(samples.every(e=>e[platform==="android"?"page":"app"]===null)).toBe(true);
     } finally {
       await server.dispose();
       fs.rmSync(tmp, { recursive: true, force: true });
     }
-  });
+  }, 15_000);
 
   it("supports event-driven tea.waitTransient branching, portable regex translation and separate node timeouts", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-repl-wait-transient-"));
@@ -3283,9 +3667,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
             performCalls.push({ op, body });
             if (
               !appReady &&
-              (op === "resolve_target" ||
-                op === "click_element" ||
-                op === "long_press")
+              (op === "resolve_target" || op === "click_element")
             ) {
               throw DeviceError.failure(
                 "app_not_ready",
@@ -3579,11 +3961,8 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
     harness.provider.perform = async (c, op, body) => {
       if (op === "click_element") {
         harness.performs.push({ op, body });
-        return JSON.stringify({ ok: true, detail: "clicked", warning: clickWarning });
-      }
-      if (op === "long_press") {
-        harness.performs.push({ op, body });
-        return JSON.stringify({ ok: true, detail: "long-pressed", warning: longPressWarning });
+        const held = body.duration_ms !== undefined;
+        return JSON.stringify({ ok: true, detail: held ? "pressed" : "clicked", warning: held ? longPressWarning : clickWarning });
       }
       return basePerform(c, op, body);
     };
@@ -3716,7 +4095,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
 
         expect(res.isError, textOf(res)).toBe(false);
         const clickTimeouts = harness.performs
-          .filter((c) => c.op === "click_element" || c.op === "long_press")
+          .filter((c) => c.op === "click_element")
           .map((c) => c.body.timeout_ms);
         expect(clickTimeouts).toEqual([0, 0, 300, 500]);
 
@@ -3883,7 +4262,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
         expect(harness.performs.splice(0)).toEqual([
           { op: "click_element", body: { ref: "@aaa002", timeout_ms: 0 } },
           {
-            op: "long_press",
+            op: "click_element",
             body: {
               ref: "@aaa002",
               timeout_ms: 180,
@@ -4131,7 +4510,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
         page: "com.example.Wallet",
       }),
       perform: async (c, op, body) => {
-        if (staleNextRef && (op === "click_element" || op === "long_press" || op === "resolve_target")) {
+        if (staleNextRef && (op === "click_element" || op === "resolve_target")) {
           staleNextRef = false;
           throw DeviceError.failure(
             "stale_element",
@@ -4269,7 +4648,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
           body: { ref: "@7k2mpq", timeout_ms: 0 },
         },
         {
-          op: "long_press",
+          op: "click_element",
           body: { ref: "@7k2mpq", timeout_ms: 250, duration_ms: 700 },
         },
       ]);
@@ -5588,7 +5967,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
           },
         },
         {
-          op: "long_press",
+          op: "click_element",
           body: {
             ref: "@talk01",
             timeout_ms: 0,
@@ -5675,7 +6054,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(iosPerformLog).toEqual([
         { op: "click_element", body: { ref: "@7k2mpq", timeout_ms: 0, offset_x: 0, offset_y: -45 } },
         {
-          op: "long_press",
+          op: "click_element",
           body: { ref: "@8m3nqr", timeout_ms: 0, duration_ms: 700, offset_x: 8, offset_y: 12 },
         },
         { op: "click_element", body: { ref: "@9p4stv", timeout_ms: 0 } },

@@ -695,6 +695,7 @@ class SimulatorHostAdapter implements IosHostAdapter {
       const connection: IosSimulatorConnection = {
         serial: selected.udid,
         port,
+        supportsClickElementDuration: ping.supportsClickElementDuration === true,
         scale: ping.scale,
         widthPx: ping.widthPx,
         heightPx: ping.heightPx,

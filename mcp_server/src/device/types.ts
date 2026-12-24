@@ -82,7 +82,6 @@ export type DeviceOp =
   | "resolve_target"
   | "click_element"
   | "click_screen"
-  | "long_press"
   | "type_text"
   | "swipe"
   | "press_key"
@@ -266,6 +265,7 @@ export interface DeviceEventBatch {
 
 export interface Connection {
   serial: string;
+  supportsClickElementDuration?: boolean;
   token?: string;
 }
 

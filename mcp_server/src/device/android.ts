@@ -54,6 +54,7 @@ import {
   type HelperHttpRequestOptions,
   abortableDeviceSleep,
   buildTreeEndpoint,
+  checkElementDuration,
   computePerformBudgetMs,
   opPath,
   parseScreenshotResponse,
@@ -388,6 +389,7 @@ export class AndroidProvider implements DeviceProvider<AndroidConnection> {
     op: DeviceOp,
     body: Record<string, unknown>,
   ): Promise<string> {
+    checkElementDuration(this.platform, c, op, body);
     const budgetMs = computePerformBudgetMs(body);
     const raw = await this.requestText(c, opPath(op), body, budgetMs);
     if (op === "landing") {
@@ -887,6 +889,8 @@ export class AndroidProvider implements DeviceProvider<AndroidConnection> {
           const parsed = parseJsonObject(s);
           if (parsed) {
             if (parsed.tokenSet === true) {
+              connection.supportsClickElementDuration =
+                parsed.supportsClickElementDuration === true;
               ready = true;
               if (
                 typeof parsed.sdk_int === "number" &&

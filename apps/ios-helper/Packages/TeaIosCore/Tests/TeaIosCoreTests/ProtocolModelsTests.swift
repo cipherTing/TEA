@@ -10,14 +10,41 @@ final class ProtocolModelsTests: XCTestCase {
             rotation: nil
         )
         XCTAssertEqual(ping.service, "tea-helper")
+        XCTAssertTrue(ping.supportsClickElementDuration)
         let encoded = try JSONEncoder().encode(ping)
         let encodedJson = String(data: encoded, encoding: .utf8) ?? ""
         XCTAssertTrue(encodedJson.contains("\"service\":\"tea-helper\""), "Expected service tea-helper: \(encodedJson)")
+        XCTAssertTrue(
+            encodedJson.contains("\"supportsClickElementDuration\":true"),
+            "Expected supportsClickElementDuration=true: \(encodedJson)"
+        )
+        let jsonObject = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        let rawFlag = try XCTUnwrap(jsonObject["supportsClickElementDuration"] as? NSNumber)
+        XCTAssertEqual(CFGetTypeID(rawFlag), CFBooleanGetTypeID(), "supportsClickElementDuration must encode as JSON boolean, not number/string")
+        XCTAssertTrue(rawFlag.boolValue)
         XCTAssertFalse(encodedJson.contains("tokenSet"), "PingResponse must not include tokenSet: \(encodedJson)")
         XCTAssertFalse(encodedJson.contains("rotation"), "Unknown rotation must be omitted from JSON: \(encodedJson)")
         XCTAssertFalse(encodedJson.contains("safe_area"), "PingResponse must not include safe_area: \(encodedJson)")
         let decoded = try JSONDecoder().decode(PingResponse.self, from: encoded)
         XCTAssertEqual(decoded, ping)
+
+        let legacyPing = try JSONDecoder().decode(
+            PingResponse.self,
+            from: Data(#"{"ok":true,"service":"tea-helper","width_pt":393,"height_pt":852,"scale":3}"#.utf8)
+        )
+        XCTAssertFalse(legacyPing.supportsClickElementDuration)
+
+        let explicitFalsePing = try JSONDecoder().decode(
+            PingResponse.self,
+            from: Data(#"{"ok":true,"service":"tea-helper","width_pt":393,"height_pt":852,"scale":3,"supportsClickElementDuration":false}"#.utf8)
+        )
+        XCTAssertFalse(explicitFalsePing.supportsClickElementDuration)
+
+        let explicitNullPing = try JSONDecoder().decode(
+            PingResponse.self,
+            from: Data(#"{"ok":true,"service":"tea-helper","width_pt":393,"height_pt":852,"scale":3,"supportsClickElementDuration":null}"#.utf8)
+        )
+        XCTAssertFalse(explicitNullPing.supportsClickElementDuration)
 
         let pingWithRotation = PingResponse(
             width_pt: 393,
@@ -236,13 +263,64 @@ final class ProtocolModelsTests: XCTestCase {
         XCTAssertEqual(try decoder.decode(ElementActionRequest.self, from: try encoder.encode(clickValid)), clickValid)
         XCTAssertNoThrow(try clickValid.validateTarget())
 
-        let longPressValid = ElementActionRequest(
+        let timedClickValid = ElementActionRequest(
             ref: "@7k2mpq",
-            duration_ms: 700,
+            duration_ms: 800,
             timeout_ms: 500
         )
-        XCTAssertEqual(try decoder.decode(ElementActionRequest.self, from: try encoder.encode(longPressValid)), longPressValid)
-        XCTAssertNoThrow(try longPressValid.validateTarget())
+        XCTAssertEqual(try decoder.decode(ElementActionRequest.self, from: try encoder.encode(timedClickValid)), timedClickValid)
+        XCTAssertNoThrow(try timedClickValid.validateTarget())
+
+        let minDuration = try decoder.decode(
+            ElementActionRequest.self,
+            from: Data(#"{"ref":"@7k2mpq","duration_ms":40}"#.utf8)
+        )
+        XCTAssertEqual(minDuration.duration_ms, 40)
+        XCTAssertNoThrow(try minDuration.validateTarget())
+
+        let maxDuration = try decoder.decode(
+            ElementActionRequest.self,
+            from: Data(#"{"ref":"@7k2mpq","duration_ms":10000}"#.utf8)
+        )
+        XCTAssertEqual(maxDuration.duration_ms, 10_000)
+        XCTAssertNoThrow(try maxDuration.validateTarget())
+
+        let omittedDuration = try decoder.decode(
+            ElementActionRequest.self,
+            from: Data(#"{"ref":"@7k2mpq"}"#.utf8)
+        )
+        XCTAssertNil(omittedDuration.duration_ms)
+
+        let invalidDurationPayloads = [
+            #"{"ref":"@7k2mpq","duration_ms":null}"#,
+            #"{"ref":"@7k2mpq","duration_ms":"800"}"#,
+            #"{"ref":"@7k2mpq","duration_ms":"40"}"#,
+            #"{"ref":"@7k2mpq","duration_ms":40.5}"#,
+            #"{"ref":"@7k2mpq","duration_ms":true}"#,
+            #"{"ref":"@7k2mpq","duration_ms":false}"#,
+            #"{"ref":"@7k2mpq","duration_ms":39}"#,
+            #"{"ref":"@7k2mpq","duration_ms":10001}"#,
+            #"{"ref":"@7k2mpq","duration_ms":-1}"#,
+            #"{"ref":"@7k2mpq","duration_ms":9223372036854775808}"#,
+            #"{"ref":"@7k2mpq","duration_ms":-9223372036854775809}"#,
+            #"{"ref":"@7k2mpq","duration_ms":{}}"#,
+            #"{"ref":"@7k2mpq","duration_ms":[]}"#,
+        ]
+        for payload in invalidDurationPayloads {
+            XCTAssertThrowsError(
+                try decoder.decode(ElementActionRequest.self, from: Data(payload.utf8)),
+                payload
+            ) { error in
+                XCTAssertEqual((error as? HelperCommandError)?.code, .invalidArgument, payload)
+            }
+        }
+
+        for outOfRange in [0, 39, 10_001] {
+            let direct = ElementActionRequest(ref: "@7k2mpq", duration_ms: outOfRange)
+            XCTAssertThrowsError(try direct.validateTarget(), "duration_ms=\(outOfRange)") { error in
+                XCTAssertEqual((error as? HelperCommandError)?.code, .invalidArgument)
+            }
+        }
 
         let withExtraKey = try decoder.decode(
             ElementActionRequest.self,
@@ -270,6 +348,59 @@ final class ProtocolModelsTests: XCTestCase {
         let infOffsetRef = ElementActionRequest(ref: "@7k2mpq", offset_x: 0, offset_y: .infinity)
         XCTAssertThrowsError(try infOffsetRef.validateTarget()) { error in
             XCTAssertEqual((error as? HelperCommandError)?.code, .invalidArgument)
+        }
+    }
+
+    func testClickScreenRequestDurationValidation() throws {
+        let decoder = JSONDecoder()
+
+        let omitted = try decoder.decode(
+            ClickScreenRequest.self,
+            from: Data(#"{"x":100,"y":200,"description":"Save"}"#.utf8)
+        )
+        XCTAssertNil(omitted.duration_ms)
+
+        let minReq = try decoder.decode(
+            ClickScreenRequest.self,
+            from: Data(#"{"x":100,"y":200,"description":"Save","duration_ms":40}"#.utf8)
+        )
+        XCTAssertEqual(minReq.duration_ms, 40)
+
+        let maxReq = try decoder.decode(
+            ClickScreenRequest.self,
+            from: Data(#"{"x":100,"y":200,"description":"Save","duration_ms":10000}"#.utf8)
+        )
+        XCTAssertEqual(maxReq.duration_ms, 10_000)
+
+        let invalidPayloads = [
+            #"{"x":100,"y":200,"description":"Save","duration_ms":null}"#,
+            #"{"x":100,"y":200,"description":"Save","duration_ms":true}"#,
+            #"{"x":100,"y":200,"description":"Save","duration_ms":false}"#,
+            #"{"x":100,"y":200,"description":"Save","duration_ms":"800"}"#,
+            #"{"x":100,"y":200,"description":"Save","duration_ms":"40"}"#,
+            #"{"x":100,"y":200,"description":"Save","duration_ms":40.5}"#,
+            #"{"x":100,"y":200,"description":"Save","duration_ms":39}"#,
+            #"{"x":100,"y":200,"description":"Save","duration_ms":10001}"#,
+            #"{"x":100,"y":200,"description":"Save","duration_ms":0}"#,
+            #"{"x":100,"y":200,"description":"Save","duration_ms":-1}"#,
+            #"{"x":100,"y":200,"description":"Save","duration_ms":{}}"#,
+            #"{"x":100,"y":200,"description":"Save","duration_ms":[]}"#,
+            #"{"x":100,"y":200,"description":"Save","duration_ms":9223372036854775808}"#,
+            #"{"x":100,"y":200,"description":"Save","duration_ms":-9223372036854775809}"#,
+        ]
+        for payload in invalidPayloads {
+            XCTAssertThrowsError(
+                try decoder.decode(ClickScreenRequest.self, from: Data(payload.utf8)),
+                payload
+            ) { error in
+                XCTAssertEqual((error as? HelperCommandError)?.code, .invalidArgument, payload)
+            }
+        }
+
+        XCTAssertThrowsError(
+            try decoder.decode(ClickScreenRequest.self, from: Data(#"{"y":200,"description":"Save"}"#.utf8))
+        ) { error in
+            XCTAssertTrue(error is DecodingError, "Expected DecodingError for missing required field, got \(error)")
         }
     }
 

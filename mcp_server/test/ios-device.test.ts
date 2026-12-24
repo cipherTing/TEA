@@ -333,6 +333,7 @@ function createHarness(opts?: {
         JSON.stringify({
           ok: true,
           service: "tea-helper",
+          supportsClickElementDuration: true,
           scale: 3,
           width_pt: 393,
           height_pt: 852,
@@ -459,6 +460,15 @@ describe("IosDeviceProvider", () => {
     const prepared = await h.provider.prepare();
     const conn = prepared.connection as IosDeviceConnection;
 
+    expect(conn.supportsClickElementDuration).toBe(true);
+    const before = h.fetchCalls.length;
+    const timed = {ref:"@save01",duration_ms:800};
+    for (const capability of [undefined,false]) {
+      await expect(h.provider.perform({...conn,supportsClickElementDuration:capability},"click_element",timed)).rejects.toMatchObject({code:"helper_setup_required"});
+    }
+    expect(h.fetchCalls).toHaveLength(before);
+    await h.provider.perform(conn,"click_element",timed);
+    expect(h.fetchCalls.slice(before).map(c=>[new URL(c.url).pathname,JSON.parse(c.body ?? "{}")])).toEqual([["/click_element",timed]]);
     expect(conn.serial).toBe(SYNTHETIC_UDID);
     expect(conn.udid).toBe(SYNTHETIC_UDID);
     expect(conn.coreDeviceId).toBe(SYNTHETIC_CORE_ID);

@@ -282,15 +282,15 @@ final class ElementRefRegistryTests: XCTestCase {
         XCTAssertNoThrow(try clickRef.validateTarget())
         XCTAssertEqual(try decoder.decode(ElementActionRequest.self, from: try encoder.encode(clickRef)), clickRef)
 
-        let longPressRef = try decoder.decode(
+        let timedClickRef = try decoder.decode(
             ElementActionRequest.self,
-            from: Data(#"{"ref":"@a1b2c3","duration_ms":700,"timeout_ms":0}"#.utf8)
+            from: Data(#"{"ref":"@a1b2c3","duration_ms":800,"timeout_ms":0}"#.utf8)
         )
-        XCTAssertEqual(longPressRef.ref, "@a1b2c3")
-        XCTAssertEqual(longPressRef.duration_ms, 700)
-        XCTAssertEqual(longPressRef.timeout_ms, 0)
-        XCTAssertNoThrow(try longPressRef.validateTarget())
-        XCTAssertEqual(try decoder.decode(ElementActionRequest.self, from: try encoder.encode(longPressRef)), longPressRef)
+        XCTAssertEqual(timedClickRef.ref, "@a1b2c3")
+        XCTAssertEqual(timedClickRef.duration_ms, 800)
+        XCTAssertEqual(timedClickRef.timeout_ms, 0)
+        XCTAssertNoThrow(try timedClickRef.validateTarget())
+        XCTAssertEqual(try decoder.decode(ElementActionRequest.self, from: try encoder.encode(timedClickRef)), timedClickRef)
 
         let invalidPayloads = [
             #"{}"#,

@@ -450,6 +450,210 @@ describe("end-to-end cancellation, queuing, and error formatting", () => {
     }
   });
 
+  it("wraps waitFor without a session and keeps offline methods usable", async () => {
+    const tmp = createTestWorkspace();
+    const server = new TeaServer({ sessions: new SessionManager(() => createAbortAwareProvider()) });
+    const tools = createDirectToolHandlers(server);
+    try {
+      const result = await tools.get("tea_run_code")!({
+        description: "Check waiting without an active session",
+        code: `
+          try { await tea.waitFor(() => null, { timeoutMs: 1000 }); }
+          catch (e) { inspect(e.code, e.message); }
+          const caps = await tea.getCapabilities();
+          const map = await tea.map.overview({ workspaceRoot: ${JSON.stringify(tmp)} });
+          inspect("offline", caps.activeSession, map.initialized);
+        `,
+      });
+      const output = textOf(result);
+      expect(result.isError, output).toBe(false);
+      expect(output).toContain("offline false false");
+      expect(output).toMatch(/session_missing \[session_missing\] op=waitFor \| detail: .+ \| next: .*preflight/);
+      expect(output.match(/op=waitFor/g)).toHaveLength(1);
+    } finally {
+      await server.dispose();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("wraps a cancelled waitFor before dispatch without adding a second error envelope", async () => {
+    const server = new TeaServer();
+    const scope = server.kernel.beginRun();
+    try {
+      scope.abort();
+      await expect(server.kernel.invoke("waitFor", [
+        { kind: "start", id: 1, deadlineMs: Date.now() + 1000, timeoutMs: 1000 },
+      ])).rejects.toMatchObject({
+        code: "timeout",
+        message: expect.stringMatching(/^\[timeout\] op=waitFor \| detail: Run or session is no longer active\. \| next: .+/),
+      });
+      expect(scope.calls).toHaveLength(0);
+    } finally {
+      server.kernel.endRun(scope);
+      await server.dispose();
+    }
+  });
+
+  it("does not rewrap formatted or unrelated errors from the waitFor queue", async () => {
+    const tmp = createTestWorkspace();
+    const server = new TeaServer({ sessions: new SessionManager(() => createAbortAwareProvider()) });
+    try {
+      await createDirectToolHandlers(server).get("preflight")!({
+        platform: "android", workspace_root: tmp, goal: "Check queue error identity",
+      });
+      const session = server.sessions.requireActive();
+      const beforeRead = vi.spyOn(session.treeReads, "beforeRead");
+      const errors = [
+        DeviceError.timeout("[timeout] op=waitFor | detail: deadline | next: retry"),
+        new Error("queue failure"),
+      ];
+      for (const [index, error] of errors.entries()) {
+        beforeRead.mockRejectedValueOnce(error);
+        await expect(server.kernel.invoke("waitFor", [
+          { kind: "start", id: index + 1, deadlineMs: Date.now() + 3000, timeoutMs: 3000 },
+        ])).rejects.toBe(error);
+        expect(session.treeReads.active).toBeNull();
+      }
+      await session.runDir.flush();
+      const rows = readTraceRows(session.runDir.tracePath()).filter(r => r.op === "waitFor");
+      expect(rows.map(row => row.error_msg)).toEqual(errors.map(error => error.message));
+    } finally {
+      await server.dispose();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("Session.close interrupts a pending waitFor read and wraps its asynchronous rejection", async () => {
+    const tmp = createTestWorkspace();
+    const entered = createDeferred();
+    const release = createDeferred<string>();
+    const provider = createAbortAwareProvider({
+      onTree: async () => {
+        entered.resolve();
+        return release.promise;
+      },
+    });
+    const server = new TeaServer({ sessions: new SessionManager(() => provider) });
+    try {
+      await createDirectToolHandlers(server).get("preflight")!({
+        platform: "android", workspace_root: tmp, goal: "Close a waiting session",
+      });
+      const session = server.sessions.requireActive();
+      const scope = server.kernel.beginRun(1);
+      const pending = server.kernel.invoke("waitFor", [
+        { kind: "start", id: 1, deadlineMs: Date.now() + 5000, timeoutMs: 5000 },
+      ]);
+      await entered.promise;
+      const rejection = expect(pending).rejects.toMatchObject({
+        code: "timeout",
+        message: expect.stringMatching(/^\[timeout\] op=waitFor \| detail: Operation cancelled .* \| next: .+/),
+      });
+      await Promise.all([session.close(), rejection]);
+      release.resolve("[200x300]");
+      server.kernel.flushInFlightAsAborted(scope);
+      await server.kernel.finalizeRun(scope);
+      server.kernel.endRun(scope);
+      expect(session.treeReads.active).toBeNull();
+      expect(scope.calls).toHaveLength(1);
+      expect(scope.calls[0]).toMatchObject({
+        op: "waitFor", detail: expect.stringMatching(/^error cancelled \(polls=1\) \d+\.\ds$/),
+      });
+      const rows = readTraceRows(session.runDir.tracePath()).filter(r => r.op === "waitFor");
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        ok: false, error_code: "cancelled", duration_ms: expect.any(Number),
+        result: { polls: 1, matched: false, timedOut: false },
+      });
+      expect(rows[0]).not.toHaveProperty("tree");
+      expect(fs.readdirSync(session.runDir.treesPath())).toHaveLength(0);
+    } finally {
+      release.resolve("[200x300]");
+      await server.dispose();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["error", "matched", "timedOut"] as const)(
+    "preserves the waitFor %s outcome contract when Session.close races the finish RPC",
+    async (outcome) => {
+      const tmp = createTestWorkspace();
+      const server = new TeaServer({ sessions: new SessionManager(() => createAbortAwareProvider()) });
+      const tools = createDirectToolHandlers(server);
+      try {
+        await tools.get("preflight")!({ platform: "android", workspace_root: tmp, goal: "Close while finishing" });
+        const session = server.sessions.requireActive();
+        const invoke = server.kernel.invoke.bind(server.kernel);
+        const finishes: unknown[] = [];
+        // Close exactly between the worker sending finish and the real kernel handling it.
+        vi.spyOn(server.kernel, "invoke").mockImplementation(async (method, args) => {
+          const step = args[0] as { kind?: string; outcome?: string };
+          if (method === "waitFor" && step.kind === "finish") {
+            finishes.push(step.outcome);
+            await session.close();
+          }
+          return invoke(method, args);
+        });
+        const selector = outcome === "error" ? 'throw Error("original callback failure")' :
+          outcome === "matched" ? "return s.roots[0]" : "return null";
+        const result = await tools.get("tea_run_code")!({
+          description: "Interrupt an active wait at finish",
+          code: `await tea.waitFor(s => { ${selector} }, { timeoutMs: ${outcome === "timedOut" ? 260 : 3000} });`,
+        });
+        const output = textOf(result);
+        expect(finishes).toEqual([outcome]);
+        expect(result.isError).toBe(true);
+        if (outcome === "error") {
+          expect(output).toContain("original callback failure");
+          expect(output).not.toContain("Run or session is no longer active");
+        } else {
+          expect(output).toContain("[timeout] op=waitFor | detail: Run or session is no longer active.");
+        }
+        expect(output.match(/waitFor\s+error cancelled \(polls=\d+\) \d+\.\ds/g)).toHaveLength(1);
+        expect(session.treeReads.active).toBeNull();
+        const rows = readTraceRows(session.runDir.tracePath()).filter(r => r.op === "waitFor");
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject({ ok: false, error_code: "cancelled", duration_ms: expect.any(Number) });
+        expect(fs.readdirSync(session.runDir.treesPath())).toHaveLength(1);
+      } finally {
+        await server.dispose();
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("cancels waitFor during pacing without another sample or duplicate evidence", async () => {
+    const tmp = createTestWorkspace();
+    const provider = createAbortAwareProvider();
+    const tree = vi.spyOn(provider, "tree");
+    const server = new TeaServer({sessions:new SessionManager(()=>provider)});
+    const tools = createDirectToolHandlers(server);
+    try {
+      await tools.get("preflight")!({ platform:"android", goal:"Check wait pacing cancellation", workspace_root:tmp });
+      const session = server.sessions.requireActive();
+      const original = session.treeReads.beforeRead.bind(session.treeReads);
+      const entered = createDeferred();
+      vi.spyOn(session.treeReads,"beforeRead").mockImplementation((regular,signal,wait)=>{
+        const pending = original(regular,signal,wait);
+        if (wait?.polls===1) entered.resolve();
+        return pending;
+      });
+      const ctrl = new AbortController();
+      const pending = tools.get("tea_run_code")!({description:"Cancel between tree reads",code:
+        "await tea.waitFor(()=>null,{timeoutMs:5000})"}, ctrl.signal);
+      await entered.promise;
+      ctrl.abort();
+      const result = await pending;
+      expect(result.isError).toBe(true);
+      expect(tree).toHaveBeenCalledTimes(1);
+      expect(textOf(result).match(/waitFor\s+error/g)).toHaveLength(1);
+      const rows = readTraceRows(session.runDir.tracePath()).filter(r=>r.op==="waitFor");
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ok:false,tree:expect.stringMatching(/^trees\//),result:{polls:1,matched:false,timedOut:false}});
+      expect(fs.readdirSync(session.runDir.treesPath())).toHaveLength(1);
+      expect(session.treeReads.active).toBeNull();
+    } finally {await server.dispose();fs.rmSync(tmp,{recursive:true,force:true});}
+  });
+
   it("limits waitFor reads without cancelling the session and propagates external cancellation", async () => {
     const tmp = createTestWorkspace();
     let entered = createDeferred();
@@ -481,7 +685,16 @@ describe("end-to-end cancellation, queuing, and error formatting", () => {
       const cancelled = tools.get("tea_run_code")!(code(3000), controller.signal);
       await entered.promise;
       controller.abort();
-      expect((await cancelled).isError).toBe(true);
+      const result = await cancelled;
+      expect(result.isError).toBe(true);
+      expect(textOf(result).match(/waitFor\s+error/g)).toHaveLength(1);
+      const session = server.sessions.requireActive();
+      const rows = readTraceRows(session.runDir.tracePath()).filter(row => row.op === "waitFor");
+      expect(rows).toHaveLength(2);
+      expect(rows[0]).toMatchObject({ok:true,result:{polls:1,timedOut:true,matched:false}});
+      expect(rows[1]).toMatchObject({ok:false,result:{polls:1,timedOut:false,matched:false}});
+      expect(rows.every(r => !r.tree)).toBe(true);
+      expect(fs.readdirSync(session.runDir.treesPath())).toHaveLength(0);
       expect(aborted).toBe(2);
       expect(server.sessions.getActive()?.closed).toBe(false);
     } finally {

@@ -329,7 +329,7 @@ public final class ElementRefRegistry {
         refs[ref]
     }
 
-    /// Single-point validation + lookup used by `/resolve_target`, `/click_element`, and `/long_press_element`.
+    /// Single-point validation + lookup used by `/resolve_target` and `/click_element`.
     public func requireEntry(for ref: String) throws -> RefEntry {
         guard Self.isValidRefFormat(ref) else {
             throw HelperCommandError(

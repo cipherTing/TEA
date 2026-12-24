@@ -22,6 +22,7 @@ internal sealed interface TargetTapResolution {
     data class TapPoint(val x: Float, val y: Float) : TargetTapResolution
     data class Occluded(val finding: OcclusionFinding) : TargetTapResolution
     data class InvalidPoint(val reason: String) : TargetTapResolution
+    data class DisplayMetricsUnavailable(val reason: String) : TargetTapResolution
 }
 
 /**
@@ -62,7 +63,7 @@ internal object ClickOcclusionGuard {
         val tapY = baseY + offsetY
         if (offsetX != 0f || offsetY != 0f) {
             if (screenWidth <= 0 || screenHeight <= 0) {
-                return TargetTapResolution.InvalidPoint("Physical display dimensions unavailable for click offset.")
+                return TargetTapResolution.DisplayMetricsUnavailable("Physical display dimensions unavailable for click offset.")
             }
             if (tapX < 0f || tapY < 0f || tapX >= screenWidth || tapY >= screenHeight) {
                 val px = kotlin.math.floor(tapX.toDouble()).toInt()

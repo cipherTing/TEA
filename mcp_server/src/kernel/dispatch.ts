@@ -145,7 +145,9 @@ export function recordCallOutcome(opts: {
         ? { queue_wait_ms: traceCtx.queueWaitMs }
         : {}),
       ...(ok && traceCtx.actionWarning !== undefined ? { warning: traceCtx.actionWarning } : {}),
-      ...(ok && traceCtx.result !== undefined ? { result: traceCtx.result } : {}),
+      ...((ok || method === "waitFor") && traceCtx.result !== undefined
+        ? { result: traceCtx.result }
+        : {}),
       ...(!ok && errorCode ? { error_code: errorCode } : {}),
       ...(!ok && errorMsg !== undefined ? { error_msg: errorMsg } : {}),
     });
@@ -188,9 +190,10 @@ export function recordCallOutcome(opts: {
     hostEpochMs,
     orderSeq,
     op: spec.name,
-    detail: ok
-      ? (traceCtx.callSummary ?? "ok")
-      : `error ${errorCode ?? "command_failed"} ${formatDurationSec(durationMs)}${delaySuffix}`,
+    detail:
+      ok || (method === "waitFor" && traceCtx.callSummary)
+        ? (traceCtx.callSummary ?? "ok")
+        : `error ${errorCode ?? "command_failed"} ${formatDurationSec(durationMs)}${delaySuffix}`,
     durationMs,
     ...(ok && traceCtx.readinessTiming !== undefined
       ? { readinessTiming: traceCtx.readinessTiming }
@@ -203,6 +206,7 @@ export function flushInFlightAsAborted(
   errorCode = "timeout",
   errorMsg = "Run aborted while operation was in flight.",
 ): void {
+  scope.abortWait?.(errorCode, errorMsg);
   if (scope.ended || scope.inFlightCalls.size === 0) return;
   const now = Date.now();
   const pending = [...scope.inFlightCalls.values()];
@@ -228,6 +232,8 @@ export async function finalizeRun(
   scope: KernelRunScope,
   opts?: { timedOut?: boolean; cancelled?: boolean; timeoutMs?: number },
 ): Promise<void> {
+  // A worker may return a result without awaiting its last operation.
+  scope.abortWait?.(opts?.timedOut ? "timeout" : "cancelled", "Run ended during waitFor.");
   const session = scope.session;
   if (!session || session.closed) return;
 

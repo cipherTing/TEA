@@ -100,15 +100,15 @@ class HelperProtocolWireTest {
     @Test
     fun `ping keeps wire shape and serializes optional display geometry when present`() {
         assertEquals(
-            """{"ok":true,"service":"tea-helper","tokenSet":true,"sdk_int":${Build.VERSION.SDK_INT}}""",
+            """{"ok":true,"service":"tea-helper","tokenSet":true,"sdk_int":${Build.VERSION.SDK_INT},"supportsClickElementDuration":true}""",
             HelperJson.encodeToString(PingResponse.serializer(), PingResponse(tokenSet = true)),
         )
         assertEquals(
-            """{"ok":true,"service":"tea-helper","tokenSet":true,"sdk_int":28}""",
+            """{"ok":true,"service":"tea-helper","tokenSet":true,"sdk_int":28,"supportsClickElementDuration":true}""",
             HelperJson.encodeToString(PingResponse.serializer(), PingResponse(tokenSet = true, sdkInt = 28)),
         )
         assertEquals(
-            """{"ok":true,"service":"tea-helper","tokenSet":true,"sdk_int":34,"now_epoch_ms":1700000000123,"width":2400,"height":1080,"rotation":90}""",
+            """{"ok":true,"service":"tea-helper","tokenSet":true,"sdk_int":34,"now_epoch_ms":1700000000123,"width":2400,"height":1080,"rotation":90,"supportsClickElementDuration":true}""",
             HelperJson.encodeToString(
                 PingResponse.serializer(),
                 PingResponse(
@@ -264,11 +264,12 @@ class HelperProtocolWireTest {
     }
 
     @Test
-    fun `click_element and long_press_element decode optional offset_x and offset_y and omit default timeout_ms`() {
+    fun `click_element decodes optional duration_ms, offset_x, and offset_y and omits default timeout_ms`() {
         val click = HelperJson.decodeFromString(
             HelperCommand.ClickElement.serializer(),
             """{"ref":"@abc123"}""",
         )
+        assertNull(click.durationMs)
         assertNull(click.timeoutMs)
         assertNull(click.offsetX)
         assertNull(click.offsetY)
@@ -277,24 +278,17 @@ class HelperProtocolWireTest {
             HelperCommand.ClickElement.serializer(),
             """{"ref":"@abc123","offset_x":12.5,"offset_y":-40}""",
         )
+        assertNull(clickOffset.durationMs)
         assertEquals(12.5f, clickOffset.offsetX)
         assertEquals(-40f, clickOffset.offsetY)
 
-        val longPress = HelperJson.decodeFromString(
-            HelperCommand.LongPressElement.serializer(),
-            """{"ref":"@abc123"}""",
-        )
-        assertNull(longPress.timeoutMs)
-        assertNull(longPress.offsetX)
-        assertNull(longPress.offsetY)
-
-        val longPressOffset = HelperJson.decodeFromString(
-            HelperCommand.LongPressElement.serializer(),
+        val timedClick = HelperJson.decodeFromString(
+            HelperCommand.ClickElement.serializer(),
             """{"ref":"@abc123","duration_ms":900,"offset_x":-8,"offset_y":16.25}""",
         )
-        assertEquals(900L, longPressOffset.durationMs)
-        assertEquals(-8f, longPressOffset.offsetX)
-        assertEquals(16.25f, longPressOffset.offsetY)
+        assertEquals(900L, timedClick.durationMs)
+        assertEquals(-8f, timedClick.offsetX)
+        assertEquals(16.25f, timedClick.offsetY)
     }
 
     @Test

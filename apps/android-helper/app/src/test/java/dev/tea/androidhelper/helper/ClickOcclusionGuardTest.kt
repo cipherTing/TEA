@@ -341,6 +341,22 @@ class ClickOcclusionGuardTest {
         assertTrue("Expected InvalidPoint for negative x, got $outNegative", outNegative is TargetTapResolution.InvalidPoint)
         assertTrue((outNegative as TargetTapResolution.InvalidPoint).reason.contains("(-1,"))
 
+        // Fractional negative result (-0.1f from center x=20 + offset -20.1f) must NOT truncate to 0 and slip through.
+        val outTinyNegative = ClickOcclusionGuard.resolveTapTarget(
+            targetBounds = BoundsBox(0, 100, 40, 140), // center (20, 120)
+            targetWindowId = 1,
+            targetWindowLayer = 10,
+            targetIsInputMethod = false,
+            windows = emptyList(),
+            helperPackage = helperPkg,
+            screenWidth = 1080,
+            screenHeight = 2400,
+            offsetX = -20.1f,
+            offsetY = 0f,
+        )
+        assertTrue("Expected InvalidPoint for -0.1f x, got $outTinyNegative", outTinyNegative is TargetTapResolution.InvalidPoint)
+        assertTrue((outTinyNegative as TargetTapResolution.InvalidPoint).reason.contains("(-1,"))
+
         // Non-finite offset -> InvalidPoint.
         val nanOffset = ClickOcclusionGuard.resolveTapTarget(
             targetBounds = targetBounds,
@@ -422,13 +438,12 @@ class ClickOcclusionGuardTest {
         )
         assertTrue("Expected InvalidPoint when tapY == screenHeight", atBottomEdge is TargetTapResolution.InvalidPoint)
 
-        // Non-finite offsetY / +Infinity and non-positive screen dimensions with non-zero offset are rejected.
+        // Non-finite offsetY / +Infinity are rejected as InvalidPoint, while non-positive screen dimensions
+        // with non-zero offset return DisplayMetricsUnavailable (never misreported as invalid_argument).
         data class InvalidCase(val ox: Float, val oy: Float, val sw: Int, val sh: Int)
         for ((ox, oy, sw, sh) in listOf(
             InvalidCase(Float.POSITIVE_INFINITY, 0f, 1080, 2400),
             InvalidCase(0f, Float.NaN, 1080, 2400),
-            InvalidCase(10f, 0f, 0, 2400),
-            InvalidCase(0f, -10f, 1080, 0),
         )) {
             val res = ClickOcclusionGuard.resolveTapTarget(
                 targetBounds = BoundsBox(100, 100, 200, 200),
@@ -443,6 +458,28 @@ class ClickOcclusionGuardTest {
                 offsetY = oy,
             )
             assertTrue("Expected InvalidPoint for ($ox, $oy, $sw, $sh), got $res", res is TargetTapResolution.InvalidPoint)
+        }
+        for ((ox, oy, sw, sh) in listOf(
+            InvalidCase(10f, 0f, 0, 2400),
+            InvalidCase(0f, -10f, 1080, 0),
+            InvalidCase(10f, -10f, 0, 0),
+        )) {
+            val res = ClickOcclusionGuard.resolveTapTarget(
+                targetBounds = BoundsBox(100, 100, 200, 200),
+                targetWindowId = 1,
+                targetWindowLayer = 10,
+                targetIsInputMethod = false,
+                windows = emptyList(),
+                helperPackage = helperPkg,
+                screenWidth = sw,
+                screenHeight = sh,
+                offsetX = ox,
+                offsetY = oy,
+            )
+            assertTrue(
+                "Expected DisplayMetricsUnavailable for ($ox, $oy, $sw, $sh), got $res",
+                res is TargetTapResolution.DisplayMetricsUnavailable,
+            )
         }
     }
 }

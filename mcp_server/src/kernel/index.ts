@@ -25,10 +25,10 @@ import {
   executeFastFindByImage,
   executeScreenshot,
   executeUiTree,
-  executeWaitForRead,
   executeWaitTransient,
 } from "./observe.js";
 import { KernelRunScope, type TraceCallContext } from "./scope.js";
+import { executeWaitFor } from "./wait-for.js";
 import {
   type ActionResult,
   DEFAULT_UI_TREE_MIN_INTERVAL_MS,
@@ -81,6 +81,7 @@ export class TeaKernel implements KernelContext {
   }
 
   endRun(scope: KernelRunScope): void {
+    scope.abortWait?.("cancelled", "Run ended during waitFor.");
     scope.ended = true;
     if (scope.inFlightCalls.size)
       scope.abort(TeaError.cancelled("Run finished with pending operations."));
@@ -263,7 +264,7 @@ export class TeaKernel implements KernelContext {
         }
 
         if (action.kind !== "set_clipboard") {
-          session.lastUiTreeFinishedAtMs = null;
+          session.treeReads.actionSucceeded();
         }
 
         const trimmed = rawResult.trim();
@@ -328,12 +329,27 @@ export class TeaKernel implements KernelContext {
     return this.invokeWithTrace(method, args);
   }
 
+  private invocationError(rawErr: unknown, method: string): unknown {
+    return rawErr instanceof TeaError && !rawErr.message.startsWith("[")
+      ? this.kernelError(rawErr, method)
+      : rawErr;
+  }
+
   private async invokeWithTrace(
     method: string,
     args: readonly unknown[],
     traceCtxOverride?: TraceCallContext,
   ): Promise<unknown> {
     const scope = this.activeScope;
+    // Internal phases share the logical wait record allocated at its first read.
+    if (method === "waitFor") {
+      try {
+        if (scope) this.assertDispatchable(scope.session, scope);
+        return await this.dispatch(method, args, {});
+      } catch (rawErr) {
+        throw this.invocationError(rawErr, method);
+      }
+    }
     if (scope) this.assertDispatchable(scope.session, scope);
     const spec = getMethodSpec(method);
     const started = Date.now();
@@ -377,10 +393,7 @@ export class TeaKernel implements KernelContext {
       }
       return result;
     } catch (rawErr) {
-      const err =
-        rawErr instanceof TeaError && !rawErr.message.startsWith("[")
-          ? this.kernelError(rawErr, method)
-          : rawErr;
+      const err = this.invocationError(rawErr, method);
       const errMsg = err instanceof Error ? err.message : String(err);
       const rawCode =
         err && typeof err === "object" && "code" in err && typeof err.code === "string"
@@ -464,7 +477,7 @@ export class TeaKernel implements KernelContext {
       case "uiTree":
         return executeUiTree(this, call.args, traceCtx);
       case "waitFor":
-        return executeWaitForRead(this, call.args, traceCtx);
+        return executeWaitFor(this, call.args);
       case "screenshot":
         return executeScreenshot(this, traceCtx);
       case "click":

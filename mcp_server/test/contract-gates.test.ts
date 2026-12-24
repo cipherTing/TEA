@@ -89,6 +89,10 @@ describe("v0.1.4 Automated Contract Gates", () => {
     expect(Buffer.byteLength(iosSimRef, "utf8")).toBeLessThanOrEqual(13_000);
     expect(Buffer.byteLength(iosDevRef, "utf8")).toBeLessThanOrEqual(13_000);
 
+    for (const platform of ["android","ios-simulator","ios-device"] as const) {
+      const configured = buildApiReference({hasJevService:()=>true},platform);
+      expect(Buffer.byteLength(configured,"utf8")).toBeLessThanOrEqual(platform==="android"?12_500:13_000);
+    }
     for (const ref of [androidRef, iosSimRef, iosDevRef]) {
       expect(ref).not.toContain("Error-Code Recovery Quick Table");
       expect(ref).not.toContain("@eN");
@@ -198,7 +202,7 @@ describe("Whole RPC argument lists", () => {
     openUrl: ["example://home"],
     isAccessibilityReady: ["example.app"],
     uiTree: [{}],
-    waitFor: [{deadlineMs:1000}],
+    waitFor: [{kind:"start",id:1,deadlineMs:1000,timeoutMs:1000}],
     screenshot: [],
     click: [{kind:"node",ref:"@save01",options:{durationMs:40}}],
     typeText: ["test",{}],

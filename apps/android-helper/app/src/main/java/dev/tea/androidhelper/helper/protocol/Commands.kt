@@ -21,10 +21,11 @@ sealed interface HelperCommand {
 
     data object Landing : HelperCommand
 
-    /** Resolve a component ref in the live accessibility hierarchy, then tap its center. */
+    /** Resolve a component ref in the live accessibility hierarchy, then tap or hold its center. */
     @Serializable
     data class ClickElement(
         val ref: String,
+        @SerialName("duration_ms") val durationMs: Long? = null,
         @SerialName("timeout_ms") val timeoutMs: Long? = null,
         @SerialName("offset_x") val offsetX: Float? = null,
         @SerialName("offset_y") val offsetY: Float? = null,
@@ -40,16 +41,6 @@ sealed interface HelperCommand {
         @SerialName("duration_ms") val durationMs: Long? = null,
         @SerialName("expected_width") val expectedWidth: Int? = null,
         @SerialName("expected_height") val expectedHeight: Int? = null,
-    ) : HelperCommand
-
-    /** Ref-based long press. */
-    @Serializable
-    data class LongPressElement(
-        val ref: String,
-        @SerialName("duration_ms") val durationMs: Long? = null,
-        @SerialName("timeout_ms") val timeoutMs: Long? = null,
-        @SerialName("offset_x") val offsetX: Float? = null,
-        @SerialName("offset_y") val offsetY: Float? = null,
     ) : HelperCommand
 
     /** Resolve a component ref into live clipped physical pixel bounds. */

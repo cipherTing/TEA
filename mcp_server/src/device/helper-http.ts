@@ -9,7 +9,15 @@ import {
 import { TeaError, normalizeFailureCode } from "../errors.js";
 import { failureSummary } from "../failure.js";
 import { parseJsonObject } from "./process.js";
-import type { DeviceOp, Frame, TransientWaitResult, TreeCaptureOptions } from "./types.js";
+import {
+  type Connection,
+  type DeviceOp,
+  type Frame,
+  type TargetPlatform,
+  type TransientWaitResult,
+  type TreeCaptureOptions,
+  helperSetupRequiredError,
+} from "./types.js";
 
 const BEST_EFFORT_LANDING_TIMEOUT_MS = 2_000;
 
@@ -38,6 +46,26 @@ export function buildTreeEndpoint(system: boolean, opts?: TreeCaptureOptions): s
   return queryParts.length > 0 ? `/tree?${queryParts.join("&")}` : "/tree";
 }
 
+// Older helpers accept this route but silently turn a duration into a tap.
+export function checkElementDuration(
+  platform: TargetPlatform,
+  connection: Connection,
+  op: DeviceOp,
+  body: Record<string, unknown>,
+): void {
+  if (
+    op === "click_element" &&
+    body.duration_ms !== undefined &&
+    connection.supportsClickElementDuration !== true
+  ) {
+    throw helperSetupRequiredError(
+      platform,
+      "The connected helper does not confirm support for timed element clicks.",
+      connection.serial,
+    );
+  }
+}
+
 export function opPath(op: DeviceOp): string {
   switch (op) {
     case "resolve_target":
@@ -46,8 +74,6 @@ export function opPath(op: DeviceOp): string {
       return "/click_element";
     case "click_screen":
       return "/click_screen";
-    case "long_press":
-      return "/long_press_element";
     case "type_text":
       return "/text";
     case "swipe":

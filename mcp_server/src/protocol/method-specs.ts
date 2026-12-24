@@ -23,7 +23,7 @@ import {
   SwipeOptionsSchema,
   TypeTextArgsSchema,
   UiTreeOptionsSchema,
-  WaitForReadSchema,
+  WaitForStepSchema,
   WaitTransientOptionsSchema,
 } from "./schemas.js";
 
@@ -115,7 +115,7 @@ export const TEA_METHOD_SPECS = [
     category: "call",
     traceType: "observe",
     readOnlyTimeout: true,
-    argsSchema: z.tuple([WaitForReadSchema]),
+    argsSchema: z.tuple([WaitForStepSchema]),
   },
   {
     name: "screenshot",

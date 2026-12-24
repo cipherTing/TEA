@@ -126,15 +126,7 @@ internal final class XCTestDriver {
         registerMain(on: server, "POST", "/click_element") { req in
             let body = try self.decodeBody(ElementActionRequest.self, from: req.body)
             return try .json(self.withIssueCapture("click_element") {
-                try self.clickTarget(body, durationMs: nil)
-            })
-        }
-
-        registerMain(on: server, "POST", "/long_press_element") { req in
-            let body = try self.decodeBody(ElementActionRequest.self, from: req.body)
-            let durationMs = PointerGesturePlanner.clickDurationMs(body.duration_ms ?? 700)
-            return try .json(self.withIssueCapture("long_press_element") {
-                try self.clickTarget(body, durationMs: durationMs)
+                try self.clickTarget(body, durationMs: body.duration_ms)
             })
         }
 

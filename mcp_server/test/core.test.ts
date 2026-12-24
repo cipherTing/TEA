@@ -1240,6 +1240,7 @@ describe("core stateless utilities", () => {
     expect(computePerformBudgetMs({ timeout_ms: 8000 }, 10_000)).toBe(11_000);
     expect(computePerformBudgetMs({ duration: 4000 })).toBe(7000);
     expect(computePerformBudgetMs({ duration_ms: 5000 }, 10_000)).toBe(10_000);
+    expect(computePerformBudgetMs({ duration_ms: 10_000 })).toBe(13_000);
 
     const badReq = errorDetail({ code: "bad_request", message: "" }, "click");
     expect(badReq).toContain("[bad_request] op=click");

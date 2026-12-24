@@ -34,7 +34,6 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
         HelperCommand.Landing -> SimpleResponse(detail = service.sessionLanding())
         is HelperCommand.ClickElement -> clickElement(command)
         is HelperCommand.ClickScreen -> clickScreen(command)
-        is HelperCommand.LongPressElement -> longPressElement(command)
         is HelperCommand.ResolveTarget -> resolveTarget(command)
         is HelperCommand.Swipe -> swipe(command)
         is HelperCommand.SetText -> setText(command)
@@ -81,26 +80,22 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
         )
     }
 
-    private suspend fun clickElement(command: HelperCommand.ClickElement): CommandResult {
-        val (selected, targetDesc) = resolveActionTarget(
-            ref = command.ref,
-            timeoutMs = command.timeoutMs,
+    private suspend fun clickElement(command: HelperCommand.ClickElement): CommandResult =
+        executeClickElement(
+            command = command,
+            resolveTarget = ::resolveActionTarget,
+            performClick = { selected, durationMs, offsetX, offsetY ->
+                AccessibilityActions.click(
+                    service = service,
+                    selected = selected,
+                    durationMs = durationMs,
+                    offsetX = offsetX,
+                    offsetY = offsetY,
+                    onBeforeDispatch = { service.markActionBoundary() },
+                )
+            },
+            dispose = SelectedElement::dispose,
         )
-        return try {
-            val (x, y) = AccessibilityActions.click(
-                service = service,
-                selected = selected,
-                offsetX = command.offsetX ?: 0f,
-                offsetY = command.offsetY ?: 0f,
-                onBeforeDispatch = { service.markActionBoundary() },
-            )
-            SimpleResponse(
-                detail = "clicked $targetDesc at ${x.toInt()},${y.toInt()}",
-            )
-        } finally {
-            selected.dispose()
-        }
-    }
 
     private suspend fun clickScreen(command: HelperCommand.ClickScreen): CommandResult {
         val (x, y) = AccessibilityActions.clickScreen(
@@ -115,29 +110,6 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
             onBeforeDispatch = { service.markActionBoundary() },
         )
         return SimpleResponse(detail = "clicked ${command.description} at ${x.toInt()},${y.toInt()}")
-    }
-
-    private suspend fun longPressElement(command: HelperCommand.LongPressElement): CommandResult {
-        val (selected, targetDesc) = resolveActionTarget(
-            ref = command.ref,
-            timeoutMs = command.timeoutMs,
-        )
-        val duration = AccessibilityActions.tapDurationMs(command.durationMs ?: 700L)
-        return try {
-            val (x, y) = AccessibilityActions.click(
-                service = service,
-                selected = selected,
-                durationMs = duration,
-                offsetX = command.offsetX ?: 0f,
-                offsetY = command.offsetY ?: 0f,
-                onBeforeDispatch = { service.markActionBoundary() },
-            )
-            SimpleResponse(
-                detail = "pressed $targetDesc at ${x.toInt()},${y.toInt()} for ${duration}ms",
-            )
-        } finally {
-            selected.dispose()
-        }
     }
 
     private suspend fun resolveTarget(command: HelperCommand.ResolveTarget): CommandResult {
@@ -398,6 +370,35 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
         internal fun resolveClickTimeoutMs(timeoutMs: Long?): Long =
             (timeoutMs ?: AccessibilityActions.DEFAULT_CLICK_TIMEOUT_MS)
                 .coerceIn(0L, AccessibilityActions.MAX_CLICK_TIMEOUT_MS)
+
+        internal suspend fun <T> executeClickElement(
+            command: HelperCommand.ClickElement,
+            resolveTarget: suspend (ref: String, timeoutMs: Long?) -> Pair<T, String>,
+            performClick: suspend (selected: T, durationMs: Long?, offsetX: Float, offsetY: Float) -> Pair<Float, Float>,
+            dispose: (T) -> Unit,
+        ): CommandResult {
+            val requestedDuration = command.durationMs
+            if (requestedDuration != null) {
+                AccessibilityActions.validateClickDurationMs(requestedDuration)
+            }
+            val (selected, targetDesc) = resolveTarget(command.ref, command.timeoutMs)
+            return try {
+                val (x, y) = performClick(
+                    selected,
+                    requestedDuration,
+                    command.offsetX ?: 0f,
+                    command.offsetY ?: 0f,
+                )
+                val detail = if (requestedDuration != null) {
+                    "pressed $targetDesc at ${x.toInt()},${y.toInt()} for ${requestedDuration}ms"
+                } else {
+                    "clicked $targetDesc at ${x.toInt()},${y.toInt()}"
+                }
+                SimpleResponse(detail = detail)
+            } finally {
+                dispose(selected)
+            }
+        }
 
         internal fun findFocusedInput(service: AccessibilityService): AccessibilityNodeInfo? =
             service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)

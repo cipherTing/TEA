@@ -285,7 +285,11 @@ export async function runPollDeviceEvents(
     collected.sort((a, b) => a.epochMs - b.epochMs);
   }
 
-  if (isIos) {
+  // A previous transition baseline is not evidence of a current foreground.
+  // Keep an explicitly empty observation until a live signal or a new event replaces it.
+  if (!liveTarget && !lastEventEpochMs && target.currentPage === null) {
+    target.setPageState(null, prevBaseline);
+  } else if (isIos) {
     const nextBaseline = liveTarget ?? lastTarget;
     if (nextBaseline) {
       target.setPageState(nextBaseline, nextBaseline);

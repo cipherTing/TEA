@@ -40,11 +40,11 @@ final class PointerGesturePlannerTests: XCTestCase {
         XCTAssertEqual(pxPlan.liftOffsetSec, 0.05, accuracy: 0.0001)
 
         for ms in [40, 80, 800, 10_000] {
-            XCTAssertEqual(PointerGesturePlanner.clickDurationMs(ms), ms)
+            XCTAssertEqual(try PointerGesturePlanner.validateClickDurationMs(ms), ms)
         }
-        // Valid percent with long-press duration clamping (40..10_000ms).
+        // Valid percent with exact max duration (10_000ms) and min duration (40ms), no clamping.
         let pctPlan = try planClick(
-            ClickScreenRequest(x: 50, y: 50, unit: "percent", description: "Center", duration_ms: 15_000),
+            ClickScreenRequest(x: 50, y: 50, unit: "percent", description: "Center", duration_ms: 10_000),
             screenWidthPx: 1001,
             screenHeightPx: 2001,
             scale: 2.0,
@@ -54,14 +54,36 @@ final class PointerGesturePlannerTests: XCTestCase {
         XCTAssertEqual(pctPlan.startPt.y, 500.0, accuracy: 0.001)
         XCTAssertEqual(pctPlan.liftOffsetSec, 10.0, accuracy: 0.0001)
 
-        let shortClamp = try planClick(
-            ClickScreenRequest(x: 10, y: 10, unit: "px", description: "Quick", duration_ms: 5),
+        let minPlan = try planClick(
+            ClickScreenRequest(x: 10, y: 10, unit: "px", description: "Quick", duration_ms: 40),
             screenWidthPx: 1000,
             screenHeightPx: 2000,
             scale: 2.0,
             rotation: 0
         )
-        XCTAssertEqual(shortClamp.liftOffsetSec, 0.04, accuracy: 0.0001)
+        XCTAssertEqual(minPlan.liftOffsetSec, 0.04, accuracy: 0.0001)
+
+        // Out-of-range duration_ms is rejected with .invalidArgument without clamping.
+        for invalid in [-1, 0, 5, 39, 10_001, 15_000] {
+            XCTAssertThrowsError(
+                try PointerGesturePlanner.validateClickDurationMs(invalid),
+                "validateClickDurationMs(\(invalid))"
+            ) { err in
+                XCTAssertEqual((err as? HelperCommandError)?.code, .invalidArgument)
+            }
+            XCTAssertThrowsError(
+                try planClick(
+                    ClickScreenRequest(x: 10, y: 10, unit: "px", description: "BadDuration", duration_ms: invalid),
+                    screenWidthPx: 1000,
+                    screenHeightPx: 2000,
+                    scale: 2.0,
+                    rotation: 0
+                ),
+                "planClickScreen(\(invalid))"
+            ) { err in
+                XCTAssertEqual((err as? HelperCommandError)?.code, .invalidArgument)
+            }
+        }
 
         // Half-specified expected_width -> .badRequest
         XCTAssertThrowsError(

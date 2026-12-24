@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { abortableSleep, createScopedTimeout } from "../abort.js";
 import { foregroundField, type TreeCaptureOptions } from "../device/types.js";
 import { TeaError } from "../errors.js";
 import type { RpcArgs } from "../protocol/method-specs.js";
@@ -18,12 +17,6 @@ import {
   type KernelContext,
   type ScreenshotHandle,
 } from "./types.js";
-
-function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
-  return abortableSleep(ms, signal, () =>
-    TeaError.cancelled("Operation cancelled because the run or session ended."),
-  );
-}
 
 function throwIfCancelled(signal: AbortSignal | undefined, closed: boolean): void {
   if (signal?.aborted || closed) {
@@ -61,15 +54,10 @@ function summarizeFastFindForTimeline(output: unknown, mode: string): string {
   return summarizeSingleLocateResult(output);
 }
 
-async function readTree(
-  session: Session,
-  system: boolean,
-  opts: TreeCaptureOptions | undefined,
-  waiting: boolean,
-) {
+async function readTree(session: Session, system: boolean, opts: TreeCaptureOptions | undefined) {
   const { provider, connection } = session;
   const tree = opts ? provider.tree(connection, system, opts) : provider.tree(connection, system);
-  if (!waiting && session.platform === "android") {
+  if (session.platform === "android") {
     // Both reads must settle before releasing the device queue, even on failure.
     const [capture, foreground] = await Promise.allSettled([tree, provider.page(connection)]);
     if (capture.status === "rejected") throw capture.reason;
@@ -79,44 +67,8 @@ async function readTree(
   }
   const capture = await tree;
   // A bundled foreground value (including null) belongs to the same capture.
-  if (waiting || capture.page !== undefined) return capture;
+  if (capture.page !== undefined) return capture;
   return { tree: capture.tree, page: await provider.page(connection) };
-}
-
-type WaitRead = RpcArgs<"waitFor">[0];
-
-export async function executeWaitForRead(
-  ctx: KernelContext,
-  [wait]: RpcArgs<"waitFor">,
-  traceCtx?: TraceCallContext,
-) {
-  const session = ctx.requireSession();
-  ctx.markTouched();
-  const { deadlineMs } = wait;
-  const parent = ctx.activeScope?.signal;
-  if (traceCtx) {
-    traceCtx.page = null;
-    traceCtx.args = { remainingMs: Math.max(0, deadlineMs - Date.now()) };
-  }
-  const expired = () => {
-    if (traceCtx) {
-      traceCtx.callSummary = "timed out";
-      traceCtx.result = { timedOut: true };
-    }
-    return null;
-  };
-  throwIfCancelled(parent, session.closed);
-  const remaining = deadlineMs - Date.now();
-  if (remaining <= 0) return expired();
-  using budget = createScopedTimeout(remaining, parent);
-  try {
-    const result = await captureTree(ctx, session, {}, traceCtx, budget.signal, wait);
-    return result ?? expired();
-  } catch (err) {
-    throwIfCancelled(parent, session.closed);
-    if (budget.timedOut()) return expired();
-    throw err;
-  }
 }
 
 export async function executeUiTree(
@@ -135,7 +87,6 @@ function captureTree(
   opts: NonNullable<RpcArgs<"uiTree">[0]>,
   traceCtx: TraceCallContext | undefined,
   signal: AbortSignal | undefined,
-  wait?: WaitRead,
 ) {
   const includeSystemUi = opts.includeSystemUi ?? false;
   const includeInvisible = opts.includeInvisible ?? false;
@@ -144,34 +95,30 @@ function captureTree(
     includeInvisible || windows
       ? { ...(includeInvisible ? { includeInvisible } : {}), ...(windows ? { windows } : {}) }
       : undefined;
-  if (traceCtx && !wait) traceCtx.args = { includeSystemUi, ...treeOpts };
+  if (traceCtx) traceCtx.args = { includeSystemUi, ...treeOpts };
 
   return ctx.serializeSession(
     session,
     () =>
       ctx.wrapDeviceCall(
-        wait ? "waitFor" : "uiTree",
+        "uiTree",
         async () => {
           throwIfCancelled(signal, session.closed);
-          const last = session.lastUiTreeFinishedAtMs;
-          const next = wait?.nextReadMs ?? (last === null ? 0 : last + ctx.uiTreeMinIntervalMs);
-          const start = Date.now();
-          if (next > start) {
-            await sleepAbortable(next - start, signal);
-            const delay = Math.max(1, Date.now() - start);
-            if (traceCtx) traceCtx.delayedMs = delay;
-            if (!wait) ctx.activeScope?.recordUiTreeThrottle(delay, ctx.uiTreeMinIntervalMs);
+          const delayMs = await session.treeReads.beforeRead(ctx.uiTreeMinIntervalMs, signal);
+          if (delayMs) {
+            if (traceCtx) traceCtx.delayedMs = delayMs;
+            ctx.activeScope?.recordUiTreeThrottle(delayMs, ctx.uiTreeMinIntervalMs);
           }
           throwIfCancelled(signal, session.closed);
-          if (wait && Date.now() >= wait.deadlineMs) return null;
-          const capture = await readTree(session, includeSystemUi, treeOpts, !!wait);
+          const capture = await session.treeReads.attempt(() =>
+            readTree(session, includeSystemUi, treeOpts),
+          );
           throwIfCancelled(signal, session.closed);
           const fullTree = capture.tree;
           const page = capture.page === undefined ? null : session.observePage(capture.page);
           const dims = parseCompactTreeDimensions(fullTree);
           if (dims) session.recordGeometry(dims.width, dims.height);
-          const saved = session.runDir.saveTree(fullTree, "uitree");
-          session.lastUiTreeFinishedAtMs = Date.now();
+          const saved = session.treeReads.save(session.runDir, fullTree, false);
           if (traceCtx) {
             const lines = fullTree ? fullTree.split(/\r?\n/).length : 0;
             traceCtx.page = page;
@@ -179,10 +126,9 @@ function captureTree(
             traceCtx.result = { tree_lines: lines };
             const invisible = includeInvisible ? ", includeInvisible=true" : "";
             const win = windows ? `, windows=${windows.join(",")}` : "";
-            const delay =
-              !wait && traceCtx.delayedMs
-                ? `, ${formatUiTreeThrottleDelay(traceCtx.delayedMs)}`
-                : "";
+            const delay = traceCtx.delayedMs
+              ? `, ${formatUiTreeThrottleDelay(traceCtx.delayedMs)}`
+              : "";
             traceCtx.callSummary = `${saved.relPath} (${lines} lines${invisible}${win}${delay})`;
           }
           return attachUiTreeWireMeta(

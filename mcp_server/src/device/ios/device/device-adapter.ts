@@ -448,6 +448,7 @@ class DeviceHostAdapter implements IosHostAdapter<IosDeviceConnection> {
         coreDeviceId: selected.identifier,
         osMajorVersion: selected.osMajorVersion,
         port: forwarderHandle.localPort,
+        supportsClickElementDuration: ping.supportsClickElementDuration === true,
         scale: ping.scale,
         widthPx: ping.widthPx,
         heightPx: ping.heightPx,

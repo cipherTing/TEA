@@ -14,6 +14,7 @@ import { normalizeIosUdid } from "./plist.js";
 export type IosTargetPlatform = "ios-simulator" | "ios-device";
 
 export interface PingInfo {
+  supportsClickElementDuration?: boolean;
   scale: number;
   widthPx: number;
   heightPx: number;

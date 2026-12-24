@@ -83,7 +83,7 @@ class HelperApiTest {
         val response = client.get("/ping")
         assertEquals(HttpStatusCode.OK, response.status)
         assertEquals(
-            """{"ok":true,"service":"tea-helper","tokenSet":false,"sdk_int":${Build.VERSION.SDK_INT},"now_epoch_ms":1700000000000}""",
+            """{"ok":true,"service":"tea-helper","tokenSet":false,"sdk_int":${Build.VERSION.SDK_INT},"now_epoch_ms":1700000000000,"supportsClickElementDuration":true}""",
             response.bodyAsText(),
         )
     }
@@ -104,7 +104,7 @@ class HelperApiTest {
         val populated = client.get("/ping")
         assertEquals(HttpStatusCode.OK, populated.status)
         assertEquals(
-            """{"ok":true,"service":"tea-helper","tokenSet":false,"sdk_int":${Build.VERSION.SDK_INT},"now_epoch_ms":1700000000000,"width":2400,"height":1080,"rotation":90}""",
+            """{"ok":true,"service":"tea-helper","tokenSet":false,"sdk_int":${Build.VERSION.SDK_INT},"now_epoch_ms":1700000000000,"width":2400,"height":1080,"rotation":90,"supportsClickElementDuration":true}""",
             populated.bodyAsText(),
         )
 
@@ -112,7 +112,7 @@ class HelperApiTest {
         val failed = client.get("/ping")
         assertEquals(HttpStatusCode.OK, failed.status)
         assertEquals(
-            """{"ok":true,"service":"tea-helper","tokenSet":false,"sdk_int":${Build.VERSION.SDK_INT},"now_epoch_ms":1700000000000}""",
+            """{"ok":true,"service":"tea-helper","tokenSet":false,"sdk_int":${Build.VERSION.SDK_INT},"now_epoch_ms":1700000000000,"supportsClickElementDuration":true}""",
             failed.bodyAsText(),
         )
 
@@ -120,7 +120,7 @@ class HelperApiTest {
         val nonPositive = client.get("/ping")
         assertEquals(HttpStatusCode.OK, nonPositive.status)
         assertEquals(
-            """{"ok":true,"service":"tea-helper","tokenSet":false,"sdk_int":${Build.VERSION.SDK_INT},"now_epoch_ms":1700000000000}""",
+            """{"ok":true,"service":"tea-helper","tokenSet":false,"sdk_int":${Build.VERSION.SDK_INT},"now_epoch_ms":1700000000000,"supportsClickElementDuration":true}""",
             nonPositive.bodyAsText(),
         )
     }
@@ -328,14 +328,17 @@ class HelperApiTest {
         TokenStore.set("t0")
         val executor = FakeExecutor { command ->
             when (command) {
-                is HelperCommand.ClickElement -> SimpleResponse(
-                    detail = "clicked item",
-                    warning = "example warning",
-                )
-                is HelperCommand.LongPressElement -> SimpleResponse(
-                    detail = "long-pressed item",
-                    warning = null,
-                )
+                is HelperCommand.ClickElement -> if (command.durationMs == null) {
+                    SimpleResponse(
+                        detail = "clicked item",
+                        warning = "example warning",
+                    )
+                } else {
+                    SimpleResponse(
+                        detail = "pressed item",
+                        warning = null,
+                    )
+                }
                 else -> SimpleResponse(detail = "ok")
             }
         }
@@ -352,13 +355,13 @@ class HelperApiTest {
             clickRes.bodyAsText(),
         )
 
-        val longPressRes = client.post("/long_press_element") {
+        val timedPressRes = client.post("/click_element") {
             header("X-Tea-Token", "t0")
             contentType(ContentType.Application.Json)
-            setBody("""{"ref":"@abc123"}""")
+            setBody("""{"ref":"@abc123","duration_ms":800}""")
         }
-        assertEquals(HttpStatusCode.OK, longPressRes.status)
-        assertEquals("""{"ok":true,"detail":"long-pressed item"}""", longPressRes.bodyAsText())
+        assertEquals(HttpStatusCode.OK, timedPressRes.status)
+        assertEquals("""{"ok":true,"detail":"pressed item"}""", timedPressRes.bodyAsText())
     }
 
     @Test
@@ -643,7 +646,6 @@ class HelperApiTest {
             "/action_boundary" to "{}",
             "/click_element" to """{"ref":"@abc123"}""",
             "/click_screen" to """{"x":1,"y":2,"description":"Save"}""",
-            "/long_press_element" to """{"ref":"@abc123"}""",
             "/resolve_target" to """{"ref":"@abc123"}""",
             "/swipe" to """{"x1":1,"y1":2,"x2":3,"y2":4}""",
             "/text" to """{"text":"hi"}""",
@@ -692,12 +694,12 @@ class HelperApiTest {
         }
         assertEquals(HttpStatusCode.OK, clickRes.status)
 
-        val longPressRes = client.post("/long_press_element") {
+        val timedClickRes = client.post("/click_element") {
             header("X-Tea-Token", "t0")
             contentType(ContentType.Application.Json)
             setBody("""{"ref":"@abc123","duration_ms":800,"offset_x":12.5,"offset_y":-24}""")
         }
-        assertEquals(HttpStatusCode.OK, longPressRes.status)
+        assertEquals(HttpStatusCode.OK, timedClickRes.status)
 
         val treeRepeatedWindows = client.get("/tree?windows=w12&windows=w34") {
             header("X-Tea-Token", "t0")
@@ -723,7 +725,7 @@ class HelperApiTest {
                 HelperCommand.DumpTree(includeSystem = true, includeInvisible = true, windowFilter = setOf("w12", "w34")),
                 HelperCommand.DumpTree(includeSystem = false, includeInvisible = false, windowFilter = null),
                 HelperCommand.ClickElement(ref = "@abc123", offsetX = 0f, offsetY = -70f),
-                HelperCommand.LongPressElement(
+                HelperCommand.ClickElement(
                     ref = "@abc123",
                     durationMs = 800L,
                     offsetX = 12.5f,
@@ -738,30 +740,198 @@ class HelperApiTest {
     }
 
     @Test
-    fun `click_element and long_press_element map BAD_REQUEST to HTTP 400`() = testApplication {
+    fun `click_element maps offset out-of-bounds INVALID_ARGUMENT to HTTP 400 and removed long_press_element returns 404`() = testApplication {
         TokenStore.set("t0")
-        val badRequestExecutor = CommandExecutor { command ->
+        val invalidArgExecutor = CommandExecutor { command ->
             when (command) {
-                is HelperCommand.ClickElement, is HelperCommand.LongPressElement ->
-                    throw HelperCommandException(ErrorCode.BAD_REQUEST, "Offset tap point is outside display.")
+                is HelperCommand.ClickElement ->
+                    throw HelperCommandException(
+                        ErrorCode.INVALID_ARGUMENT,
+                        "Offset click point (-1,120) is outside 1080x2400 pixels.",
+                    )
                 else -> SimpleResponse(detail = "ok")
             }
         }
-        application { helperApi(badRequestExecutor) }
+        application { helperApi(invalidArgExecutor) }
 
-        for (endpoint in listOf("/click_element", "/long_press_element")) {
-            val res = client.post(endpoint) {
-                header("X-Tea-Token", "t0")
-                contentType(ContentType.Application.Json)
-                setBody("""{"ref":"@abc123","offset_x":5000,"offset_y":0}""")
-            }
-            assertEquals("POST $endpoint", HttpStatusCode.BadRequest, res.status)
-            assertTrue(res.bodyAsText().contains("\"bad_request\""))
+        val res = client.post("/click_element") {
+            header("X-Tea-Token", "t0")
+            contentType(ContentType.Application.Json)
+            setBody("""{"ref":"@abc123","offset_x":-20.1,"offset_y":0}""")
         }
+        assertEquals(HttpStatusCode.BadRequest, res.status)
+        assertEquals(
+            """{"ok":false,"error":{"code":"invalid_argument","message":"Offset click point (-1,120) is outside 1080x2400 pixels."}}""",
+            res.bodyAsText(),
+        )
+
+        val removed = client.post("/long_press_element") {
+            header("X-Tea-Token", "t0")
+            contentType(ContentType.Application.Json)
+            setBody("""{"ref":"@abc123","duration_ms":800}""")
+        }
+        assertEquals(HttpStatusCode.NotFound, removed.status)
     }
 
     @Test
-    fun `resolve_target, ref targeting on click and long_press, and 3-segment swipe options round trip`() = testApplication {
+    fun `click_element maps display-metrics fallback DISPLAY_METRICS_UNAVAILABLE to HTTP 500 instead of invalid_argument`() = testApplication {
+        TokenStore.set("t0")
+        val executor = CommandExecutor {
+            throw HelperCommandException(
+                ErrorCode.DISPLAY_METRICS_UNAVAILABLE,
+                "Physical display dimensions unavailable for click offset.",
+            )
+        }
+        application { helperApi(executor) }
+
+        val res = client.post("/click_element") {
+            header("X-Tea-Token", "t0")
+            contentType(ContentType.Application.Json)
+            setBody("""{"ref":"@abc123","offset_x":10,"offset_y":0}""")
+        }
+        assertEquals(HttpStatusCode.InternalServerError, res.status)
+        assertEquals(
+            """{"ok":false,"error":{"code":"display_metrics_unavailable","message":"Physical display dimensions unavailable for click offset."}}""",
+            res.bodyAsText(),
+        )
+    }
+
+    @Test
+    fun `click_element validates optional duration_ms strictly as integer 40 to 10000 with invalid_argument`() = testApplication {
+        TokenStore.set("t0")
+        val seen = mutableListOf<HelperCommand>()
+        val executor = CommandExecutor { command ->
+            seen += command
+            SimpleResponse(detail = "ok")
+        }
+        application { helperApi(executor) }
+
+        val validPayloads = listOf(
+            """{"ref":"@abc123"}""" to HelperCommand.ClickElement(ref = "@abc123", durationMs = null),
+            """{"ref":"@abc123","duration_ms":40}""" to HelperCommand.ClickElement(ref = "@abc123", durationMs = 40L),
+            """{"ref":"@abc123","duration_ms":10000}""" to HelperCommand.ClickElement(ref = "@abc123", durationMs = 10_000L),
+        )
+        for ((payload, expected) in validPayloads) {
+            val res = client.post("/click_element") {
+                header("X-Tea-Token", "t0")
+                contentType(ContentType.Application.Json)
+                setBody(payload)
+            }
+            assertEquals("valid $payload", HttpStatusCode.OK, res.status)
+            assertEquals(expected, seen.last())
+        }
+        assertEquals(3, seen.size)
+
+        val invalidPayloads = listOf(
+            """{"ref":"@abc123","duration_ms":null}""",
+            """{"ref":"@abc123","duration_ms":"800"}""",
+            """{"ref":"@abc123","duration_ms":"40"}""",
+            """{"ref":"@abc123","duration_ms":40.5}""",
+            """{"ref":"@abc123","duration_ms":40.0}""",
+            """{"ref":"@abc123","duration_ms":true}""",
+            """{"ref":"@abc123","duration_ms":39}""",
+            """{"ref":"@abc123","duration_ms":10001}""",
+            """{"ref":"@abc123","duration_ms":-1}""",
+            """{"ref":"@abc123","duration_ms":9223372036854775808}""",
+            """{"ref":"@abc123","duration_ms":-9223372036854775809}""",
+            """{"ref":"@abc123","duration_ms":9999999999999999999999}""",
+            """{"ref":"@abc123","duration_ms":{}}""",
+            """{"ref":"@abc123","duration_ms":[]}""",
+        )
+        for (payload in invalidPayloads) {
+            val res = client.post("/click_element") {
+                header("X-Tea-Token", "t0")
+                contentType(ContentType.Application.Json)
+                setBody(payload)
+            }
+            assertEquals("invalid $payload", HttpStatusCode.BadRequest, res.status)
+            assertEquals(
+                "invalid $payload",
+                """{"ok":false,"error":{"code":"invalid_argument","message":"duration_ms must be an integer between 40 and 10000."}}""",
+                res.bodyAsText(),
+            )
+        }
+        assertEquals(3, seen.size)
+    }
+
+    @Test
+    fun `click_screen validates optional duration_ms strictly as integer 40 to 10000 with invalid_argument`() = testApplication {
+        TokenStore.set("t0")
+        val seen = mutableListOf<HelperCommand>()
+        val executor = CommandExecutor { command ->
+            seen += command
+            SimpleResponse(detail = "ok")
+        }
+        application { helperApi(executor) }
+
+        val validPayloads = listOf(
+            """{"x":100,"y":200,"description":"Save"}""" to HelperCommand.ClickScreen(100f, 200f, null, "Save", durationMs = null),
+            """{"x":100,"y":200,"description":"Save","duration_ms":40}""" to HelperCommand.ClickScreen(100f, 200f, null, "Save", durationMs = 40L),
+            """{"x":100,"y":200,"description":"Save","duration_ms":10000}""" to HelperCommand.ClickScreen(100f, 200f, null, "Save", durationMs = 10_000L),
+        )
+        for ((payload, expected) in validPayloads) {
+            val res = client.post("/click_screen") {
+                header("X-Tea-Token", "t0")
+                contentType(ContentType.Application.Json)
+                setBody(payload)
+            }
+            assertEquals("valid $payload", HttpStatusCode.OK, res.status)
+            assertEquals(expected, seen.last())
+        }
+        assertEquals(3, seen.size)
+
+        val invalidPayloads = listOf(
+            """{"x":100,"y":200,"description":"Save","duration_ms":null}""",
+            """{"x":100,"y":200,"description":"Save","duration_ms":true}""",
+            """{"x":100,"y":200,"description":"Save","duration_ms":false}""",
+            """{"x":100,"y":200,"description":"Save","duration_ms":"800"}""",
+            """{"x":100,"y":200,"description":"Save","duration_ms":"40"}""",
+            """{"x":100,"y":200,"description":"Save","duration_ms":40.5}""",
+            """{"x":100,"y":200,"description":"Save","duration_ms":40.0}""",
+            """{"x":100,"y":200,"description":"Save","duration_ms":39}""",
+            """{"x":100,"y":200,"description":"Save","duration_ms":10001}""",
+            """{"x":100,"y":200,"description":"Save","duration_ms":0}""",
+            """{"x":100,"y":200,"description":"Save","duration_ms":-1}""",
+            """{"x":100,"y":200,"description":"Save","duration_ms":9223372036854775808}""",
+            """{"x":100,"y":200,"description":"Save","duration_ms":-9223372036854775809}""",
+            """{"x":100,"y":200,"description":"Save","duration_ms":{}}""",
+            """{"x":100,"y":200,"description":"Save","duration_ms":[]}""",
+        )
+        for (payload in invalidPayloads) {
+            val res = client.post("/click_screen") {
+                header("X-Tea-Token", "t0")
+                contentType(ContentType.Application.Json)
+                setBody(payload)
+            }
+            assertEquals("invalid $payload", HttpStatusCode.BadRequest, res.status)
+            assertEquals(
+                "invalid $payload",
+                """{"ok":false,"error":{"code":"invalid_argument","message":"duration_ms must be an integer between 40 and 10000."}}""",
+                res.bodyAsText(),
+            )
+        }
+        assertEquals(3, seen.size)
+
+        val malformed = client.post("/click_screen") {
+            header("X-Tea-Token", "t0")
+            contentType(ContentType.Application.Json)
+            setBody("not json")
+        }
+        assertEquals(HttpStatusCode.BadRequest, malformed.status)
+        assertTrue(malformed.bodyAsText().contains(""""code":"bad_request""""))
+
+        val missingRequired = client.post("/click_screen") {
+            header("X-Tea-Token", "t0")
+            contentType(ContentType.Application.Json)
+            setBody("""{"y":200,"description":"Save"}""")
+        }
+        assertEquals(HttpStatusCode.BadRequest, missingRequired.status)
+        assertTrue(missingRequired.bodyAsText().contains(""""code":"bad_request""""))
+        assertEquals(3, seen.size)
+    }
+
+    @Test
+    fun `resolve_target, ref targeting on click_element, and 3-segment swipe options round trip`() = testApplication {
         TokenStore.set("t0")
         val seen = mutableListOf<HelperCommand>()
         val executor = CommandExecutor { command ->
@@ -792,7 +962,7 @@ class HelperApiTest {
             resolved.bodyAsText(),
         )
 
-        for (route in listOf("/click_element", "/long_press_element", "/resolve_target")) {
+        for (route in listOf("/click_element", "/resolve_target")) {
             for (payload in listOf(
                 """{"selector":{"text":"Save"}}""",
                 """{"ref":"@7k2mpq","selector":{}}""",
@@ -824,12 +994,12 @@ class HelperApiTest {
         }
         assertEquals(HttpStatusCode.OK, clickRef.status)
 
-        val longPressRef = client.post("/long_press_element") {
+        val timedClickRef = client.post("/click_element") {
             header("X-Tea-Token", "t0")
             contentType(ContentType.Application.Json)
             setBody("""{"ref":"@7k2mpq","duration_ms":650}""")
         }
-        assertEquals(HttpStatusCode.OK, longPressRef.status)
+        assertEquals(HttpStatusCode.OK, timedClickRef.status)
 
         val dragSwipe = client.post("/swipe") {
             header("X-Tea-Token", "t0")
@@ -843,7 +1013,7 @@ class HelperApiTest {
                 HelperCommand.ResolveTarget(ref = "@7k2mpq"),
                 HelperCommand.ResolveTarget(ref = "@stale0"),
                 HelperCommand.ClickElement(ref = "@7k2mpq", offsetX = 4f, offsetY = -6f),
-                HelperCommand.LongPressElement(ref = "@7k2mpq", durationMs = 650L),
+                HelperCommand.ClickElement(ref = "@7k2mpq", durationMs = 650L),
                 HelperCommand.Swipe(
                     x1 = 200f,
                     y1 = 800f,

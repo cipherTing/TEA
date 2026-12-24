@@ -689,11 +689,12 @@ describe("IosSimulatorProvider helpers and provider", () => {
         pingSequence: [
           new Error("ECONNREFUSED"),
           { ok: false, service: "tea-helper" },
-          { ok: true, service: "tea-helper", width_pt: 393, height_pt: 852, scale: 3, rotation: 0 },
+          { ok: true, service: "tea-helper", width_pt: 393, height_pt: 852, scale: 3, rotation: 0, supportsClickElementDuration: true },
         ],
       });
       const readyProvider = new IosSimulatorProvider(readyHarness.deps);
       const prep = await readyProvider.prepare("UDID-BBB", { logsDir: tmpLogsDir });
+      expect(prep.connection.supportsClickElementDuration).toBe(true);
       expect(prep.connection.serial).toBe("UDID-BBB");
       expect(prep.connection.token).toBeUndefined();
       const conn = prep.connection as IosSimulatorConnection;
@@ -2863,7 +2864,7 @@ describe("IosSimulatorProvider helpers and provider", () => {
       code: "timeout",
       message: expect.stringContaining("5000 ms"),
     });
-    for (const op of ["resolve_target", "click_element", "long_press", "swipe"] as const) {
+    for (const op of ["resolve_target", "click_element", "swipe"] as const) {
       await expect(abortingClient.perform(conn, op, {})).rejects.toMatchObject({
         code: "timeout",
         message: expect.stringContaining("30000 ms"),
@@ -2899,9 +2900,9 @@ describe("IosSimulatorProvider helpers and provider", () => {
         );
       }) as typeof globalThis.fetch,
     });
-    for (const op of ["click_element", "long_press"] as const) {
+    for (const duration_ms of [undefined, 800]) {
       const err = await staleClient
-        .perform(conn, op, { ref: "@7k2mpq", timeout_ms: 0 })
+        .perform({ ...conn, supportsClickElementDuration: true }, "click_element", { ref: "@7k2mpq", timeout_ms: 0, duration_ms })
         .catch((e: unknown) => e);
       expect(err).toBeInstanceOf(DeviceError);
       expect((err as DeviceError).code).toBe("stale_element");
@@ -3191,7 +3192,7 @@ describe("IosSimulatorProvider helpers and provider", () => {
   it("displayMetrics() queries GET /ping (never /tree), updates connection dims, and returns null on invalid payload", async () => {
     const h = createMockSimHarness({
       pingSequence: [
-        { ok: true, service: "tea-helper", width_pt: 393, height_pt: 852, scale: 3, rotation: 0 },
+        { ok: true, service: "tea-helper", width_pt: 393, height_pt: 852, scale: 3, rotation: 0, supportsClickElementDuration: true },
         { ok: true, service: "tea-helper", width_pt: 852, height_pt: 393, scale: 3, rotation: 90 },
         { ok: true, service: "tea-helper", width_pt: 0, height_pt: 0, scale: 3 },
       ],

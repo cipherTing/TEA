@@ -40,6 +40,7 @@ import io.ktor.server.routing.routing
 import java.net.BindException
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
 
 /** Single dispatch entry for the helper command set. */
@@ -156,9 +157,8 @@ class CommandServer(
  *   GET  /state                    -> helper clock, keyboard visibility, and drained transient events
  *   POST /landing                  -> session-end cleanup
  *   POST /action_boundary          -> mark host-dispatched action boundary for wait_transient
- *   POST /click_element            -> live ref lookup + tap
+ *   POST /click_element            -> live ref lookup + tap or timed press
  *   POST /click_screen             -> explicit screen-coordinate tap or long-press
- *   POST /long_press_element       -> live ref lookup + long-press
  *   POST /resolve_target           -> resolve ref to live clipped pixel bounds
  *   POST /swipe                    -> two-point swipe (hold_end=false) or zero-inertia scroll (hold_end=true) in pixels
  *   POST /text                     -> set or append text on the focused editable field
@@ -180,7 +180,7 @@ fun Application.helperApi(
             val status = when (cause.code) {
                 ErrorCode.BAD_REQUEST, ErrorCode.INVALID_ARGUMENT -> HttpStatusCode.BadRequest
                 ErrorCode.STALE_ELEMENT -> HttpStatusCode.Conflict
-                ErrorCode.SCREENSHOT_FAILED -> HttpStatusCode.InternalServerError
+                ErrorCode.SCREENSHOT_FAILED, ErrorCode.DISPLAY_METRICS_UNAVAILABLE -> HttpStatusCode.InternalServerError
                 ErrorCode.SCREENSHOT_UNSUPPORTED -> HttpStatusCode.NotImplemented
                 ErrorCode.NO_TOKEN_SET, ErrorCode.UNAUTHORIZED -> HttpStatusCode.Unauthorized
                 else -> HttpStatusCode.OK
@@ -267,15 +267,11 @@ fun Application.helperApi(
         }
 
         post("/click_element") {
-            call.authed(onHostActivity) { call.respondResult(executor.execute(call.receiveRefCommand<HelperCommand.ClickElement>())) }
+            call.authed(onHostActivity) { call.respondResult(executor.execute(call.receiveClickElementCommand())) }
         }
 
         post("/click_screen") {
-            call.authed(onHostActivity) { call.respondResult(executor.execute(call.receive<HelperCommand.ClickScreen>())) }
-        }
-
-        post("/long_press_element") {
-            call.authed(onHostActivity) { call.respondResult(executor.execute(call.receiveRefCommand<HelperCommand.LongPressElement>())) }
+            call.authed(onHostActivity) { call.respondResult(executor.execute(call.receiveClickScreenCommand())) }
         }
 
         post("/resolve_target") {
@@ -310,18 +306,65 @@ internal fun parseWindowFilterQuery(raw: String?): Set<String>? {
     return ids.ifEmpty { null }
 }
 
+private val STRICT_INT_DURATION_REGEX = Regex("^-?\\d+$")
+
+internal fun validateClickDurationField(body: JsonObject) {
+    if ("duration_ms" !in body) return
+    val primitive = body["duration_ms"] as? JsonPrimitive
+    val parsed = if (
+        primitive != null &&
+        !primitive.isString &&
+        STRICT_INT_DURATION_REGEX.matches(primitive.content)
+    ) {
+        primitive.content.toLongOrNull()
+    } else {
+        null
+    }
+    if (
+        parsed == null ||
+        parsed !in AccessibilityActions.MIN_CLICK_DURATION_MS..AccessibilityActions.MAX_CLICK_DURATION_MS
+    ) {
+        throw HelperCommandException(
+            ErrorCode.INVALID_ARGUMENT,
+            "duration_ms must be an integer between ${AccessibilityActions.MIN_CLICK_DURATION_MS} and ${AccessibilityActions.MAX_CLICK_DURATION_MS}.",
+        )
+    }
+}
+
 // HelperJson ignores extra keys. Do not silently act on a ref with conflicting target fields.
-private suspend inline fun <reified T : HelperCommand> ApplicationCall.receiveRefCommand(): T {
+private suspend fun ApplicationCall.receiveRefJsonObject(): JsonObject {
     val body = receive<JsonObject>()
     if ("selector" in body || "include_system_ui" in body) {
         throw HelperCommandException(ErrorCode.INVALID_ARGUMENT, "Element actions accept only a ref as the target.")
     }
-    return try {
+    return body
+}
+
+private inline fun <reified T : HelperCommand> decodeRefCommand(body: JsonObject): T =
+    try {
         HelperJson.decodeFromJsonElement<T>(body)
     } catch (e: SerializationException) {
         throw BadRequestException("Invalid element action body", e)
     }
+
+private suspend fun ApplicationCall.receiveClickElementCommand(): HelperCommand.ClickElement {
+    val body = receiveRefJsonObject()
+    validateClickDurationField(body)
+    return decodeRefCommand(body)
 }
+
+private suspend fun ApplicationCall.receiveClickScreenCommand(): HelperCommand.ClickScreen {
+    val body = receive<JsonObject>()
+    validateClickDurationField(body)
+    return try {
+        HelperJson.decodeFromJsonElement<HelperCommand.ClickScreen>(body)
+    } catch (e: SerializationException) {
+        throw BadRequestException("Invalid click_screen body", e)
+    }
+}
+
+private suspend inline fun <reified T : HelperCommand> ApplicationCall.receiveRefCommand(): T =
+    decodeRefCommand(receiveRefJsonObject())
 
 private suspend fun ApplicationCall.authed(
     onActivity: (() -> Unit)?,
