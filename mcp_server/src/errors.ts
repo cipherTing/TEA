@@ -54,7 +54,13 @@ export function normalizeFailureCode(
 }
 
 export type TeaErrorKind =
-  "failure" | "timeout" | "cancelled" | "command" | "unreachable" | "authentication";
+  | "failure"
+  | "timeout"
+  | "cancelled"
+  | "command"
+  | "action_rejected"
+  | "unreachable"
+  | "authentication";
 
 /**
  * Unified error class for TEA operations, carrying both a semantic kind and a
@@ -90,6 +96,11 @@ export class TeaError extends Error {
 
   static command(message: string, options?: ErrorOptions): TeaError {
     return new TeaError("command", "command_failed", message, options);
+  }
+
+  /** The device explicitly rejected an action. Keep the existing public command code. */
+  static actionRejected(message: string): TeaError {
+    return new TeaError("action_rejected", "command_failed", message);
   }
 
   static unreachable(message: string, options?: ErrorOptions): TeaError {

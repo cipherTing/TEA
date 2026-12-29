@@ -665,7 +665,7 @@ describe("IosSimulatorProvider helpers and provider", () => {
     await expect(mismatchProvider.prepare("UDID-BBB")).rejects.toMatchObject({
       code: "helper_setup_required",
       message: expect.stringMatching(
-        /version mismatch[\s\S]*0\.1\.3[\s\S]*setup-helper\.mjs --platform ios-simulator --device UDID-BBB/,
+        /version mismatch[\s\S]*0\.1\.3[\s\S]*setup --platform ios-simulator --device UDID-BBB/,
       ),
     });
     expect(mismatchHarness.execCalls.some((c) => c.file === "bash" && c.args[0]?.endsWith("build-simulator.sh"))).toBe(false);
@@ -678,7 +678,7 @@ describe("IosSimulatorProvider helpers and provider", () => {
     const uninstalledProvider = new IosSimulatorProvider(uninstalledHarness.deps);
     await expect(uninstalledProvider.prepare("UDID-BBB")).rejects.toMatchObject({
       code: "helper_setup_required",
-      message: expect.stringMatching(/not installed[\s\S]*setup-helper\.mjs --platform ios-simulator --device UDID-BBB/),
+      message: expect.stringMatching(/not installed[\s\S]*setup --platform ios-simulator --device UDID-BBB/),
     });
 
     // Installed matching runner -> cleans stale runner, launches directly via simctl spawn (zero xcodebuild/reinstall/foreground activation), and waits for /ping

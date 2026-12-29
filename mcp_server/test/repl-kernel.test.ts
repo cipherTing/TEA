@@ -19,6 +19,7 @@ import {
 import type { JevService } from "../src/jev/service.js";
 import { extractExpandedWindows, sanitizeTraceValue } from "../src/kernel.js";
 import type { AppInfo } from "../src/reply.js";
+import { ReplWorkerClient } from "../src/repl/worker-client.js";
 import { TeaServer } from "../src/server.js";
 import { SessionManager } from "../src/session.js";
 import { createDirectToolHandlers, connectInMemoryMcpClient } from "./helpers/tea-tools.js";
@@ -386,22 +387,127 @@ function createMockJev(visionCalls: string[]) {
   } as unknown as JevService;
 }
 
-function createValidMapWorkspace(tmp: string): void {
-  const proj = path.join(tmp, "projects/demo-android");
-  fs.mkdirSync(path.join(proj, "pages"), { recursive: true });
-  fs.mkdirSync(path.join(proj, "screenshots"), { recursive: true });
-  fs.writeFileSync(path.join(proj, "screenshots/home.png"), "png");
-  fs.writeFileSync(
-    path.join(proj, "index.md"),
-    "---\nname: Demo\napp_id: com.demo\n---\n# Demo\n- [[pages/主页]]\n",
-  );
-  fs.writeFileSync(
-    path.join(proj, "pages/主页.md"),
-    "---\nupdated_at: 2026-11-30\nsource_run: runs/2026-11-30-a3f27c91bd\n---\n# 主页\n## Reference Screenshots\n![[screenshots/home.png]]\n## UI Layout\n<div>home</div>\n## Capabilities\n- f\n## Navigation\n- None\n",
-  );
-}
-
 describe("TeaKernel & isolated persistent REPL runtime", () => {
+  it("keeps script and action failures in the body with their original inspect images and trace", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-run-failures-"));
+    const h = createMockHarness();
+    const server = new TeaServer({ sessions: new SessionManager(() => h.provider) });
+    const conn = await connectInMemoryMcpClient(server);
+    const run = (code: string) => conn.client.callTool({
+      name: "tea_run_code", arguments: { description: "Check execution status", code },
+    });
+    try {
+      const missing = await run("await tea.uiTree()");
+      expect(missing.isError).toBe(true);
+      expect(textOf(missing)).toContain("[session_missing]");
+      const pre = await conn.client.callTool({
+        name: "preflight",
+        arguments: { platform: "android", workspace_root: tmp, goal: "Verify failure evidence" },
+      });
+      expect(pre.isError, textOf(pre)).not.toBe(true);
+      const { runDir } = server.sessions.requireActive();
+      const syntax = await run("const broken = ;");
+      expect(syntax.isError).toBe(false);
+      expect(textOf(syntax)).toMatch(/^status: error .*\nerror: Syntax error/);
+      const shot = await makePngBytes(h.shotShade);
+      vi.spyOn(h.provider, "perform").mockRejectedValueOnce(
+        DeviceError.failure("no_focus", "Field lost focus"),
+      );
+      vi.spyOn(h.provider, "openUrl").mockRejectedValueOnce(DeviceError.actionRejected("refused"));
+      const cases = [
+        ["throw new TypeError('script failed')", "TypeError: script failed"],
+        ["throw {code:'device_unreachable', origin:'host', message:'user code'}", "[device_unreachable] user code"],
+        ["await tea.typeText('sample')", "[no_focus]"],
+        ["await tea.openUrl('demo://missing')", "[command_failed]"],
+        ["await tea.pressKey('not_a_key')", "[invalid_argument]"],
+      ] as const;
+      for (const [code, expected] of cases) {
+        const res = await run(`inspect(await tea.screenshot()); ${code}`);
+        expect(res.isError, textOf(res)).toBe(false);
+        expect(textOf(res)).toMatch(/^status: error .*\nerror: /);
+        expect(textOf(res)).toContain(expected);
+        expect(textOf(res)).toContain("timeline:");
+        expect(res.content.filter(b => b.type === "image")).toEqual([
+          { type: "image", mimeType: "image/png", data: shot.toString("base64") },
+        ]);
+      }
+      const ends = fs.readFileSync(runDir.tracePath(), "utf8").trim().split("\n")
+        .map(line => JSON.parse(line)).filter(row => row.type === "run_code_end");
+      expect(ends).toHaveLength(cases.length + 1);
+      expect(ends[0]).toMatchObject({ ok: false, error: expect.stringContaining("Syntax error") });
+      for (const [i, [, message]] of cases.entries()) {
+        expect(ends[i + 1]).toMatchObject({
+          ok: false,
+          error: expect.stringContaining(message),
+          inspected_images: [`shots/${String(i + 1).padStart(4, "0")}-screenshot.png`],
+        });
+      }
+    } finally {
+      await conn.close();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("classifies the original RPC failure even after a script edits or replaces the error", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-run-origin-"));
+    const h = createMockHarness();
+    const server = new TeaServer({ sessions: new SessionManager(() => h.provider) });
+    const tools = createDirectToolHandlers(server);
+    const run = (code: string) => tools.get("tea_run_code")!({ description: "Check origin", code });
+    try {
+      await tools.get("preflight")!({ platform: "android", workspace_root: tmp, goal: "Classify failures" });
+      const open = vi.spyOn(h.provider, "openUrl");
+      const call = "await tea.openUrl('demo://missing')";
+      for (const code of [
+        "device_unreachable", "device_locked", "authentication_failed", "helper_setup_required",
+        "command_failed", "screenshot_failed", "vision_error", "timeout", "internal",
+      ] as const) {
+        open.mockRejectedValueOnce(DeviceError.failure(code, "refused"));
+        const res = await run(call);
+        expect(res.isError, code).toBe(true);
+        expect(textOf(res)).toMatch(/^status: error .*\nerror: /);
+        expect(textOf(res)).toContain(`[${code}]`);
+      }
+      const key = vi.spyOn(h.provider, "pressKey");
+      key.mockRejectedValueOnce(DeviceError.failure("key_failed", "key rejected"));
+      const keyRejected = await run("await tea.pressKey('back')");
+      expect(keyRejected.isError).toBe(false);
+      expect(textOf(keyRejected)).toContain("error: [key_failed]");
+      key.mockRejectedValueOnce(new DeviceError("command", "key_failed", "key rejected"));
+      const keyTransport = await run("await tea.pressKey('back')");
+      expect(keyTransport.isError).toBe(true);
+      expect(textOf(keyTransport)).toContain("error: [key_failed]");
+      open.mockRejectedValueOnce(DeviceError.command("refused"));
+      const rethrown = await run(`try {${call}} catch(e) { e.code='no_focus'; e.origin='script'; throw e; }`);
+      expect(rethrown.isError).toBe(true);
+      expect(textOf(rethrown)).toContain("[command_failed]");
+      open.mockRejectedValueOnce(DeviceError.unreachable("offline"));
+      const replaced = await run(`try {${call}} catch(e) { throw { ...e, code:'timeout', origin:'rpc', message:'new error' }; }`);
+      expect(replaced.isError).toBe(false);
+      expect(textOf(replaced)).toContain("error: [timeout] new error");
+      const recovered = await run("inspect('still running')");
+      expect(recovered.isError).toBe(false);
+      expect(textOf(recovered)).toMatch(/^status: ok /);
+    } finally {
+      await server.dispose();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps a worker startup failure at the tool layer even if its code matches an action", async () => {
+    const server = new TeaServer();
+    const start = vi.spyOn(ReplWorkerClient.prototype, "ensureWorker")
+      .mockRejectedValueOnce(Object.assign(new Error("startup failed"), { code: "no_focus" }));
+    try {
+      const result = await server.repl.runCode({ description: "Startup failure", code: "inspect(1)" });
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toMatch(/^status: error .*\nerror: \[no_focus\] startup failed/);
+    } finally {
+      start.mockRestore();
+      await server.dispose();
+    }
+  });
+
   it("persists bindings across calls, allows const redeclaration, isolates secrets, and retains progress on errors", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-repl-persist-"));
     const prevSecret = process.env.JEV_API_KEY;
@@ -413,8 +519,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
     const tools = createDirectToolHandlers(server);
 
     try {
-      // Offline before preflight: map + capabilities work
-      createValidMapWorkspace(tmp);
+      // Capabilities are available before preflight.
       const r0 = await tools.get("tea_run_code")!({
         description: "Set offline var and check capabilities",
         code: `
@@ -487,7 +592,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
           throw new Error("mid-script-failure");
         `,
       });
-      expect(r2.isError).toBe(true);
+      expect(r2.isError).toBe(false);
       const r2Text = textOf(r2);
       expect(r2Text).toContain("mid-script-failure");
       expect(r2Text).toContain("before-throw true");
@@ -545,14 +650,14 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
         description: "Reject enum",
         code: `enum Color { Red }`,
       });
-      expect(badEnum.isError).toBe(true);
+      expect(badEnum.isError).toBe(false);
       expect((badEnum.content[0] as { text: string }).text).toContain("enum");
 
       const badRet = await tools.get("tea_run_code")!({
         description: "Reject top level return",
         code: `if (true) return;`,
       });
-      expect(badRet.isError).toBe(true);
+      expect(badRet.isError).toBe(false);
       expect((badRet.content[0] as { text: string }).text).toContain("top-level return");
     } finally {
       await server.dispose();
@@ -934,6 +1039,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(remText).not.toContain("[error]");
       expect(remText).toContain("<system-reminder>");
       expect(remText).toContain("Crash detected");
+      expect(remText.split("<system-reminder>")[1]).toContain("Never silently restart the app to hide it.");
       expect(remText).not.toContain("On-screen keyboard is currently visible");
       expect(remText).not.toContain("console.*");
       expect(remText).not.toContain("ui_unsettled");
@@ -967,9 +1073,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(postTimeout.isError).toBe(false);
       expect(textOf(postTimeout)).toContain("inspect               undefined");
 
-      // 6. Exercise tool/transpile/wait/map trace events and verify decoupled landing closes session cleanly
-      // without invoking check_archive.py (even when result.md is not written yet), retains trace/shots/logs, and resets REPL
-      createValidMapWorkspace(tmp);
+      // 6. Landing preserves run evidence and resets the REPL.
       const mainRunAbs = path.join(tmp, mainRunRel);
       const mainRunId = path.posix.basename(mainRunRel);
       const preMainText = textOf(preMain);
@@ -985,7 +1089,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
         description: "Trigger transpile error for trace verification",
         code: `import x from "y";`,
       });
-      expect(transpileErr.isError).toBe(true);
+      expect(transpileErr.isError).toBe(false);
 
       harness.findResults = [
         JSON.stringify({
@@ -997,7 +1101,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       harness.findIdx = 0;
 
       const fullTraceBatch = await tools.get("tea_run_code")!({
-        description: "Exercise remaining action, observe, vision, and map methods",
+        description: "Exercise remaining action, observe, and vision methods",
         code: `
           const beforeLanding = "cleared-on-landing";
           await tea.getCapabilities();
@@ -1009,9 +1113,6 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
           const traceShot = await tea.screenshot();
           await tea.fastFindByImage(traceShot, "Search icon");
           await new Promise<void>((r) => setTimeout(r, 10));
-          await tea.map.overview({ workspaceRoot: ${JSON.stringify(tmp)} });
-          await tea.map.inspect({ workspaceRoot: ${JSON.stringify(tmp)}, node: "pages/主页" });
-          await tea.map.route({ workspaceRoot: ${JSON.stringify(tmp)}, from: "pages/主页", to: "pages/主页" });
           inspect("all-categories-done", beforeLanding);
         `,
       });
@@ -1020,9 +1121,6 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       // Excluded calls do not clutter timeline; device calls do
       expect(fullTraceText).not.toContain("getCapabilities");
       expect(fullTraceText).not.toContain("listApps");
-      expect(fullTraceText).not.toContain("map.overview");
-      expect(fullTraceText).not.toContain("map.inspect");
-      expect(fullTraceText).not.toContain("map.route");
       expect(fullTraceText).toContain("fastFindByImage");
 
       const okLand = await tools.get("landing")!({
@@ -1046,8 +1144,11 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(landText).toContain(`trees_dir: ${mainRunRel}/trees`);
       expect(landText).toContain(`logs_dir: ${mainRunRel}/logs`);
       expect(landText).toContain("<system-reminder>");
-      expect(landText).toContain("TEA Skill");
-      expect(landText).toContain(`${mainRunRel}/result.md is not present yet`);
+      const closing = landText.slice(landText.indexOf("<system-reminder>"));
+      for (const entry of ["trace.jsonl", "shots/", "trees/", "logs/"]) {
+        expect(closing).toContain(`${mainRunRel}/${entry}`);
+      }
+      expect(landText).not.toMatch(/TEA Skill|result\.md|App Map/);
       expect(landText).not.toContain("check_archive.py");
 
       // Verify run directory retention after landing (no tmp/ folder, trace.jsonl + shots/ + trees/ + logs/ preserved)
@@ -1074,7 +1175,6 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
         "action",
         "observe",
         "vision",
-        "map",
         "event",
         "run_code_end",
         "tool",
@@ -1505,9 +1605,6 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
             ["pressKey_bad", () => tea.pressKey("invalid_key" as any)],
             ["fastFind_snake", () => tea.fastFindByImage(shot, "btn", { min_presence_probability: 0.8 } as any)],
             ["fastFind_unknown", () => tea.fastFindByImage({ shot, target: "btn", badKey: 1 } as any)],
-            ["map_overview_snake", () => tea.map.overview({ workspace_root: ${JSON.stringify(tmp)} } as any)],
-            ["map_inspect_snake", () => tea.map.inspect({ edge_types: ["nav"] } as any)],
-            ["map_route_snake", () => tea.map.route({ from: "a", to: "b", max_hops: 3 } as any)],
           ];
           const results: Record<string, { code: string; hasUnrecognized: boolean }> = {};
           for (const [name, fn] of cases) {
@@ -1544,9 +1641,6 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
         "swipe_unknown",
         "fastFind_snake",
         "fastFind_unknown",
-        "map_overview_snake",
-        "map_inspect_snake",
-        "map_route_snake",
       ]) {
         expect(results[unknownCase]?.hasUnrecognized, `expected Unrecognized option(s) hint for ${unknownCase}`).toBe(true);
       }
@@ -2060,7 +2154,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
         description: "Reject an unsupported wait",
         code: 'await tea.waitForPage("Main", {timeoutMs: 600000})',
       });
-      expect(result.isError).toBe(true);
+      expect(result.isError).toBe(false);
       expect(textOf(result)).toMatch(/\[invalid_argument\] op=waitForPage .*only supported on Android/);
       expect(textOf(result)).toContain("tea.waitFor(select, opts)");
       expect(textOf(result)).toContain("tea.isAccessibilityReady()");
@@ -2203,10 +2297,14 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
     try {
       await tools.get("preflight")!({platform:"android",workspace_root:tmp,goal:"Check wait abort"});
       const session = server.sessions.requireActive();
-      for (const [selector, timeout_ms] of [['throw Error("stop selector")',3000],["while(true) {}",900]] as const) {
+      for (const [selector, timeout_ms, isToolError] of [
+        ['throw Error("stop selector")', 3000, false],
+        ["while(true) {}", 900, true],
+      ] as const) {
         const res = await tools.get("tea_run_code")!({description:"Abort after receiving a sample",timeout_ms,
           code:`await tea.click([1,2]); await tea.waitFor(s=>{${selector}},{timeoutMs:5000})`});
-        expect(res.isError).toBe(true);
+        expect(res.isError).toBe(isToolError);
+        expect(textOf(res)).toMatch(/^status: error /);
         expect(textOf(res).match(/waitFor\s+error/g)).toHaveLength(1);
         expect(session.treeReads.active).toBeNull();
       }
@@ -2526,15 +2624,6 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       const refTool = listed.tools.find((t) => t.name === "tea_get_api_reference");
       expect(refTool?.description).toContain("runtime API reference");
 
-      // Offline map.overview error must guide camelCase workspaceRoot (never workspace_root)
-      const missingWsRes = await tools.get("tea_run_code")!({
-        description: "Verify offline map.overview error suggests camelCase workspaceRoot",
-        code: `await tea.map.overview();`,
-      });
-      expect(missingWsRes.isError).toBe(true);
-      expect(textOf(missingWsRes)).toContain("workspaceRoot");
-      expect(textOf(missingWsRes)).not.toContain("workspace_root");
-
       const pre = await tools.get("preflight")!({
         platform: "android",
         goal: "Verify tea.waitTransient matched/timedOut branching and validation",
@@ -2808,6 +2897,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(actOut).toContain("anr                   ");
       expect(actOut).toContain("<system-reminder>");
       expect(actOut).toContain("ANR detected during run:");
+      expect(actOut.split("<system-reminder>")[1]).toContain("Never silently restart the app to hide it.");
 
       // 1b. Watchdog event triggers watchdog log + timeline + reminder without altering ANR text
       harness.pendingWatchdogs.push({
@@ -2829,9 +2919,10 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(wdOut).toContain("watchdog-0001.log");
       expect(wdOut).toContain("<system-reminder>");
       expect(wdOut).toContain("Watchdog termination detected during run:");
+      expect(wdOut.split("<system-reminder>")[1]).toContain("Never silently restart the app to hide it.");
       expect(wdOut).not.toContain("ANR detected during run:");
 
-      // 2. All 5 observation method error lines in timeline + excluded map.overview error omits timeline
+      // 2. All 5 observation method error lines in timeline + excluded listApps error omits timeline
       harness.failNextTree = true;
       harness.failNextShot = true;
       harness.failNextWaitTransient = true;
@@ -2874,10 +2965,10 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(textOf(zeroFindRes)).toContain('"swipeErrCode":"element_not_found"');
 
       const excludedErrRes = await tools.get("tea_run_code")!({
-        description: "Failing excluded map.overview omits timeline",
-        code: `await tea.map.overview({ badKey: 1 } as never);`,
+        description: "Failing excluded listApps omits timeline",
+        code: `await tea.listApps({ badKey: 1 } as never);`,
       });
-      expect(excludedErrRes.isError).toBe(true);
+      expect(excludedErrRes.isError).toBe(false);
       const excludedErrText = textOf(excludedErrRes);
       expect(excludedErrText).toMatch(/^status: error \(\d+\.\ds\)\nerror: /);
       expect(excludedErrText).not.toContain("timeline:");
@@ -2887,21 +2978,21 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
         description: "ReferenceError preserves error name",
         code: `inspect((undeclaredVarForTest as unknown));`,
       });
-      expect(refErrRes.isError).toBe(true);
+      expect(refErrRes.isError).toBe(false);
       expect(textOf(refErrRes)).toMatch(/^status: error \(\d+\.\ds\)\nerror: ReferenceError:/);
 
       const emptyTypeErrRes = await tools.get("tea_run_code")!({
         description: "Empty-message TypeError preserves TypeError name",
         code: `throw new TypeError();`,
       });
-      expect(emptyTypeErrRes.isError).toBe(true);
+      expect(emptyTypeErrRes.isError).toBe(false);
       expect(textOf(emptyTypeErrRes)).toMatch(/^status: error \(\d+\.\ds\)\nerror: TypeError$/);
 
       const transpileErrRes = await tools.get("tea_run_code")!({
         description: "Transpile error follows unified status/error format",
         code: `return 123;`,
       });
-      expect(transpileErrRes.isError).toBe(true);
+      expect(transpileErrRes.isError).toBe(false);
       const transpileText = textOf(transpileErrRes);
       expect(transpileText).toMatch(/^status: error \(\d+\.\ds\)\nerror: /);
       expect(transpileText).not.toContain("timeline:");
@@ -3420,14 +3511,14 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
         description: "Throw Object.create(null) without crashing worker",
         code: `throw Object.create(null);`,
       });
-      expect(nullProtoThrow.isError).toBe(true);
+      expect(nullProtoThrow.isError).toBe(false);
       expect(textOf(nullProtoThrow)).not.toContain("REPL worker exited");
 
       const symThrow = await tools.get("tea_run_code")!({
         description: "Throw Symbol without crashing worker",
         code: `throw Symbol("boom");`,
       });
-      expect(symThrow.isError).toBe(true);
+      expect(symThrow.isError).toBe(false);
       expect(textOf(symThrow)).toContain("Symbol(boom)");
       expect(textOf(symThrow)).not.toContain("REPL worker exited");
 
@@ -3447,7 +3538,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
         description: "Verify swipe within missing formats errorDetail without fastFindByImage",
         code: `await tea.swipe({ direction: "up", within: "@miss01" });`,
       });
-      expect(swipeWithinMissing.isError).toBe(true);
+      expect(swipeWithinMissing.isError).toBe(false);
       const withinErrText = textOf(swipeWithinMissing);
       expect(withinErrText).toContain("[element_not_found] op=swipe");
       expect(withinErrText).toContain("next:");
@@ -3796,11 +3887,11 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
         expect("page" in row, `iOS trace row for ${String(row.op)} must omit page`).toBe(false);
       }
 
-      // Landing closing reminder must guide result.md to record OS family `platform=ios` and report `device:`
+      // Landing reports the device and evidence without prescribing a report format.
       const landRes = await tools.get("landing")!({ reason: "completed", note: "done" });
       expect(landRes.isError).not.toBe(true);
       expect(textOf(landRes)).toContain("device: IOS-SIM-1");
-      expect(textOf(landRes)).toContain("platform=ios");
+      expect(textOf(landRes)).toContain("Evidence preserved in runs/");
     } finally {
       await server.dispose();
       fs.rmSync(tmp, { recursive: true, force: true });
@@ -5099,7 +5190,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
         description: "Verify stale_element error propagation",
         code: `await diamonds!.click();`,
       });
-      expect(staleRes.isError).toBe(true);
+      expect(staleRes.isError).toBe(false);
       const staleOut = textOf(staleRes);
       expect(staleOut).toContain("[stale_element] op=click | target=@7k2mpq");
       expect(staleOut).toContain("tea.uiTree()");
@@ -5153,7 +5244,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
         description: "Verify stale_element on swipe within ref",
         code: `await tea.swipe({ direction: "left", within: "@9b4x2m" });`,
       });
-      expect(staleSwipeRes.isError).toBe(true);
+      expect(staleSwipeRes.isError).toBe(false);
       const staleSwipeOut = textOf(staleSwipeRes);
       expect(staleSwipeOut).toContain("[stale_element] op=swipe | target=@9b4x2m");
       expect(staleSwipeOut).toMatch(/>>> swipe\(left, within="@9b4x2m"\)\s+error stale_element \d+\.\ds/);
@@ -5302,7 +5393,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
         description: "Verify long error verbatim in trace",
         code: `await (await tea.uiTree()).byRef("@welc01").click();`,
       });
-      expect(run2.isError).toBe(true);
+      expect(run2.isError).toBe(false);
 
       // 3. Passive buffered event (>300 chars) drained on pure-JS turn
       harness.pendingBufferedEvents.push({

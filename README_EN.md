@@ -7,6 +7,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/cipherTing/TEA/releases"><img src="https://img.shields.io/badge/TEA-v0.2.0-2563EB?style=flat-square" alt="TEA v0.2.0" /></a>
   <img src="https://img.shields.io/badge/Node.js-%3E%3D22-2E2B27?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js >= 22" />
   <img src="https://img.shields.io/badge/MCP_SDK-v2-2E2B27?style=flat-square" alt="MCP SDK v2" />
   <img src="https://img.shields.io/badge/Android-Ready-24B463?style=flat-square&logo=android&logoColor=white" alt="Android Ready" />
@@ -16,14 +17,16 @@
 
 <p align="center">
   <a href="#why-tea-is-fast">Why It's Fast</a> ·
-  <a href="#how-tea-works">How It Works</a> ·
-  <a href="#app-archiving">App Archiving</a> ·
-  <a href="#platform-support">Platform Support</a> ·
   <a href="#quick-start">Quick Start</a> ·
+  <a href="#optional-qa-workflow--app-archiving">QA &amp; Archiving</a> ·
+  <a href="#platform-support">Platform Support</a> ·
   <a href="#workspace-and-reference">Workspace &amp; Reference</a>
 </p>
 
-**TEA (Test Engineer Anything)** is a **mobile AI testing MCP** for Android and iOS that lets Claude Code, Cursor, Codex, Antigravity, VS Code, and OpenCode break out of slow tap-screenshot-wait loops — executing multi-step flows and assertions in a single batched script turn, aligning on a test plan upfront, delivering evidence-backed reports, and archiving every verified screen into a reusable **App Map**.
+**TEA (Test Engineer Anything)** is a **standalone** mobile AI testing MCP for Android and iOS. It frees Claude Code, Cursor, Codex, Antigravity, VS Code, and OpenCode from slow tap-screenshot-wait loops — run multi-step flows, waits, assertions, and evidence capture inside a single batched script turn.
+
+- **Use `tea-mcp` on its own**: Zero extra dependencies to drive devices, execute batched scripts, and preserve full `runs/` evidence.
+- **Layer Skills when you need them (optional)**: Add `tea` for a guided QA collaboration workflow and structured reports; add `tea-archive` to query, maintain, and validate reusable App Archives offline.
 
 ---
 
@@ -41,7 +44,7 @@
 <tr>
 <td width="52%" valign="top">
 
-**1. Open a product from the current list and verify its detail heading**
+**1. Open a product from the list and verify its detail heading**
 
 ```ts
 const snap = await tea.uiTree();
@@ -82,76 +85,33 @@ timeline:
 
 ---
 
-## How TEA Works
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/workflow-en-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/workflow-en-light.svg" />
-    <img src="docs/assets/workflow-en-light.svg" alt="How TEA Works: Task, Recall Archive, Confirm Plan, Batch Execute, Report & Archive" width="100%" />
-  </picture>
-</p>
-
-- **Recall first, align once upfront**: Before touching any device, TEA checks existing App Archives, domain contracts, and `credentials.yaml`, then aligns scope, accounts, preconditions, and off-limits actions in a single upfront round.
-- **Run autonomously end-to-end**: Once confirmed, execution runs cleanly without constant pop-up interruptions; on irreversible blockers or crashes, TEA preserves factual evidence and continues remaining testable items or closes cleanly.
-- **Evidence-first delivery &amp; incremental archiving**: Timelines, screenshots, UI trees, and crash logs stay preserved in `runs/`, verified pages and constraints sync into the App Archive, and newly discovered domain terms or rule conflicts are batched once at delivery for sign-off.
-
----
-
-## App Archiving
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/archive-en-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/archive-en-light.svg" />
-    <img src="docs/assets/archive-en-light.svg" alt="App Archiving (App Map): Markdown Wikilink graph, spatial wireframes, and reuse loop" width="100%" />
-  </picture>
-</p>
-
-Every App Archive is stored as plain Markdown and Wikilinks that open directly in Obsidian's graph view with zero vendor lock-in. Screen routing (`pages/`), attached local feature panels (`features/`), and the lazily-created domain contract layer (`domain/`) stay cleanly separated; each page carries a renderable HTML spatial wireframe, verified anchors, optional `## Interaction Constraints`, and an unexplored frontier, isolated from single-run records (`runs/`).
-
-> [!TIP]
-> **First-Run Note**: When testing an unfamiliar app, screen, or feature for the first time, the Agent has no prior App Archive yet and may spend a few extra turns exploring UI layouts and navigation paths. Once the run finishes, TEA automatically summarizes and archives verified screens, routes, and interaction constraints so subsequent runs reuse that archive and execute significantly faster.
-
----
-
-## Platform Support
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/platforms-en-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/platforms-en-light.svg" />
-    <img src="docs/assets/platforms-en-light.svg" alt="TEA Platform Support: Android Ready, iOS Ready (Simulator only for now)" width="100%" />
-  </picture>
-</p>
-
----
-
 ## Quick Start
+
+### Core: `tea-mcp` alone (ready to test apps)
 
 **Prerequisites**:
 
-- **Common**: Node.js `>= 22` (optional: Python 3 for App Archive format validation)
-- **Android**: `adb` (Android Platform Tools); a physical Android device with USB Debugging enabled, or a running Android emulator (no JDK or full Android SDK required)
-- **iOS** *(Simulator only for now)*: macOS + Xcode &amp; iOS Simulator runtime, with a simulator running *(iOS physical device support is in development)*
+- **Node.js** `>= 22` *(no Python required)*
+- **Android**: `adb` (Android Platform Tools); a physical device with USB Debugging enabled, or a running emulator *(no JDK or full Android SDK required)*
+- **iOS** *(Simulator only for now)*: macOS + Xcode &amp; iOS Simulator runtime, with a simulator booted *(physical device support is in development)*
 
 > [!NOTE]
-> Both Android and iOS Simulator on-device helpers are bundled directly inside the `tea-mcp` package — the Agent extracts and installs them automatically on first run with no manual app installation, source checkout, external download, or extra background service required.
+> `tea-mcp` bundles the Android and iOS Simulator helpers. On first run or upgrade, if `preflight` returns `helper_setup_required`, run the built-in `setup` command — e.g. `npx -y tea-mcp@0.2.0 setup --platform android` (or `--platform ios-simulator`; add `--device <id>` when multiple devices are connected) — then retry `preflight`.
 
-**1. Register the MCP server** (Cursor / Antigravity / standard MCP clients):
+**Register the MCP server** (Cursor / Antigravity / standard MCP clients):
 
 ```json
 {
   "mcpServers": {
     "tea": {
       "command": "npx",
-      "args": ["-y", "tea-mcp@0.1.5"]
+      "args": ["-y", "tea-mcp@0.2.0"]
     }
   }
 }
 ```
 
-When testing **Android**, if your MCP client does not auto-detect `adb` from `PATH` or default SDK paths (or you want to specify a path explicitly), add `"env"` under `"tea"`. To enable sub-second visual locate (`tea.fastFindByImage`), add the 4 optional `JEV_*` keys as well:
+When testing **Android**, if your client does not detect `adb` automatically (or you want to set a path explicitly), add `"env"` under `"tea"`. To enable visual locate (`tea.fastFindByImage`), add the 4 optional `JEV_*` keys too:
 
 ```json
 "env": {
@@ -172,19 +132,19 @@ When testing **Android**, if your MCP client does not auto-detect `adb` from `PA
 
 - **Claude Code**:
   ```bash
-  claude mcp add tea -- npx -y tea-mcp@0.1.5
+  claude mcp add tea -- npx -y tea-mcp@0.2.0
   ```
-  *(Place `-e` flags before `--`: for explicit Android `adb`, run `claude mcp add tea -e TEA_ADB=/path/to/adb -- npx -y tea-mcp@0.1.5`; for optional visual locate, also pass `-e JEV_PROVIDER=typesafe -e JEV_API_KEY=your-api-key -e JEV_BASE_URL=https://api.typesafe.ai -e JEV_MODEL=jev-latest` before `--`)*
+  *(Place `-e` flags before `--`: for explicit Android `adb`, run `claude mcp add tea -e TEA_ADB=/path/to/adb -- npx -y tea-mcp@0.2.0`; for optional visual locate, also pass `-e JEV_PROVIDER=typesafe -e JEV_API_KEY=your-api-key -e JEV_BASE_URL=https://api.typesafe.ai -e JEV_MODEL=jev-latest` before `--`)*
 - **VS Code**:
   ```bash
-  code --add-mcp '{"name":"tea","command":"npx","args":["-y","tea-mcp@0.1.5"]}'
+  code --add-mcp '{"name":"tea","command":"npx","args":["-y","tea-mcp@0.2.0"]}'
   ```
   *(Android with explicit `adb`: add `"env":{"TEA_ADB":"/path/to/adb"}` to the JSON object)*
 - **Codex CLI** (`~/.codex/config.toml`):
   ```toml
   [mcp_servers.tea]
   command = "npx"
-  args = ["-y", "tea-mcp@0.1.5"]
+  args = ["-y", "tea-mcp@0.2.0"]
 
   # Optional environment variables:
   # [mcp_servers.tea.env]
@@ -200,7 +160,7 @@ When testing **Android**, if your MCP client does not auto-detect `adb` from `PA
     "mcp": {
       "tea": {
         "type": "local",
-        "command": ["npx", "-y", "tea-mcp@0.1.5"]
+        "command": ["npx", "-y", "tea-mcp@0.2.0"]
       }
     }
   }
@@ -209,28 +169,91 @@ When testing **Android**, if your MCP client does not auto-detect `adb` from `PA
 
 </details>
 
-**2. Install the matching companion skills** (upfront alignment, autonomous execution, evidence reports &amp; App Archive maintenance):
-
-Download the matching `tea-skills-v0.1.5.zip` from [GitHub Releases](https://github.com/cipherTing/TEA/releases) and extract it into your agent's skills directory (for example `~/.claude/skills/`):
-
-```bash
-unzip tea-skills-v0.1.5.zip -d ~/.claude/skills/
-```
-
-**3. Try your first prompt** (with an Android device/emulator connected via `adb`, or an iOS Simulator running):
+**Try your first prompt**:
 
 - **Android**:
   ```text
   Test the Settings app on my Android device: open "About phone" and verify that device information loads properly.
   ```
-- **iOS**:
+- **iOS Simulator**:
   ```text
   Test the Settings app on my iOS Simulator: open "General -> About" and verify that device information loads properly.
   ```
-- **Audit an existing archive**:
-  ```text
-  Audit and organize the App Archive in this workspace: fix misplaced routes, reconcile domain terms & rules, and run validation.
-  ```
+
+### Optional: Companion Skills
+
+Both skills are **decoupled and optional** — `tea-mcp` runs cleanly with neither installed:
+
+- **`tea`** — Lightweight QA collaboration guide: upfront scope &amp; risk alignment, baseline/neighbor checks, and structured `result.md` reports.
+- **`tea-archive`** — App Archive toolkit: zero-dependency Python 3.9+ CLI to query, maintain, and validate `projects/` knowledge graphs offline (no device or MCP server needed).
+
+Download the matching `tea-skills-v0.2.0.zip` from [GitHub Releases](https://github.com/cipherTing/TEA/releases) and extract it into your agent's skills directory (for example `~/.claude/skills/`):
+
+```bash
+unzip tea-skills-v0.2.0.zip -d ~/.claude/skills/
+```
+
+Query existing archives offline from your test workspace (Python 3.9+ stdlib only):
+
+```bash
+python3 ~/.claude/skills/tea-archive/scripts/check_archive.py --overview
+# Search nodes: --inspect --query Settings
+# Plan a route: --route --from Home --to Settings
+# Multiple projects: --project <directory-name>
+```
+
+Or ask your agent to tidy an archive:
+
+```text
+Audit and organize the App Archive in this workspace: fix misplaced routes, reconcile domain terms & rules, and run validation.
+```
+
+---
+
+## Optional: QA Workflow & App Archiving
+
+*The loop below kicks in when you install the optional `tea` and `tea-archive` skills.*
+
+### QA Collaboration Workflow (`tea`)
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/workflow-en-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/workflow-en-light.svg" />
+    <img src="docs/assets/workflow-en-light.svg" alt="TEA Collaboration Workflow: Task, Recall Archive, Confirm Plan, Batch Execute, Report & Archive" width="100%" />
+  </picture>
+</p>
+
+- **Recall first, align once upfront**: Before touching a device, TEA reads existing App Archives, domain rules, and `credentials.yaml`, then confirms scope, accounts, preconditions, and off-limits actions in a single round.
+- **Stay steady with minimal interruptions**: Keeps baselines and checks neighboring controls; on hard blockers or crashes, preserves evidence and finishes remaining testable items or closes cleanly.
+- **Evidence-backed reports &amp; batched sign-off**: Writes `result.md` strictly from `runs/` facts, hands verified updates to `tea-archive`, and batches any new domain terms or rule conflicts at delivery.
+
+### App Archiving (`tea-archive`)
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/archive-en-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/archive-en-light.svg" />
+    <img src="docs/assets/archive-en-light.svg" alt="App Archiving (App Map): Markdown Wikilink graph, spatial wireframes, and reuse loop" width="100%" />
+  </picture>
+</p>
+
+Every App Archive is plain Markdown and Wikilinks that open directly in Obsidian's graph view with zero vendor lock-in. Route trees (`pages/`), attached local panels (`features/`), and the lazily-created domain layer (`domain/`) stay cleanly separated; each page carries an HTML spatial wireframe, verified anchors, optional `## Interaction Constraints`, and an unexplored frontier, isolated from single-run records (`runs/`).
+
+> [!TIP]
+> **First-Run Note**: On an unfamiliar app or screen without an archive yet, the agent spends a few extra turns exploring layout and entry paths. Once the run completes, verified screens, routes, and gotchas are saved to the archive so future runs reuse them and finish much faster.
+
+---
+
+## Platform Support
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/platforms-en-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/platforms-en-light.svg" />
+    <img src="docs/assets/platforms-en-light.svg" alt="TEA Platform Support: Android Ready, iOS Ready (Simulator only for now)" width="100%" />
+  </picture>
+</p>
 
 ---
 
@@ -240,27 +263,30 @@ unzip tea-skills-v0.1.5.zip -d ~/.claude/skills/
 <tr>
 <td width="50%" valign="top">
 
-**`runs/<run_id>/`** — *Per-run facts &amp; evidence*
-- `trace.jsonl` — complete action, throttle &amp; device event log
-- `shots/` &amp; `trees/` — raw screenshots &amp; UI tree snapshots
-- `logs/` — Crash / ANR / Watchdog diagnostic logs
-- `result.md` — structured test report with YAML metadata
+**`runs/<run_id>/`** — *Per-run evidence*
+- Automatically recorded by **`tea-mcp`**:
+  - `trace.jsonl` — action, throttle &amp; device event log
+  - `shots/` &amp; `trees/` — raw screenshots &amp; UI tree snapshots
+  - `logs/` — Crash / ANR / Watchdog diagnostic logs
+- Written when using the **`tea` skill**:
+  - `result.md` — structured test report with YAML metadata
 
 </td>
 <td width="50%" valign="top">
 
-**`projects/<app>-<platform>/`** — *Reusable App Archive (OS family suffix `-android` / `-ios`)*
-- `index.md` — app identity, real launch entry points &amp; optional `## Global Interaction Constraints`
-- `domain/` — lazily-created domain glossary (`glossary.md`) &amp; declarative business rules (`rules.md`)
+**`projects/<app>-<platform>/`** — *Reusable App Archive*<br />
+*Queried, maintained &amp; validated offline by **`tea-archive`** (OS suffix `-android` / `-ios`)*
+- `index.md` — app identity, launch entries &amp; optional `## Global Interaction Constraints`
+- `domain/` — lazily-created glossary (`glossary.md`) &amp; business rules (`rules.md`)
 - `pages/**` — route hierarchy, HTML wireframes &amp; optional `## Interaction Constraints`
-- `features/*.md` &amp; `screenshots/` — attached local panels, sections, overlays &amp; reference shots
+- `features/*.md` &amp; `screenshots/` — attached panels, sections, overlays &amp; reference shots
 
 </td>
 </tr>
 </table>
 
 > [!NOTE]
-> Keep test accounts in workspace-root `credentials.yaml`. Archives and reports only cite field paths (`credentials.yaml#/...`), reference shots are kept as-is, and `check_archive.py` automatically scans for accidental plaintext leaks.
+> Store test accounts in workspace-root `credentials.yaml`. Archives and reports only reference field paths (`credentials.yaml#/...`), reference shots are kept as-is, and `check_archive.py` automatically scans for plaintext credential leaks.
 
 <details>
 <summary>Reference: 4 MCP tools &amp; <code>tea.*</code> script APIs</summary>
@@ -275,7 +301,6 @@ unzip tea-skills-v0.1.5.zip -d ~/.claude/skills/
 | **Nodes &amp; positions** | Use `snap.filter(n => n.bounds?.contains([x, y]))` to list nodes covering a point in the snapshot. Once you identify the target, use `await node.click()`. |
 | **Interactions** | `tea.click(point)`, `tea.typeText()`, `tea.setClipboard()`, `tea.scroll()`, `tea.swipe()`, `tea.drag()`, `tea.pressKey()` |
 | **Visual Locate** | `tea.fastFindByImage()` *(optional, requires `JEV_*`)* |
-| **App Archive** | `tea.map.overview()`, `tea.map.inspect()`, `tea.map.route()` |
 | **Helpers** | `inspect(...values)`, `console.*`, `setTimeout` / `clearTimeout` |
 
 </details>

@@ -3,8 +3,6 @@ export {
   TEA_ALL_METHOD_NAMES,
   TEA_METHOD_NAMES,
   TEA_RPC_SCHEMAS,
-  TEA_WORKER_MAP_METHODS,
-  TEA_WORKER_TOP_METHODS,
 } from "./method-specs.js";
 export {
   type ClickRequest,

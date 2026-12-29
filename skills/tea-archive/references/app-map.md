@@ -15,7 +15,8 @@ App 档案是面向后续测试的**应用语义契约与界面路由地图**（
 9. [UI Layout HTML 写法细则](#ui-layout-html-写法细则)
 10. [`domain/` 领域契约与建模](#domain-领域契约与建模)
 11. [后续测试发现变化时如何更新](#后续测试发现变化时如何更新)
-12. [初始化、维护与自检脚本命令速查](#初始化维护与自检脚本命令速查)
+12. [离线查询](#离线查询)
+13. [初始化、维护与自检脚本命令速查](#初始化维护与自检脚本命令速查)
 
 ## 文件路径与链接基准
 
@@ -138,7 +139,7 @@ example_qa:
 | `updated_at` | **`pages/` 与 `features/` 必填** | `YYYY-MM-DD` 合法公历日期（以电脑本地时区日期为准，如 `2026-11-30`） | 标注档案最后实测或修订日期；缺失、列表、相对时间或非法公历日期均报错 |
 | `source_run` | **`pages/` 与 `features/` 必填** | `runs/<run_id>`（格式 `runs/YYYY-MM-DD-<10位小写十六进制>`） | 追溯写入或修订该档案时所依据的测试运行目录；缺失或格式非法均报错 |
 | `route` | **仅 `pages/` 选填** | `layout` \| `branch` \| `modal` \| `external`（大小写敏感；常规 `page` **必须省略**） | 表达页面纯 UI 路由语义；显式写 `route: page`、列表、未知值或在 `features/`/`domain/`/`index.md` 中声明均报错 |
-| `kind` | **仅 `features/` 选填** | `panel` \| `section` \| `overlay`（可省略，禁列表与空引号 `""`） | 标注页面依附功能的交互形态：滑出/弹出面板 `panel`、页内固定分区 `section`、局部浮层 `overlay`；用于 `map.overview` 与 `map.inspect({ kind })` 筛选；写在 `features/` 之外报错 |
+| `kind` | **仅 `features/` 选填** | `panel` \| `section` \| `overlay`（可省略，禁列表与空引号 `""`） | 标注页面依附功能的交互形态：滑出/弹出面板 `panel`、页内固定分区 `section`、局部浮层 `overlay`；可用 `--inspect --kind` 筛选；写在 `features/` 之外报错 |
 | `trigger` | **仅 `features/` 选填** | 标量字符串（禁列表与空引号 `""`） | 说明如何从宿主页触发展开该功能（如 `"点击顶部筛选按钮"`）；写在 `features/` 之外报错 |
 | `dismiss` | **仅 `features/` 选填** | 标量字符串（禁列表与空引号 `""`） | 说明如何收起或退出该局部功能（如 `"点击空白遮罩或关闭按钮"`）；写在 `features/` 之外报错 |
 | `aliases` | 选填 | 字符串列表，如 `[我的, 个人中心]` | 记录界面别称/多语言原文，便于按界面叫法快速反查定位 |
@@ -296,6 +297,25 @@ _Avoid_: Client, Buyer, Account
 | **4. 点开了原 `unexplored` 入口，或页内跳转目标变化** | 建好目标页档案后，把已建档条目从来源页 YAML `unexplored` 中删去，刷新 `updated_at`/`source_run` 并在来源页 `## Navigation` 补入实测跳转行；若旧入口在新版本已移除或改走浮层，同步修订 `## UI Layout` 并删去失效跳转。 | 修改后运行自检 |
 | **5. 某页面、子页或功能已从应用中下线** | 先全文检索查明所有引用位置，删清来源页 `## Navigation`、`index.md`、`features/` 与 `domain/` 中的链接后，再删除对应 `.md` 与仅该节点使用的孤立截图；若 `pages/<X>/` 下所有子页均已删除，清理空目录 `pages/<X>/` 即可（`pages/<X>.md` 自动保持为叶子页），或按需用 `--move` 迁走。 | 清理后运行自检确认无断链 |
 | **6. 业务术语、规则或交互约束发生变化或失效** | 在 `domain/glossary.md`、`domain/rules.md`、对应页面/功能的 `## Interaction Constraints` 或 `index.md` 中**就地修订或直接删除过期条目**，不保留已失效历史描述。 | 修改后运行自检 |
+
+## 离线查询
+
+在含 `projects/` 的工作区运行。将 `archive` 设为已安装的 [check_archive.py](../scripts/check_archive.py) 路径。查询只读，使用 Python 3.9 及以上标准库。所有查询都可加 `--workspace-root <工作区>` 或 `--json`。
+
+```bash
+archive="$HOME/.claude/skills/tea-archive/scripts/check_archive.py"
+python3 "$archive" --overview --include-audit
+python3 "$archive" --overview 示例应用-android --root 主页 --max-depth 2
+python3 "$archive" --inspect --project 示例应用-android --node 主页/我的 --depth 2 --direction out --edge-types nav,lateral
+python3 "$archive" --inspect --project 示例应用-android --query 设置 --route-type page --limit 5
+python3 "$archive" --inspect --project 示例应用-android --kind panel
+python3 "$archive" --route --project 示例应用-android --from 主页 --to 设置 --max-hops 6 --alternatives 2 --exclude 侧边菜单 --json
+```
+
+- **选项目**　`--overview` 在未建档时给出提示，有多个项目时列出候选。用 `--project` 指定目录名或唯一的 `app_id`。概览可限制子树和层数，统计及审计始终针对整个项目。
+- **找节点**　`--node` 接受路径、标题或别名，重名时给完整路径。查邻域可选 `in`、`out`、`both`，深度为 0 时只读节点。检索时改用 `--query`，可叠加页面类型 `--route-type` 或功能类型 `--kind`，两者互斥，也可单独筛选。
+- **查路径**　仅沿有效的 `## Navigation` 页面链接、布局横向切换和显式 `back_action` 返回。最短路径排第一，`--alternatives` 包含首选，`--exclude` 可重复指定中间页。留意步骤标出的 `stub` 或 `broken`。档案路径不能证明当前设备上可达。
+- **读结果**　`--json` 输出单个对象，含可读的 `report`。无路径时 `found=false`，已在目标页时 `already_at=true`，两者均正常退出。非法参数或无法唯一定位项目、节点时退出码为 2。审计结果供查看，阻断式校验用下方命令。
 
 ## 初始化、维护与自检脚本命令速查
 

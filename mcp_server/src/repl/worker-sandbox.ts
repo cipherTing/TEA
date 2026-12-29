@@ -9,8 +9,7 @@ import { WAIT_FOR_SOURCE } from "./worker-wait.js";
  */
 export const SANDBOX_BOOTSTRAP_SOURCE = String.raw`(function bootstrapTeaSandbox(
   bridge,
-  topMethods,
-  mapMethods,
+  methods,
   matchModes,
 ) {
   "use strict";
@@ -350,7 +349,11 @@ export const SANDBOX_BOOTSTRAP_SOURCE = String.raw`(function bootstrapTeaSandbox
           } else if (method === "fastFindByImage") resolve(wrapVision(value));
           else resolve(cloneToSandbox(value));
         },
-        (name, message, code) => reject(createSandboxError(name, message, code)),
+        (name, message, code) => {
+          const error = createSandboxError(name, message, code);
+          reject(error);
+          return error;
+        },
       );
     });
   }
@@ -361,19 +364,13 @@ export const SANDBOX_BOOTSTRAP_SOURCE = String.raw`(function bootstrapTeaSandbox
   }
 
   const teaApi = objectCreate(null);
-  for (let i = 0; i < topMethods.length; i += 1) {
-    const m = topMethods[i];
+  for (let i = 0; i < methods.length; i += 1) {
+    const m = methods[i];
     if (m === "click") def(teaApi, m, click);
     else if (m === "waitFor") def(teaApi, m, waitFor);
     else if (m === "waitForPage") def(teaApi, m, waitForPage);
     else def(teaApi, m, function teaMethod(...args) { return rpcCall(m, args); });
   }
-  const mapApi = objectCreate(null);
-  for (let i = 0; i < mapMethods.length; i += 1) {
-    const m = mapMethods[i];
-    def(mapApi, m, function teaMapMethod(...args) { return rpcCall("map." + m, args); });
-  }
-  def(teaApi, "map", objectFreeze(mapApi));
   objectFreeze(teaApi);
 
   const inspectFn = function inspect(...values) { bridge.emitOutput(values, true); };

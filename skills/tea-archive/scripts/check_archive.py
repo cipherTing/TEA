@@ -8,9 +8,15 @@ Usage:
 Subcommands:
   python3 check_archive.py --init projects/<project>-<platform> --name "<app_name>" --app-id "<app_id>"
   python3 check_archive.py --move <old_rel> <new_rel> projects/<project>-<platform>
+  python3 check_archive.py --overview [PROJECT] [--include-audit]
+  python3 check_archive.py --inspect [--node NODE | --query TEXT | --route-type TYPE | --kind KIND]
+  python3 check_archive.py --route --from PAGE --to PAGE
 """
 
+from __future__ import annotations
+
 import argparse
+from collections import defaultdict, deque
 import datetime
 import json
 import os
@@ -708,8 +714,9 @@ def collect_headings(lines, body_start: int) -> set[str]:
             if m:
                 headings.add(_nfc(m.group(2).strip()))
                 continue
-        opens = len(DIV_OPEN_RE.findall(line))
-        closes = len(DIV_CLOSE_RE.findall(line))
+        prose = strip_inline_code(line)
+        opens = len(DIV_OPEN_RE.findall(prose))
+        closes = len(DIV_CLOSE_RE.findall(prose))
         div_depth = max(0, div_depth + opens - closes)
     return headings
 
@@ -1403,13 +1410,107 @@ def _scan_run_result_md(
     return 1, headers_found
 
 
+ROUTE_EDGES = ("nav", "lateral", "back")
+DEFAULT_EDGES = (*ROUTE_EDGES, "parent", "feature")
+EDGE_TYPES = (*DEFAULT_EDGES, "domain", "embed", "index")
+
+
+def layout_peers(node_id, page_routes, direct_children):
+    """Only contiguous layouts expose their peers. A pushed page cuts off outer tabs."""
+    current = node_id
+    while page_routes.get(current) in ("branch", "layout"):
+        parent = derive_parent_id(current)
+        if page_routes.get(parent) != "layout":
+            break
+        for peer in direct_children[parent]:
+            if peer != current and page_routes[peer] in ("branch", "layout"):
+                yield parent, peer
+        current = parent
+
+
+class ArchiveGraph:
+    """Read-only query data collected by the validator during its normal two passes."""
+
+    def __init__(self, include_audit=False, query=None):
+        self.include_audit = include_audit
+        self.query = (query or "").lstrip("#").strip().casefold()
+        self.body_hits: set[str] = set()
+        self.errors: list[str] = []
+        self.warnings: list[str] = []
+        self.nodes: dict[str, dict] = {}
+        self.edges: dict[tuple[str, str, str], str] = {}
+        self.children: dict[str, list[str]] = {}
+
+    def add_node(self, rel, fm, route, status, headings):
+        node_id = rel.with_suffix("").as_posix()
+        group = {"pages": "page", "features": "feature", "domain": "domain",
+                 "index.md": "index"}.get(rel.parts[0], "other")
+        node = {"id": node_id, "group": group, "title": rel.stem, "headings": sorted(headings)}
+        if group in ("page", "feature"):
+            node["status"] = status
+        if group == "page":
+            node["route"] = route
+        for key in ("aliases", "tags", "unexplored"):
+            if fm.get(key):
+                node[key] = [_nfc(s) for s in coerce_string_list(fm[key])]
+        for key in ("name", "app_id", "updated_at", "source_run", "kind", "trigger", "dismiss", "back_action"):
+            value = fm.get(key)
+            if isinstance(value, str) and value.strip():
+                node[key] = _nfc(value.strip())
+        self.nodes[node_id] = node
+
+    def add_link(self, source, target, embed, navigation, line, match):
+        src, dst = source.with_suffix("").as_posix(), target.with_suffix("").as_posix()
+        groups = (self.nodes[src]["group"], self.nodes[dst]["group"])
+        action = ""
+        if embed:
+            kind = "embed"
+        elif src == "index":
+            kind = "index"
+        elif "domain" in groups:
+            kind = "domain"
+        elif "feature" in groups:
+            kind = "feature"
+        elif navigation:
+            kind = "nav"
+            action = line.replace(match.group(), "", 1).strip(" \t-*+：:—")
+        else:
+            return
+        self.edges.setdefault((src, dst, kind), action)
+
+    def resolve(self, raw, *, page=False, multiple=False):
+        key = normalize_rel_arg(raw)
+        matches = [key] if key in self.nodes else [
+            f"{prefix}/{key}" for prefix in ("pages", "features", "domain") if f"{prefix}/{key}" in self.nodes
+        ]
+        if not matches and key:
+            q = key.casefold()
+            matches = [i for i, n in self.nodes.items() if i.casefold().endswith("/" + q)
+                       or any(s.casefold() == q for s in [n["title"], *n.get("aliases", [])])]
+        if not matches:
+            raise ValueError(f"node not found: {raw}")
+        if page:
+            matches = [i for i in matches if self.nodes[i]["group"] == "page"]
+            if not matches:
+                raise ValueError(f"{raw} is not a page")
+        if multiple:
+            return matches
+        if len(matches) != 1:
+            raise ValueError(f"ambiguous node {raw}: {', '.join(matches)}; use the full path")
+        return matches[0]
+
+
 def validate_project(
     project_dir: Path,
     credentials_path: Path | None = None,
     run_dir: Path | None = None,
+    *,
+    graph: ArchiveGraph | None = None,
 ) -> int:
     project = project_dir.resolve()
     is_app_project = not (project / "SKILL.md").is_file()
+    if graph and not is_app_project:
+        raise ValueError(f"expected an App Map project, got a skill directory: {project}")
 
     files = headers = errors = warnings = 0
     headings_cache: dict[Path, set[str]] = {}
@@ -1420,15 +1521,21 @@ def validate_project(
     def error(location, message):
         nonlocal errors
         errors += 1
+        if graph:
+            graph.errors.append(f"{location}: {message}")
+            return
         print(f"Error {location}: {message}", file=sys.stderr)
 
     def warn(location, message):
         nonlocal warnings
         warnings += 1
+        if graph:
+            graph.warnings.append(f"{location}: {message}")
+            return
         print(f"Warning {location}: {message}")
 
     cred_values: list[str] = []
-    if is_app_project or credentials_path is not None:
+    if (is_app_project or credentials_path is not None) and (not graph or graph.include_audit):
         cred_path, cred_warn = resolve_credentials_path(project, credentials_path)
         if cred_warn:
             warn(credentials_path, cred_warn)
@@ -1631,8 +1738,9 @@ def validate_project(
 
         # 2. Pass 1: single-document metadata validation & route/child index
         page_routes: dict[str, str] = {}
-        page_statuses: dict[str, str] = {}
         direct_children: dict[str, list[str]] = {}
+        if graph:
+            graph.children = direct_children
         doc_meta: list[tuple[Path, dict[str, object], list[str], int, str, str]] = []
 
         for rel, fm, lines, body in parsed_files:
@@ -1713,7 +1821,6 @@ def validate_project(
 
                 node_id = rel.with_suffix("").as_posix()
                 page_routes[node_id] = route_val
-                page_statuses[node_id] = status_val
                 parent_id = derive_parent_id(node_id)
                 if parent_id is not None:
                     direct_children.setdefault(parent_id, []).append(node_id)
@@ -1787,6 +1894,8 @@ def validate_project(
                         error(loc, f"invalid source_run `{val_str}` (expected {fmt_hint})")
 
             doc_meta.append((rel, fm, lines, body, route_val, status_val))
+            if graph:
+                graph.add_node(rel, fm, route_val, status_val, headings_cache[rel])
 
         # 3. Pass 2: cross-node routing constraints, body/HTML/Wikilink/screenshot validation
         existing_images: set[str] = set()
@@ -1834,9 +1943,10 @@ def validate_project(
         for rel, fm, lines, body, route_val, status_val in doc_meta:
             is_page_doc = rel.parts[0] == "pages"
             is_feature_doc = rel.parts[0] == "features"
+            node_id = rel.with_suffix("").as_posix()
+            node = graph.nodes[node_id] if graph else None
 
             if is_page_doc:
-                node_id = rel.with_suffix("").as_posix()
                 parent_id = derive_parent_id(node_id)
 
                 if route_val == "branch":
@@ -1864,6 +1974,10 @@ def validate_project(
                     error(loc, "back_action must be a scalar string, not a list")
                 ba_str = ba_raw.strip() if isinstance(ba_raw, str) else ""
                 page_has_back[rel] = bool(parent_id is not None and parent_id in page_routes and ba_str)
+                if graph and parent_id in page_routes:
+                    graph.edges[parent_id, node_id, "parent"] = ""
+                    if ba_str:
+                        graph.edges[node_id, parent_id, "back"] = ba_str
                 if parent_id is None and ba_str and route_val not in ("modal", "external"):
                     warn(
                         rel,
@@ -1891,13 +2005,23 @@ def validate_project(
                     continue
                 fence_reported = False
 
+                # One query per invocation: keep matching IDs, never the full prose in public nodes.
+                if graph and graph.query and node_id not in graph.body_hits and graph.query in _nfc(line).casefold():
+                    graph.body_hits.add(node_id)
+
                 m_h = HEADING_RE.match(line)
+                if node and not div_depth and not current_h2:
+                    if m_h and m_h.group(1) == "#":
+                        node["title"] = _nfc(m_h.group(2).strip())
+                    elif not m_h and line.strip() and not line.startswith("<"):
+                        node.setdefault("summary", _nfc(line.strip()[:120]))
                 if m_h and len(m_h.group(1)) == 2 and div_depth == 0:
                     current_h2 = _nfc(m_h.group(2).strip())
                     h2_seen.add(current_h2)
 
-                opens = len(DIV_OPEN_RE.findall(line))
-                closes = len(DIV_CLOSE_RE.findall(line))
+                cleaned = strip_inline_code(line)
+                opens = len(DIV_OPEN_RE.findall(cleaned))
+                closes = len(DIV_CLOSE_RE.findall(cleaned))
                 if opens > 0 and div_depth == 0:
                     div_open_line = lineno
                     if current_h2 == "UI Layout":
@@ -1909,7 +2033,7 @@ def validate_project(
                         "blank lines are forbidden inside HTML layout <div ...>...</div> blocks (blank lines terminate Markdown HTML blocks)",
                     )
 
-                if (div_depth > 0 or opens > 0) and WIKILINK_RE.search(strip_inline_code(line)):
+                if (div_depth > 0 or opens > 0) and WIKILINK_RE.search(cleaned):
                     error(
                         f"{rel}:{lineno}",
                         "Wikilinks do not render inside HTML blocks; move [[...]] links outside the HTML block",
@@ -1919,7 +2043,6 @@ def validate_project(
                 div_depth = max(0, div_depth + opens - closes)
 
                 if prev_div_depth == 0 and opens == 0:
-                    cleaned = strip_inline_code(line)
                     for match in WIKILINK_RE.finditer(cleaned):
                         is_embed = match.group(1) == "!"
                         inner = match.group(2).replace("\\|", "|")
@@ -2021,14 +2144,11 @@ def validate_project(
                                 f"`## Navigation` is strictly for Page -> Page transitions; do not link domain doc [[{raw_target}]] here (reference it under `## Capabilities` or `## Interaction Constraints`)",
                             )
 
-                        if (
-                            not is_embed
-                            and target_rel.parts[0] == "pages"
-                            and (rel == INDEX or (is_page_doc and current_h2 == "Navigation"))
-                        ):
+                        navigation = is_page_doc and current_h2 == "Navigation" and target_rel.parts[0] == "pages"
+                        if not is_embed and (navigation or (rel == INDEX and target_rel.parts[0] == "pages")):
                             if target_rel != rel:
                                 linked_page_targets.add(target_rel)
-                            if is_page_doc and current_h2 == "Navigation" and target_rel != rel:
+                            if navigation and target_rel != rel:
                                 out_nav_pages.setdefault(rel, set()).add(target_rel)
 
                         if anchor_part and not anchor_part.startswith("^"):
@@ -2037,6 +2157,9 @@ def validate_project(
                                     f"{rel}:{lineno}",
                                     f"link [[{raw_target}]] references missing heading #{anchor_part} in {target_rel}",
                                 )
+                                continue
+                        if graph:
+                            graph.add_link(rel, target_rel, is_embed, navigation, line, match)
 
             if is_page_doc or is_feature_doc:
                 if div_depth > 0:
@@ -2084,21 +2207,15 @@ def validate_project(
                 has_nav_out = bool(out_nav_pages.get(rel))
                 has_back_edge = page_has_back.get(rel, False)
                 has_lateral_edge = False
-                if route_val in ("branch", "layout"):
-                    cur_id = node_id
-                    while True:
-                        anc_parent = derive_parent_id(cur_id)
-                        if anc_parent is None or page_routes.get(anc_parent) != "layout":
-                            break
-                        if any(
-                            page_routes.get(c) in ("branch", "layout")
-                            and c != cur_id
-                            and c != node_id
-                            for c in direct_children.get(anc_parent, [])
-                        ):
-                            has_lateral_edge = True
-                            break
-                        cur_id = anc_parent
+                for layout, peer in layout_peers(node_id, page_routes, direct_children):
+                    has_lateral_edge = True
+                    if not graph:
+                        break
+                    if (node_id, peer, "nav") not in graph.edges:
+                        trigger = graph.edges.get((layout, peer, "nav"))
+                        graph.edges[node_id, peer, "lateral"] = (
+                            f"{trigger} (via {layout})" if trigger else f"via {layout}"
+                        )
                 exempt_dead_end = (
                     status_val == "stub"
                     or route_val == "external"
@@ -2143,7 +2260,8 @@ def validate_project(
         files += run_files
         headers += run_headers
 
-    print(f"Scanned {files} markdown files ({headers} with YAML frontmatter): {errors} errors, {warnings} warnings.")
+    if not graph:
+        print(f"Scanned {files} markdown files ({headers} with YAML frontmatter): {errors} errors, {warnings} warnings.")
     return int(errors > 0)
 
 
@@ -2179,34 +2297,393 @@ def validate_run_only(
     return int(errors > 0)
 
 
+def project_summary(path, index):
+    summary = {"project": _nfc(path.name), "project_dir": f"projects/{_nfc(path.name)}"}
+    if isinstance(index.get("app_id"), str) and index["app_id"].strip():
+        summary["app_id"] = _nfc(index["app_id"].strip())
+    return summary
+
+
+def select_project(workspace, selector, overview):
+    """Resolve a directory or app ID. Discover only immediate projects/ children."""
+    root = (workspace or Path.cwd()).resolve()
+    projects = root / "projects"
+    if projects.is_symlink():
+        raise ValueError("projects/ must not be a symlink")
+    if selector and ("/" in selector or "\\" in selector):
+        path = root / selector
+        if (path.is_symlink() or not path.is_dir() or ".." in Path(selector).parts
+                or ((workspace or not Path(selector).is_absolute()) and path.resolve().parent != projects)):
+            raise ValueError(f"invalid project directory: {selector}")
+        return path.resolve()
+    candidates = [p for p in sorted(projects.iterdir()) if not p.name.startswith(".")
+                  and not p.is_symlink() and p.is_dir()] if projects.is_dir() else []
+    if selector:
+        for path in candidates:
+            if _nfc(path.name) == selector:
+                return path
+    elif len(candidates) == 1:
+        return candidates[0]
+    elif not candidates:
+        hint = f"App Map is not initialized under {projects}. Use --init to create a project."
+        if not overview:
+            raise ValueError(hint)
+        return {"initialized": False, "workspace_root": str(root), "report": hint}
+
+    summaries = []
+    for path in candidates:
+        index = path / INDEX
+        meta = {}
+        if not index.is_symlink() and index.is_file():
+            meta, _, _ = parse_frontmatter(index.read_text(encoding="utf-8-sig").split("\n"), INDEX)
+        summaries.append(project_summary(path, meta))
+    if selector:
+        hits = [p for p, s in zip(candidates, summaries) if s.get("app_id") == selector]
+        if len(hits) == 1:
+            return hits[0]
+        reason = "ambiguous app_id" if hits else "project not found"
+        raise ValueError(f"{reason}: {selector}. Available: {', '.join(p.name for p in candidates)}")
+    hint = "Multiple App Map projects found. Select one with --project:\n" + "\n".join(
+        f"- {s['project_dir']} {s.get('app_id', '')}".rstrip() for s in summaries
+    )
+    if not overview:
+        raise ValueError(hint)
+    return {"initialized": True, "multiple": True, "workspace_root": str(root),
+            "projects": summaries, "report": hint}
+
+
+def node_label(node):
+    parts = [node["id"]]
+    for key in ("route", "kind", "status"):
+        if node.get(key) and node[key] not in ("verified", "page"):
+            parts.append(f"({node[key]})")
+    if node["title"] != node["id"].rsplit("/", 1)[-1]:
+        parts.append(node["title"])
+    return " ".join(parts)
+
+
+def overview_result(graph, project, args):
+    nodes = graph.nodes
+    groups = defaultdict(list)
+    for key, node in sorted(nodes.items()):
+        groups[node["group"]].append(key)
+    pages = groups["page"]
+    entries = {dst for (_, dst, kind) in graph.edges if kind == "index"}
+    roots = [i for i in pages if derive_parent_id(i) not in nodes]
+    roots.sort(key=lambda i: (i not in entries, i not in graph.children, i))
+    if args.root:
+        roots = [graph.resolve(args.root, page=True)]
+    tree = []
+    lines = [f"project: {project['project_dir']} {project.get('app_id', '')}".rstrip(),
+             f"stats: {len(pages)} pages, {len(groups['feature'])} features, {len(groups['domain'])} domain",
+             "tree:"]
+
+    def visit(key, depth):
+        children = graph.children.get(key, [])
+        tree.append({"id": key, "depth": depth, "children": len(children)})
+        cutoff = depth + 1 >= (args.max_depth or 3)
+        suffix = f" (+{len(children)} children)" if children and cutoff else ""
+        lines.append(f"{'  ' * depth}- {node_label(nodes[key])}{suffix}")
+        if not cutoff:
+            for child in sorted(children):
+                visit(child, depth + 1)
+
+    for key in roots:
+        visit(key, 0)
+    if not roots:
+        lines.append("- (empty)")
+    for group in ("feature", "domain"):
+        if groups[group]:
+            lines.append(f"{group}:")
+            lines.extend(f"- {node_label(nodes[i])}" for i in groups[group])
+    result = {"initialized": True, "tree": tree, "page_count": len(pages),
+              "feature_count": len(groups["feature"]), "domain_count": len(groups["domain"])}
+    if args.include_audit:
+        result.update(audit_errors=len(graph.errors), audit_warnings=len(graph.warnings),
+                      audit={"errors": graph.errors, "warnings": graph.warnings})
+        lines.append(f"audit: {len(graph.errors)} errors, {len(graph.warnings)} warnings")
+        lines.extend(f"Error {e}" for e in graph.errors)
+        lines.extend(f"Warning {w}" for w in graph.warnings)
+    return {**result, "report": "\n".join(lines)}
+
+
+def search_score(node, query, body_hit=False):
+    if not query:
+        return 1
+    names = [node["id"].casefold(), node["title"].casefold()]
+    labels = [s.casefold() for s in node.get("aliases", []) + node.get("tags", [])]
+    if query in names:
+        return 6
+    if query in labels or query in (node.get("route"), node.get("kind")):
+        return 5
+    if any(query in s for s in names + labels):
+        return 4
+    if any(query in s.casefold() for s in node["headings"] + node.get("unexplored", [])):
+        return 3
+    if query in node.get("summary", "").casefold():
+        return 2
+    return int(body_hit)
+
+
+def inspect_result(graph, args):
+    if args.node:
+        matches = [graph.resolve(args.node)]
+    else:
+        ranked = []
+        for key, node in graph.nodes.items():
+            if args.route_type and node.get("route") != args.route_type:
+                continue
+            if args.kind and (node["group"] != "feature" or node.get("kind") != args.kind):
+                continue
+            score = search_score(node, graph.query, key in graph.body_hits)
+            if score:
+                ranked.append((-score, key))
+        matches = [key for _, key in sorted(ranked)]
+    limit = args.limit or 10
+    depth = 1 if args.depth is None else args.depth
+    result = {"matches": matches[:limit], "truncated": len(matches) > limit}
+    if not args.node and not (args.query and len(matches) == 1 and depth):
+        lines = [f"matches: {len(matches)}" + (" (truncated)" if result["truncated"] else "")]
+        lines.extend(f"- {node_label(graph.nodes[i])}" for i in result["matches"])
+        return {**result, "report": "\n".join(lines)}
+
+    center = matches[0]
+    node = graph.nodes[center]
+    lines = [f"node: {center}"]
+    for key, value in node.items():
+        if key not in ("id", "headings"):
+            lines.append(f"{key}: {value}")
+    allowed = set(args.edge_types or DEFAULT_EDGES)
+    frontier = {center}
+    visited = {center}
+    edges = []
+    seen_edges = set()
+    for hop in range(1, depth + 1):
+        following = set()
+        for (src, dst, kind), action in graph.edges.items():
+            if kind not in allowed or (src, dst, kind) in seen_edges:
+                continue
+            if ((args.direction != "in" and src in frontier)
+                    or (args.direction != "out" and dst in frontier)):
+                seen_edges.add((src, dst, kind))
+                following.update((src, dst))
+                edges.append({"from": src, "to": dst, "kind": kind, "action": action, "hop": hop})
+                lines.append(f"[hop {hop}] {src} ->[{kind}] {dst} {action}".rstrip())
+        frontier = following - visited
+        if not frontier:
+            break
+        visited.update(frontier)
+    return {**result, "node": node, "edges": edges, "report": "\n".join(lines)}
+
+
+def shortest_paths(outgoing, source, target, max_hops, count):
+    """Find up to three loopless paths using BFS for each deviation from an accepted path."""
+    def shortest(prefix, blocked):
+        queue = deque([prefix])
+        visited = set(prefix)
+        while queue:
+            path = queue.popleft()
+            if len(path) > max_hops:
+                continue
+            for dst in outgoing.get(path[-1], {}):
+                if dst in visited or (path == prefix and dst in blocked):
+                    continue
+                if dst == target:
+                    return path + (dst,)
+                visited.add(dst)
+                queue.append(path + (dst,))
+        return None
+
+    first = shortest((source,), set())
+    if not first:
+        return []
+    accepted = [first]
+    candidates = {}
+    while len(accepted) < count:
+        last = accepted[-1]
+        for i in range(1, len(last)):
+            prefix = last[:i]
+            blocked = {p[i] for p in accepted if p[:i] == prefix}
+            alternative = shortest(prefix, blocked)
+            if alternative:
+                candidates[alternative] = len(alternative)
+        if not candidates:
+            break
+        best = min(candidates, key=candidates.get)
+        accepted.append(best)
+        del candidates[best]
+    return accepted
+
+
+def route_result(graph, args):
+    source = graph.resolve(args.source, page=True)
+    target = graph.resolve(args.to, page=True)
+    excluded = set()
+    for raw in args.exclude or []:
+        for key in graph.resolve(raw, page=True, multiple=True):
+            if key in (source, target):
+                raise ValueError(f"--exclude {raw} matches --from or --to page {key}")
+            excluded.add(key)
+    routes = []
+    result = {"from": source, "to": target, "already_at": source == target, "routes": routes}
+    if source == target:
+        return {**result, "found": True, "report": f"already_at: {source}\nhops: 0"}
+
+    max_hops, alternatives = args.max_hops or 6, args.alternatives or 1
+    # Record just one edge per pair, preferring nav over lateral over back.
+    outgoing = defaultdict(dict)
+    for kind in ROUTE_EDGES:
+        for src, dst in sorted((s, d) for s, d, k in graph.edges if k == kind and d not in excluded):
+            outgoing[src].setdefault(dst, kind)
+    for path in shortest_paths(outgoing, source, target, max_hops, alternatives):
+        steps = []
+        for src, dst in zip(path, path[1:]):
+            kind = outgoing[src][dst]
+            action = graph.edges[src, dst, kind]
+            step = {"from": src, "to": dst, "kind": kind}
+            if action:
+                step["action"] = action
+            if graph.nodes[dst]["status"] != "verified":
+                step["status"] = graph.nodes[dst]["status"]
+            steps.append(step)
+        routes.append({"hops": len(steps), "nodes": list(path), "steps": steps})
+    lines = []
+    for i, route in enumerate(routes, 1):
+        lines.append(f"route {i} ({route['hops']} hops): " + " -> ".join(route["nodes"]))
+        for step in route["steps"]:
+            status = f" ({step['status']})" if "status" in step else ""
+            lines.append(f"  [{step['kind']}] {step['to']}{status}: {step.get('action', '(action not recorded)')}")
+    if not routes:
+        lines.append(f"no_route: {source} -> {target} within {max_hops} hops. Check transitions with --inspect.")
+    return {**result, "found": bool(routes), "report": "\n".join(lines)}
+
+
+def nonempty(value):
+    if not value.strip():
+        raise argparse.ArgumentTypeError("expected a non-empty value")
+    return _nfc(value.strip())
+
+
+def list_arg(value):
+    return [nonempty(s) for s in value.split(",")]
+
+
+def query_archive(args, selector):
+    project = select_project(args.workspace_root, selector, args.overview)
+    if isinstance(project, dict):
+        return project
+    graph = ArchiveGraph(args.include_audit, args.query)
+    validate_project(project, graph=graph)
+    summary = project_summary(project, graph.nodes.get("index", {}))
+    if args.overview:
+        result = overview_result(graph, summary, args)
+    elif args.inspect:
+        result = inspect_result(graph, args)
+    else:
+        result = route_result(graph, args)
+    return {**summary, **result}
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("project", nargs="?", type=Path, help="Default validation mode: project root directory (e.g. projects/<project>-<platform>)")
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("project", nargs="?", help="Project directory for validation, optional project selector for queries")
+    modes = parser.add_mutually_exclusive_group()
     parser.add_argument(
         "--credentials",
         type=Path,
         default=None,
         help="Explicit path to workspace credentials.yaml; auto-detected from workspace root by default",
     )
-    parser.add_argument(
+    modes.add_argument(
         "--run",
         type=Path,
         default=None,
         help="Optional run directory (e.g. runs/<run_id>) to validate result.md YAML contract, relative links, and credential leaks",
     )
-    parser.add_argument("--init", type=Path, metavar="PROJECT", help="Initialize a new project directory and write default .obsidian/graph.json")
-    parser.add_argument("--name", default="", help="With --init: application display name")
-    parser.add_argument("--app-id", default="", help="With --init: application identifier")
-    parser.add_argument(
+    modes.add_argument("--init", type=Path, metavar="PROJECT", help="Initialize a new project directory and write default .obsidian/graph.json")
+    parser.add_argument("--name", help="With --init: application display name")
+    parser.add_argument("--app-id", help="With --init: application identifier")
+    modes.add_argument(
         "--move",
         nargs=3,
         metavar=("OLD_REL", "NEW_REL", "PROJECT"),
         help="Atomically move/rename a page (including its sibling subtree) or feature doc and rewrite all Wikilinks outside code blocks",
     )
+    modes.add_argument("--overview", action="store_true", help="Show the project tree and counts")
+    modes.add_argument("--inspect", action="store_true", help="Look up a node or search the archive")
+    modes.add_argument("--route", action="store_true", help="Plan page routes, shortest first")
+    common = parser.add_argument_group("Offline queries")
+    common.add_argument("--workspace-root", type=lambda s: Path(nonempty(s)),
+                        help="Directory containing projects/ (default: current directory)")
+    common.add_argument("--project", dest="selector", type=nonempty, metavar="PROJECT", help="Project directory name or app ID")
+    common.add_argument("--json", action="store_true", help="Print one JSON object instead of the text report")
+    overview = parser.add_argument_group("--overview")
+    overview.add_argument("--root", type=nonempty, help="Page at which to start the tree")
+    overview.add_argument("--max-depth", type=int, choices=range(1, 9), help="Tree levels (default: 3)")
+    overview.add_argument("--include-audit", action="store_true", help="Include validator errors and warnings")
+    inspect = parser.add_argument_group("--inspect")
+    inspect.add_argument("--node", type=nonempty, help="Path, title or alias (also accepted as a positional node)")
+    inspect.add_argument("--query", type=nonempty, help="Search names, tags and Markdown text including interaction constraints")
+    filters = inspect.add_mutually_exclusive_group()
+    filters.add_argument("--route-type", choices=sorted(VALID_ROUTES | {"page"}))
+    filters.add_argument("--kind", choices=sorted(VALID_FEATURE_KINDS))
+    inspect.add_argument("--depth", type=int, choices=range(4), help="Neighborhood hops (default: 1)")
+    inspect.add_argument("--direction", choices=("both", "in", "out"), help="Edge direction (default: both)")
+    inspect.add_argument("--edge-types", type=list_arg, action="extend", help="Comma-separated: " + ", ".join(EDGE_TYPES))
+    inspect.add_argument("--limit", type=int, choices=range(1, 51), metavar="N", help="Search hits, 1..50 (default: 10)")
+    route = parser.add_argument_group("--route")
+    route.add_argument("--from", dest="source", type=nonempty, metavar="PAGE")
+    route.add_argument("--to", type=nonempty, metavar="PAGE")
+    route.add_argument("--max-hops", type=int, choices=range(1, 13), help="Maximum route length (default: 6)")
+    route.add_argument("--alternatives", type=int, choices=range(1, 4), help="Maximum routes including shortest (default: 1)")
+    route.add_argument("--exclude", type=list_arg, action="extend", help="Intermediate pages to skip (repeatable or comma-separated)")
     args = parser.parse_args()
 
+    querying = args.overview or args.inspect or args.route
+    if not args.init and (args.name is not None or args.app_id is not None):
+        parser.error("--name and --app-id require --init")
+    if (args.init or args.move) and args.project is not None:
+        parser.error("--init and --move already take a project directory")
+    if (querying or args.init or args.move) and args.credentials is not None:
+        parser.error("--credentials is only for validation")
+    if not querying and (args.json or args.workspace_root or args.selector):
+        parser.error("--json, --workspace-root and --project require --overview, --inspect or --route")
+    if not args.overview and (args.root or args.max_depth or args.include_audit):
+        parser.error("--root, --max-depth and --include-audit require --overview")
+    if not args.inspect and (args.node or args.query or args.route_type or args.kind or args.depth is not None
+                             or args.direction or args.edge_types or args.limit):
+        parser.error("node, search and neighborhood options require --inspect")
+    if not args.route and (args.source or args.to or args.max_hops or args.alternatives or args.exclude):
+        parser.error("--from, --to, --max-hops, --alternatives and --exclude require --route")
+    if args.route and not (args.source and args.to):
+        parser.error("--route requires both --from and --to")
+    if args.inspect:
+        searching = args.query or args.route_type or args.kind
+        if args.project and not (args.node or searching):
+            args.node, args.project = args.project.strip(), None
+        if not (args.node or searching):
+            parser.error("--inspect requires --node, --query, --route-type or --kind")
+        if args.node and searching:
+            parser.error("--node is mutually exclusive with --query, --route-type and --kind")
+        if args.query and not args.query.strip("# "):
+            parser.error("--query requires a keyword or tag")
+        if set(args.edge_types or []) - set(EDGE_TYPES):
+            parser.error("invalid --edge-types, choose from " + ", ".join(EDGE_TYPES))
+    if querying:
+        if args.project is not None and args.selector:
+            parser.error("specify the project once, either positionally or with --project")
+        if args.project is not None and not args.project.strip():
+            parser.error("project cannot be empty")
+        try:
+            result = query_archive(args, args.selector or (_nfc(args.project.strip()) if args.project else None))
+        except (ValueError, OSError) as exc:
+            parser.error(str(exc))
+        print(json.dumps(result, ensure_ascii=False) if args.json else result["report"])
+        return 0
+
     if args.init is not None:
-        return init_project(args.init, args.name, args.app_id)
+        return init_project(args.init, args.name or "", args.app_id or "")
 
     if args.move is not None:
         old_rel, new_rel, proj = args.move
@@ -2215,10 +2692,10 @@ def main():
     if args.project is None and args.run is not None:
         return validate_run_only(args.run, args.credentials)
 
-    if args.project is None or not args.project.is_dir():
+    if not args.project or not Path(args.project).is_dir():
         parser.error("an existing project directory is required (or use --init / --move / --run)")
 
-    return validate_project(args.project, args.credentials, args.run)
+    return validate_project(Path(args.project), args.credentials, args.run)
 
 
 if __name__ == "__main__":

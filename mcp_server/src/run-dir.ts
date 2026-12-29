@@ -10,6 +10,7 @@ import type { EventKind } from "./timeline.js";
 export interface SessionStartTraceEntry {
   readonly type: "session_start";
   readonly session_id: string;
+  readonly tea_mcp_version: string;
   readonly goal: string;
   readonly platform?: TargetPlatform;
   readonly device?: string;
@@ -279,7 +280,7 @@ export class RunDir {
       `Screenshots directory: ${this.shotsRelPath()}`,
       `UI trees directory: ${this.treesRelPath()}`,
       `Logs directory: ${this.logsRelPath()}`,
-      `All MCP calls, device events, captured screenshots, UI tree snapshots, and diagnostic logs are recorded here and preserved after landing (not deleted). Write the final report to ${this.relative}/result.md referencing shots/..., trees/..., and logs/... directly.`,
+      `All MCP calls, device events, captured screenshots, UI tree snapshots, and diagnostic logs are recorded here and preserved after landing (not deleted).`,
     ].join("\n");
   }
 

@@ -17,7 +17,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..", "..", "..");
-const SETUP_SCRIPT = path.join(REPO_ROOT, "skills", "tea", "scripts", "setup-helper.mjs");
+const MCP_ENTRY = path.join(REPO_ROOT, "mcp_server", "dist", "main.js");
 const SIM_PROVIDER_MODULE = path.join(
   REPO_ROOT,
   "mcp_server",
@@ -35,7 +35,8 @@ the real TeaHelper <-> WebDriverAgentLib <-> testmanagerd XPC bridge.
 
 Options:
   -d, --device <udid>  Target booted iOS Simulator UDID (optional when 1 simulator is booted)
-  -b, --build          Force rebuild & reinstall the Simulator Helper first via setup-helper.mjs
+  -b, --build          Rebuild and reinstall the Helper before testing via
+                       node mcp_server/dist/main.js setup --platform ios-simulator --force
   -h, --help           Show this help message
 `);
 }
@@ -116,7 +117,7 @@ async function main() {
 
   if (opts.build) {
     console.log("[0/6] Rebuilding & installing iOS Simulator Helper...");
-    const setupArgs = [SETUP_SCRIPT, "--platform", "ios-simulator", "--force"];
+    const setupArgs = [MCP_ENTRY, "setup", "--platform", "ios-simulator", "--force"];
     if (opts.device) setupArgs.push("--device", opts.device);
     execFileSync(process.execPath, setupArgs, { stdio: "inherit" });
   }

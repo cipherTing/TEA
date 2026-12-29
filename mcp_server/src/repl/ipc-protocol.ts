@@ -10,7 +10,8 @@
 
 export type WorkerPlatform = "android" | "ios-simulator" | "ios-device" | "ios";
 
-interface SerializedWorkerError {
+export interface SerializedWorkerError {
+  origin: "host" | "rpc" | "action_rejected" | "script";
   name: string;
   message: string;
   code?: string;
@@ -107,7 +108,11 @@ function parseSerializedError(raw: unknown): SerializedWorkerError | null {
   if (!isRecord(raw)) return null;
   if (typeof raw.name !== "string" || typeof raw.message !== "string") return null;
   if (raw.code !== undefined && typeof raw.code !== "string") return null;
+  const origin = raw.origin;
+  if (origin !== "host" && origin !== "rpc" && origin !== "action_rejected" && origin !== "script")
+    return null;
   return {
+    origin,
     name: raw.name,
     message: raw.message,
     ...(raw.code !== undefined ? { code: raw.code } : {}),

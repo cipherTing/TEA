@@ -1,4 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
+import { TeaError } from "../errors.js";
 import { readUiTreeWireMeta } from "../kernel.js";
 import { isScreenshotHandleValue } from "../vision.js";
 import {
@@ -212,6 +213,7 @@ export class ReplWorkerClient {
         runId: req.runId,
         ok: false,
         error: {
+          origin: "host",
           name: "Error",
           message: "Stale RPC ignored: originating run is no longer active.",
           code: "cancelled",
@@ -260,6 +262,13 @@ export class ReplWorkerClient {
       });
     } catch (err) {
       if (this.child !== child) return;
+      const cause = err instanceof TeaError ? err : err instanceof Error ? err.cause : undefined;
+      const origin =
+        cause instanceof TeaError && cause.kind === "action_rejected"
+          ? "action_rejected"
+          : cause instanceof TeaError && cause.kind === "command"
+            ? "host"
+            : "rpc";
       const code =
         err && typeof err === "object" && "code" in err && typeof err.code === "string"
           ? err.code
@@ -270,6 +279,7 @@ export class ReplWorkerClient {
         runId: req.runId,
         ok: false,
         error: {
+          origin,
           name: err instanceof Error ? err.name : "Error",
           message: err instanceof Error ? err.message : String(err),
           ...(code !== undefined ? { code } : {}),

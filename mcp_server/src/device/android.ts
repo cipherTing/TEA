@@ -553,7 +553,7 @@ export class AndroidProvider implements DeviceProvider<AndroidConnection> {
           true,
         );
         const err = androidActionError("start", out);
-        if (err) throw new Error(`the device refused to start ${component}: ${err}`);
+        if (err) throw TeaError.actionRejected(`the device refused to start ${component}: ${err}`);
         return component;
       }
 
@@ -596,7 +596,7 @@ export class AndroidProvider implements DeviceProvider<AndroidConnection> {
           true,
         );
         const err = androidActionError("start", out);
-        if (err) throw new Error(`the device refused to start ${component}: ${err}`);
+        if (err) throw TeaError.actionRejected(`the device refused to start ${component}: ${err}`);
         return component;
       }
 
@@ -607,7 +607,9 @@ export class AndroidProvider implements DeviceProvider<AndroidConnection> {
       );
       const err = androidActionError("monkey", out);
       if (err) {
-        throw new Error(`cannot open ${pkg}: ${err} (check the identifier with tea.listApps())`);
+        throw TeaError.actionRejected(
+          `cannot open ${pkg}: ${err} (check the identifier with tea.listApps())`,
+        );
       }
       return pkg;
     } catch (err) {
@@ -627,7 +629,7 @@ export class AndroidProvider implements DeviceProvider<AndroidConnection> {
       await this.markActionBoundary(c);
       const out = await this.adbShell(c.serial, `am force-stop ${pkg}`, true);
       const err = androidActionError("stop", out);
-      if (err) throw new Error(`cannot close ${pkg}: ${err}`);
+      if (err) throw TeaError.actionRejected(`cannot close ${pkg}: ${err}`);
     } catch (err) {
       if (err instanceof TeaError) throw err;
       throw TeaError.command(err instanceof Error ? err.message : String(err), { cause: err });
@@ -650,7 +652,7 @@ export class AndroidProvider implements DeviceProvider<AndroidConnection> {
     }
     const err = androidActionError("start", out);
     if (err) {
-      throw TeaError.command(`the device refused to open ${url}: ${err}`);
+      throw TeaError.actionRejected(`the device refused to open ${url}: ${err}`);
     }
     return url;
   }
@@ -675,10 +677,16 @@ export class AndroidProvider implements DeviceProvider<AndroidConnection> {
           await this.adbShell(c.serial, `input keyevent ${keys}`);
         }
       } catch (err) {
-        if (isTimeoutOrCancelled(err)) throw err;
-        throw TeaError.failure("key_failed", err instanceof Error ? err.message : String(err), {
-          cause: err,
-        });
+        if (err instanceof TeaError) throw err;
+        // A transport failure has no confirmed key rejection. Keep the public key code.
+        throw new TeaError(
+          "command",
+          "key_failed",
+          err instanceof Error ? err.message : String(err),
+          {
+            cause: err,
+          },
+        );
       }
       return n === 1 ? `key ${key}` : `key ${key} x${n}`;
     }

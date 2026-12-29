@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Unit tests for skills/tea-archive/scripts/check_archive.py (Python stdlib only)."""
 
+from __future__ import annotations
+
 import contextlib
 import importlib.util
 import io
@@ -337,6 +339,215 @@ def build_valid_model2_project(root: Path) -> Path:
         "- 订单管理入口见 [[pages/主页/我的/设置#Capabilities]]。\n",
     )
     return proj
+
+
+class ArchiveQueryTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.project = build_valid_model2_project(self.root)
+
+    def query(self, *args):
+        proc = run_cli(*args, "--workspace-root", str(self.root), "--json")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stderr, "")
+        return json.loads(proc.stdout)
+
+    def reject(self, *args):
+        proc = run_cli(*args, "--workspace-root", str(self.root))
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertIn("error:", proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+        self.assertEqual(proc.stdout, "")
+        return proc.stderr
+
+    def test_uninitialized_and_multiple_projects(self):
+        with tempfile.TemporaryDirectory() as empty:
+            res = run_cli("--overview", "--workspace-root", empty, "--json")
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertFalse(json.loads(res.stdout)["initialized"])
+            self.assertIn("--init", json.loads(res.stdout)["report"])
+            self.assertEqual(list(Path(empty).iterdir()), [])
+        ios = self.root / "projects" / "示例应用-ios"
+        write_text(ios / "index.md", "---\nname: 示例应用\napp_id: com.example.ios\n---\n")
+        overview = self.query("--overview")
+        self.assertTrue(overview["multiple"])
+        self.assertEqual([p["project"] for p in overview["projects"]], [self.project.name, ios.name])
+        self.assertIn("--project", self.reject("--inspect", "--node", "主页"))
+        self.assertEqual(self.query("--overview", "--project", "com.example.ios")["page_count"], 0)
+        self.assertEqual(self.query("--overview", self.project.name)["app_id"], "com.example.app")
+        write_text(ios / "index.md", (self.project / "index.md").read_text(encoding="utf-8"))
+        self.assertIn("ambiguous", self.reject("--overview", "--project", "com.example.app"))
+
+    def test_overview_tree_depth_and_audit(self):
+        result = self.query("--overview", "--include-audit", "--root", "主页", "--max-depth", "2")
+        self.assertTrue(result["initialized"])
+        self.assertEqual([result[k + "_count"] for k in ("page", "feature", "domain")], [15, 2, 2])
+        self.assertEqual((result["audit_errors"], result["audit_warnings"]), (0, 0))
+        self.assertEqual([n["depth"] for n in result["tree"]], [0, 1, 1, 1])
+        self.assertIn("pages/主页/我的", result["report"])
+        self.assertNotIn("pages/主页/我的/设置", result["report"])
+        self.assertNotIn("audit", self.query("--overview"))
+        (self.project / "screenshots/login.png").unlink()
+        write_png(self.project / "screenshots/unused.png")
+        result = self.query("--overview", "--include-audit")
+        self.assertEqual((result["audit_errors"], result["audit_warnings"]), (1, 1))
+        self.assertIn("login.png", result["audit"]["errors"][0])
+        self.assertIn("unused.png", result["audit"]["warnings"][0])
+        proc = run_cli("--overview", str(self.project), "--include-audit")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.strip(), result["report"])
+        self.assertEqual(run_cli(str(self.project)).returncode, 1)
+
+    def test_inspect_direction_depth_edge_types_and_metadata(self):
+        data = self.query("--inspect", "--node", "我的/设置.md", "--depth", "2",
+                          "--direction", "out", "--edge-types", "nav,feature")
+        self.assertEqual(data["node"]["id"], "pages/主页/我的/设置")
+        self.assertEqual(data["node"]["source_run"], "runs/2026-11-30-a3f27c91bd")
+        self.assertEqual({(e["hop"], e["kind"], e["to"]) for e in data["edges"]}, {
+            (1, "feature", "features/换头像"), (1, "nav", "pages/主页/我的/设置/账号安全"),
+            (2, "nav", "pages/授权登录页"),
+        })
+        incoming = self.query("--inspect", "设置", "--direction", "in", "--edge-types", "domain")
+        self.assertEqual([e["from"] for e in incoming["edges"]], ["domain/rules"])
+        self.assertEqual(self.query("--inspect", "主页", "--depth", "0")["edges"], [])
+        self.assertIn("点击发现页筛选按钮", self.query("--inspect", "筛选面板")["report"])
+
+    def test_inspect_keywords_filters_and_limit(self):
+        self.assertEqual(self.query("--inspect", "--query", "#FEED")["matches"], ["pages/主页/发现"])
+        self.assertEqual(self.query("--inspect", "--query", "主题切换", "--route-type", "modal")["matches"],
+                         ["pages/主页/我的/侧边菜单"])
+        self.assertEqual(self.query("--inspect", "--route-type", "external")["matches"], ["pages/授权登录页"])
+        self.assertEqual(self.query("--inspect", "--kind", "panel")["matches"], ["features/筛选面板"])
+        self.assertEqual(self.query("--inspect", "--query", "设置", "--kind", "panel")["matches"], [])
+        res = self.query("--inspect", "--query", "主页", "--limit", "1")
+        self.assertEqual(res["matches"], ["pages/主页"])
+        self.assertTrue(res["truncated"])
+        self.assertNotIn("node", res)
+
+    def test_inspect_searches_constraints_and_body_without_returning_full_text(self):
+        write_text(
+            self.project / "features/筛选面板.md",
+            make_feature("筛选面板", extra_yaml="kind: panel", body=(
+                "选择展示类别。\n\n## Interaction Constraints\n\n"
+                "- 仅在选中免費鮮花后显示确认按钮。\n"
+            )),
+        )
+        write_text(
+            self.project / "pages/搜索页.md",
+            make_page("搜索页", shot="search.png", feature="可按品种查找玫瑰。"),
+        )
+        result = self.query("--inspect", "--query", "免費鮮花", "--kind", "panel")
+        self.assertEqual(result["matches"], ["features/筛选面板"])
+        self.assertEqual(result["node"]["summary"], "选择展示类别。")
+        self.assertNotIn("显示确认按钮", json.dumps(result, ensure_ascii=False))
+        self.assertEqual(self.query("--inspect", "--query", "玫瑰")["matches"], ["pages/搜索页"])
+
+    def test_inspect_prefers_metadata_then_summary_over_body(self):
+        # Reverse the file order so alphabetical ties cannot mask a ranking regression.
+        for key, doc in [
+            ("a", make_feature("结果", body="示例。\n\n## Behavior\n\n可查看花束。")),
+            ("b", make_feature("说明", body="花束说明。")),
+            ("c", make_feature("目录", body="## 花束分类\n\n按品种分类。")),
+            ("d", make_feature("花束列表")),
+            ("e", make_feature("推荐", tags=["花束"])),
+            ("f", make_feature("花束")),
+        ]:
+            write_text(self.project / f"features/{key}.md", doc)
+        result = self.query("--inspect", "--query", "花束")
+        self.assertEqual(result["matches"], [f"features/{key}" for key in "fedcba"])
+
+    def test_route_shortest_alternatives_exclusions_and_hop_bound(self):
+        args = ("--route", "--from", "主页", "--to", "设置")
+        shortest = self.query(*args)
+        self.assertTrue(shortest["found"])
+        self.assertEqual(len(shortest["routes"]), 1)
+        first = shortest["routes"][0]
+        self.assertEqual(first["nodes"], ["pages/主页", "pages/主页/我的", "pages/主页/我的/设置"])
+        self.assertEqual(first["steps"][0]["action"], "点击我的。")
+        more = self.query(*args, "--alternatives", "3")
+        self.assertEqual([r["hops"] for r in more["routes"]], [2, 3, 3])
+        self.assertEqual(len({tuple(r["nodes"]) for r in more["routes"]}), 3)
+        skipped = self.query(*args, "--exclude", "发现,广场", "--alternatives", "3")
+        self.assertEqual([r["hops"] for r in skipped["routes"]], [2, 3])
+        self.assertFalse(self.query(*args, "--exclude", "我的")["found"])
+        self.assertFalse(self.query(*args, "--max-hops", "1")["found"])
+        self.assertTrue(self.query(*args, "--max-hops", "2")["found"])
+
+    def test_route_lateral_back_no_path_and_already_at(self):
+        lateral = self.query("--route", "--from", "热门", "--to", "我的")
+        self.assertEqual(lateral["routes"][0]["steps"][0]["kind"], "lateral")
+        self.assertIn("点击我的", lateral["report"])
+        back = self.query("--route", "--from", "设置", "--to", "发现")
+        self.assertEqual([s["kind"] for s in back["routes"][0]["steps"]], ["back", "lateral"])
+        self.assertIn("点击返回", back["report"])
+        no_route = self.query("--route", "--from", "推荐", "--to", "我的")
+        self.assertFalse(no_route["found"])
+        self.assertIn("no_route", no_route["report"])
+        same = self.query("--route", "--from", "设置", "--to", "我的/设置.md")
+        self.assertTrue(same["found"] and same["already_at"])
+        self.assertEqual(same["routes"], [])
+        self.assertIn("hops: 0", same["report"])
+
+    def test_alternative_survives_cycles_through_a_shared_node(self):
+        # Paths through x-a-v-x and x-b-v-x must not crowd out the longer simple path.
+        edges = {"s": "xp", "x": "abt", "a": "v", "b": "v", "p": "q", "q": "r", "r": "v", "v": "x"}
+        self.assertEqual(CN.shortest_paths(edges, "s", "t", 6, 2), [tuple("sxt"), tuple("spqrvxt")])
+
+    def test_workspace_and_project_boundaries(self):
+        with tempfile.TemporaryDirectory() as other:
+            (self.root / "projects/linked-ios").symlink_to(other, target_is_directory=True)
+            self.assertEqual(self.query("--overview")["project"], self.project.name)
+            for name in (other, "projects/linked-ios", "projects/../projects/" + self.project.name):
+                self.assertIn("invalid project directory", self.reject("--overview", "--project", name))
+
+    def test_route_uses_only_valid_navigation_links(self):
+        write_text(self.project / "pages/起点.md", make_page(
+            "起点", feature="[[pages/主页]]",
+            jump="`[[pages/主页]]`\n![[pages/主页]]\n[[pages/主页#不存在]]\n"
+                 "```\n[[pages/主页]]\n```\n<div>[[pages/主页]]</div>"))
+        write_text(self.project / "pages/起点/子页.md", make_page("子页"))
+        for target in ("主页", "子页"):
+            self.assertFalse(self.query("--route", "--from", "起点", "--to", target)["found"])
+        res = self.query("--inspect", "起点", "--direction", "out", "--edge-types", "parent,embed")
+        self.assertEqual({e["kind"] for e in res["edges"]}, {"parent", "embed"})
+        write_text(self.project / "pages/起点.md", make_page(
+            "起点", feature="行内示例 `<div>`", jump="[[pages/主页]]：点击 `Home`。"))
+        route = self.query("--route", "--from", "起点", "--to", "主页")
+        self.assertEqual(route["routes"][0]["steps"][0]["action"], "点击 `Home`。")
+        stub = self.query("--route", "--from", "广场", "--to", "关注")
+        self.assertEqual(stub["routes"][0]["steps"][0]["status"], "stub")
+
+    def test_node_aliases_ambiguity_and_exclusions(self):
+        for name in ("发现", "我的"):
+            path = self.project / f"pages/主页/{name}.md"
+            body = path.read_text(encoding="utf-8").replace("aliases: [我的]\n", "")
+            write_text(path, body.replace("route: branch", "route: branch\naliases: [分区, " + name + "入口]"))
+        self.assertEqual(self.query("--inspect", "我的入口")["node"]["id"], "pages/主页/我的")
+        self.assertIn("ambiguous", self.reject("--inspect", "--node", "分区"))
+        result = self.query("--route", "--from", "主页", "--to", "设置", "--exclude", "分区")
+        self.assertFalse(result["found"])
+        self.assertIn("--exclude", self.reject("--route", "--from", "我的", "--to", "设置", "--exclude", "分区"))
+
+    def test_invalid_modes_options_and_endpoints(self):
+        for args in [
+            ("--overview", "--run", "missing"), ("--overview", "--inspect"),
+            ("--overview", "--init", "demo-ios"), ("--route", "--move", "a", "b", "c"),
+            ("--overview", "--max-depth", "0"), ("--overview", "--root", "missing"),
+            ("--overview", "--project", "missing"), ("--overview", "--limit", "2"),
+            ("--inspect",), ("--inspect", "--query", " "), ("--inspect", "--node", "主页", "--query", "a"),
+            ("--inspect", "--kind", "panel", "--route-type", "page"),
+            ("--inspect", "--node", "设置", "--depth", "4"), ("--inspect", "--query", "a", "--limit", "51"),
+            ("--inspect", "--node", "主页", "--edge-types", "nav,unknown"),
+            ("--route", "--from", "主页"), ("--route", "--from", "主页", "--to", "features/筛选面板"),
+            ("--route", "--from", "主页", "--to", "主页", "--exclude", "主页"),
+            ("--route", "--from", "主页", "--to", "设置", "--exclude", "missing"),
+            ("--route", "--from", "主页", "--to", "设置", "--alternatives", "4"),
+            ("--route", "--from", "主页", "--to", "设置", "--max-hops", "13"),
+        ]:
+            with self.subTest(args=args):
+                self.reject(*args)
 
 
 class FrontmatterTests(unittest.TestCase):
@@ -1462,7 +1673,8 @@ class MoveTests(unittest.TestCase):
             self.assertEqual(help_res.returncode, 0)
             self.assertIn("--init", help_res.stdout)
             self.assertIn("--move", help_res.stdout)
-            self.assertNotIn("--limit", help_res.stdout)
+            for option in ("--overview", "--inspect", "--route", "--limit", "--json"):
+                self.assertIn(option, help_res.stdout)
             self.assertIn("--credentials", help_res.stdout)
             self.assertIn("--run", help_res.stdout)
             self.assertNotIn("--promote", help_res.stdout)

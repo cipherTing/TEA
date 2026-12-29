@@ -1,13 +1,14 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import util from "node:util";
 import vm from "node:vm";
-import { TEA_WORKER_MAP_METHODS, TEA_WORKER_TOP_METHODS } from "../protocol/method-specs.js";
+import { TEA_ALL_METHOD_NAMES } from "../protocol/method-specs.js";
 import { MATCH_MODES } from "../protocol/schemas.js";
 import { type DiffTreeInput, diffCompactTrees, parseCompactTree } from "../tree-parser.js";
 import {
   type HostRunCommand,
   normalizeWorkerPlatform,
   parseHostOutbound,
+  type SerializedWorkerError,
   type WorkerImageRef,
   type WorkerInbound,
   type WorkerPlatform,
@@ -39,7 +40,7 @@ interface PendingRpcEntry {
     wireA?: string | null,
     wireB?: string,
   ) => void;
-  onErr: (name: string, message: string, code?: string) => void;
+  onErr: (name: string, message: string, code?: string) => object;
 }
 
 interface SandboxExports {
@@ -75,10 +76,21 @@ function sendIpc(msg: WorkerInbound): boolean {
   return true;
 }
 
-function serializeError(err: unknown): { name: string; message: string; code?: string } {
+// Only the bridge can tag an RPC error. Script properties (including code and
+// origin) cannot change the classification, even when rethrowing a caught error.
+const rpcErrors = new WeakMap<object, SerializedWorkerError>();
+
+function rejectRpc(onErr: PendingRpcEntry["onErr"], failure: SerializedWorkerError): void {
+  const error = onErr(failure.name, failure.message, failure.code);
+  rpcErrors.set(error, failure);
+}
+
+function serializeError(err: unknown): SerializedWorkerError {
   if (!err || typeof err !== "object") {
-    return { name: "Error", message: safeString(err) };
+    return { origin: "script", name: "Error", message: safeString(err) };
   }
+  const rpcError = rpcErrors.get(err);
+  if (rpcError) return rpcError;
   const rec = err as Record<string, unknown>;
   let name = "Error";
   let message: string;
@@ -98,7 +110,7 @@ function serializeError(err: unknown): { name: string; message: string; code?: s
   } catch {
     code = undefined;
   }
-  return code !== undefined ? { name, message, code } : { name, message };
+  return { origin: "script", name, message, ...(code !== undefined ? { code } : {}) };
 }
 
 const pendingRpc = new Map<number, PendingRpcEntry>();
@@ -116,7 +128,7 @@ function rejectPendingForRun(runId: number, message: string, code: string): void
   for (const [rpcId, entry] of pendingRpc.entries()) {
     if (entry.runId === runId) {
       pendingRpc.delete(rpcId);
-      entry.onErr("Error", message, code);
+      rejectRpc(entry.onErr, { origin: "host", name: "Error", message, code });
     }
   }
 }
@@ -124,7 +136,8 @@ function rejectPendingForRun(runId: number, message: string, code: string): void
 function rejectAllPending(message: string, code: string): void {
   const entries = [...pendingRpc.values()];
   pendingRpc.clear();
-  for (const entry of entries) entry.onErr("Error", message, code);
+  for (const entry of entries)
+    rejectRpc(entry.onErr, { origin: "host", name: "Error", message, code });
 }
 
 const sandbox = Object.create(null) as Record<string, unknown>;
@@ -154,8 +167,7 @@ const bootstrapFn = vm.runInContext(SANDBOX_BOOTSTRAP_SOURCE, context, {
     parseTree: (tree: string, platform: unknown, onErr: (msg: string) => void) => unknown;
     diffTree: (base: unknown, cur: unknown, onErr: (msg: string) => void) => string;
   },
-  topMethods: readonly string[],
-  mapMethods: readonly string[],
+  methods: readonly string[],
   matchModes: readonly string[],
 ) => SandboxExports;
 
@@ -197,15 +209,21 @@ const sandboxExports = bootstrapFn(
     sendRpc(method, rawArgs, onOk, onErr) {
       const run = currentRun;
       if (!run) {
-        onErr(
-          "Error",
-          `Cannot call tea.${method}() outside an active tea_run_code run.`,
-          "cancelled",
-        );
+        rejectRpc(onErr, {
+          origin: "host",
+          name: "Error",
+          message: `Cannot call tea.${method}() outside an active tea_run_code run.`,
+          code: "cancelled",
+        });
         return;
       }
       if (!process.connected || typeof process.send !== "function") {
-        onErr("Error", "REPL IPC channel closed", "cancelled");
+        rejectRpc(onErr, {
+          origin: "host",
+          name: "Error",
+          message: "REPL IPC channel closed",
+          code: "cancelled",
+        });
         return;
       }
       let encoded: unknown[];
@@ -301,8 +319,7 @@ const sandboxExports = bootstrapFn(
       }
     },
   },
-  TEA_WORKER_TOP_METHODS,
-  TEA_WORKER_MAP_METHODS,
+  TEA_ALL_METHOD_NAMES,
   MATCH_MODES,
 );
 
@@ -314,6 +331,7 @@ async function handleRun(msg: HostRunCommand): Promise<void> {
         runId: msg.runId,
         ok: false,
         error: {
+          origin: "host",
           name: "Error",
           message: "REPL worker is already executing another run.",
           code: "busy",
@@ -371,7 +389,7 @@ process.on("message", (raw: unknown) => {
         entry.onOk("plain", msg.value);
       }
     } else {
-      entry.onErr(msg.error.name, msg.error.message, msg.error.code);
+      rejectRpc(entry.onErr, msg.error);
     }
     return;
   }

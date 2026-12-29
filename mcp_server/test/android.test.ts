@@ -546,6 +546,23 @@ describe("Android adapter parsers and guards", () => {
     expect(boundarySpy).toHaveBeenCalledTimes(2);
   });
 
+  it("marks confirmed action refusals separately from unclassified command failures", async () => {
+    const provider = new AndroidProvider("adb");
+    const conn = { serial: "mock" } as AndroidConnection;
+    vi.spyOn(provider, "markActionBoundary").mockResolvedValue();
+    const cmd = vi.spyOn(provider, "adbCmdWithTimeout");
+    for (const action of [
+      () => provider.launch(conn, "com.demo", ".Main"),
+      () => provider.openUrl(conn, "demo://missing"),
+      () => provider.stop(conn, "com.demo"),
+    ]) {
+      cmd.mockResolvedValueOnce({ success: true, stdout: "Error: rejected", stderr: "" });
+      await expect(action()).rejects.toMatchObject({ kind: "action_rejected", code: "command_failed" });
+      cmd.mockRejectedValueOnce(new Error("Error: rejected"));
+      await expect(action()).rejects.toMatchObject({ kind: "command", code: "command_failed" });
+    }
+  });
+
   it("uses the start result and both streams without probing or retrying URLs", async () => {
     const provider = new AndroidProvider("adb");
     vi.spyOn(provider as unknown as {markActionBoundary:()=>Promise<void>}, "markActionBoundary").mockResolvedValue(undefined);
@@ -657,8 +674,10 @@ describe("Android adapter parsers and guards", () => {
     expect(boundarySpy).toHaveBeenCalledTimes(2);
 
     shellSpy.mockRejectedValueOnce(new Error("adb offline"));
-    await expect(provider.pressKey(conn33, "enter")).rejects.toMatchObject({ code: "key_failed" });
+    await expect(provider.pressKey(conn33, "enter")).rejects.toMatchObject({ kind: "command", code: "key_failed" });
     expect(boundarySpy).toHaveBeenCalledTimes(3);
+    shellSpy.mockRejectedValueOnce(DeviceError.unreachable("disconnected"));
+    await expect(provider.pressKey(conn33, "enter")).rejects.toMatchObject({ code: "device_unreachable" });
   });
 
   it("shot_and_page_respect_sdkInt_without_runtime_fallback", async () => {
@@ -1415,12 +1434,12 @@ describe("Android adapter parsers and guards", () => {
         return { provider, adbCmdSpy, spawnedProcs };
       };
 
-      // 2a. Missing package -> helper_setup_required pointing to setup-helper.mjs without duplicate terminal prose, zero adb install
+      // 2a. Missing package -> helper_setup_required pointing to setup without duplicate terminal prose, zero adb install
       const { provider: pMissing, adbCmdSpy: missingSpy } = makePrepareProvider(null, false);
       const missingErr = await pMissing.prepare("SER1").catch((e: unknown) => e);
       expect(missingErr).toMatchObject({
         code: "helper_setup_required",
-        message: expect.stringMatching(/not installed[\s\S]*setup-helper\.mjs --platform android --device SER1/),
+        message: expect.stringMatching(/not installed[\s\S]*setup --platform android --device SER1/),
       });
       expect((missingErr as Error).message).not.toContain("in a terminal");
       expect((missingErr as Error).message).not.toContain("prepare/install");
@@ -1433,7 +1452,7 @@ describe("Android adapter parsers and guards", () => {
       );
       await expect(pMismatch.prepare("SER1")).rejects.toMatchObject({
         code: "helper_setup_required",
-        message: expect.stringMatching(/does not match local APK[\s\S]*setup-helper\.mjs --platform android --device SER1/),
+        message: expect.stringMatching(/does not match local APK[\s\S]*setup --platform android --device SER1/),
       });
       expect(mismatchSpy).not.toHaveBeenCalledWith(expect.arrayContaining(["install"]));
 

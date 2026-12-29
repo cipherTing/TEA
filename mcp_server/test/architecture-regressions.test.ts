@@ -1,5 +1,4 @@
 import fs from "node:fs";
-import fsp from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -19,8 +18,6 @@ import type { DeviceProvider } from "../src/device/types.js";
 import { FAILURE_CODES, TeaError, isFailureCode } from "../src/errors.js";
 import { errorDetail, failureSummary } from "../src/failure.js";
 import { JevService } from "../src/jev/service.js";
-import { MapCache, handleMapOverview } from "../src/map/index.js";
-import { parseMarkdownDoc } from "../src/map/parser.js";
 import { formatZodError } from "../src/protocol/index.js";
 import { TeaServer } from "../src/server.js";
 import { SessionManager } from "../src/session.js";
@@ -507,7 +504,7 @@ describe("Architecture regressions (P0-1..P0-8 & P1 invariants)", () => {
     }
   });
 
-  it("P1 core SSoT, Map exact app_id & inline code, plist security, and live IosProvider.deviceEpochMs", async () => {
+  it("P1 core SSoT, plist security, and live IosProvider.deviceEpochMs", async () => {
     // 1. failure.ts prototype-safe ReadonlyMap lookup
     expect(isFailureCode("toString")).toBe(false);
     expect(FAILURE_CODES).toContain("signing_profile_invalid");
@@ -536,53 +533,7 @@ describe("Architecture regressions (P0-1..P0-8 & P1 invariants)", () => {
       expect(msg).toMatch(/int|whole|integer/i);
     }
 
-    // 3. map/cache.ts async exact app_id match (com.acme.app MUST NOT match com.acme.app.pro or .beta)
-    const ws = makeTempDir("tea-reg-map-");
-    const writeProj = async (dir: string, name: string, appId: string) => {
-      const p = path.join(ws, "projects", dir);
-      await fsp.mkdir(path.join(p, "pages"), { recursive: true });
-      await fsp.writeFile(
-        path.join(p, "index.md"),
-        `---\nname: ${name}\napp_id: ${appId}\n---\n# ${name}\n- [[pages/home]]\n`,
-      );
-      await fsp.writeFile(
-        path.join(p, "pages/home.md"),
-        "---\nupdated_at: 2026-12-01\nsource_run: runs/2026-12-01-abcdef1234\n---\n# Home\n",
-      );
-    };
-    await writeProj("acme-base-android", "Acme", "com.acme.app");
-    await writeProj("acme-pro-android", "Acme Pro", "com.acme.app.pro");
-    const cache = new MapCache();
-    const betaOv = await handleMapOverview(
-      cache,
-      { workspaceRoot: ws },
-      { activePlatform: "android", currentForeground: "com.acme.app.beta/.MainActivity" },
-    );
-    expect(betaOv).toMatchObject({ initialized: true, multiple: true });
-    const proOv = await handleMapOverview(
-      cache,
-      { workspaceRoot: ws },
-      { activePlatform: "android", currentForeground: "com.acme.app.pro/.MainActivity" },
-    );
-    expect(proOv).toMatchObject({ initialized: true, project: "acme-pro-android", app_id: "com.acme.app.pro" });
-
-    // 4. map/parser.ts inline `<div>` does not suppress headings or wikilinks
-    const parsedDoc = parseMarkdownDoc(
-      "pages/inline.md",
-      [
-        "---",
-        "updated_at: 2026-12-01",
-        "source_run: runs/2026-12-01-abcdef1234",
-        "---",
-        "# Inline",
-        "Use `<div>` literally here.",
-        "## Navigation",
-        "- [[pages/Target]]：go",
-      ].join("\n"),
-    );
-    expect(parsedDoc.links.map((l) => l.rawTarget)).toContain("pages/Target");
-
-    // 5. plist.ts single-pass entity decode + null-prototype dict + bounds-checked codepoint
+    // 3. plist.ts single-pass entity decode + null-prototype dict + bounds-checked codepoint
     const plistObj = parsePlistXml(
       `<plist version="1.0"><dict><key>Esc</key><string>&#38;lt;</string><key>__proto__</key><string>safe</string></dict></plist>`,
     ) as Record<string, unknown>;
@@ -593,7 +544,7 @@ describe("Architecture regressions (P0-1..P0-8 & P1 invariants)", () => {
       parsePlistXml(`<plist version="1.0"><string>&#x110000;</string></plist>`),
     ).toThrow();
 
-    // 6. IosProvider.deviceEpochMs queries live /ping instead of returning frozen startup cache
+    // 4. IosProvider.deviceEpochMs queries live /ping instead of returning frozen startup cache
     let pingCalls = 0;
     let fakeNow = 1_000_000;
     const fakeConn: IosHostConnection = {

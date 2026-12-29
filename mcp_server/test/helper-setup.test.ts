@@ -1,10 +1,8 @@
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DevicectlClient, PhysicalIosDevice } from "../src/device/ios/device/devicectl.js";
 import type { ResignedRunnerResult } from "../src/device/ios/device/resigner.js";
@@ -586,52 +584,5 @@ describe("Unified 3-platform helper setup engine (Scheme A)", () => {
     );
     expect(streamingCalls).toHaveLength(0);
     expect(installApp).toHaveBeenCalledTimes(1);
-  });
-
-  it("skills/tea/scripts/setup-helper.mjs supports --help, --from-release, --flag=value, strict --mcp-dist, and rejects unreleased/invalid --platform", () => {
-    const here = path.dirname(fileURLToPath(import.meta.url));
-    const scriptPath = path.resolve(here, "..", "..", "skills", "tea", "scripts", "setup-helper.mjs");
-    const helpOut = execFileSync(process.execPath, [scriptPath, "--help"], { encoding: "utf8" });
-    expect(helpOut).toContain("-p, --platform <name>");
-    expect(helpOut).toContain("android | ios-simulator");
-    expect(helpOut).toContain("--from-release");
-    expect(helpOut).toContain("-f, --force");
-    expect(helpOut).not.toContain("ios-device");
-    expect(helpOut).not.toContain("--ipa");
-    expect(helpOut).not.toContain("--profile");
-
-    // Invalid and unreleased ios-device --platform values fail non-zero
-    for (const badPlatform of ["bogus", "ios-device"]) {
-      let failedInvalidPlatform = false;
-      try {
-        execFileSync(process.execPath, [scriptPath, `--platform=${badPlatform}`], {
-          encoding: "utf8",
-          stdio: ["ignore", "pipe", "pipe"],
-        });
-      } catch (err) {
-        failedInvalidPlatform = true;
-        const stderr = String((err as { stderr?: unknown }).stderr ?? "");
-        expect(stderr).toContain("--platform must be one of: android, ios-simulator");
-      }
-      expect(failedInvalidPlatform).toBe(true);
-    }
-
-    // Explicit invalid --mcp-dist fails fast without silently falling back to repo dist
-    let failedBadDist = false;
-    try {
-      execFileSync(
-        process.execPath,
-        [scriptPath, "--platform=android", "--mcp-dist=/nonexistent/tea-dist-path"],
-        {
-          encoding: "utf8",
-          stdio: ["ignore", "pipe", "pipe"],
-        },
-      );
-    } catch (err) {
-      failedBadDist = true;
-      const stderr = String((err as { stderr?: unknown }).stderr ?? "");
-      expect(stderr).toContain("--mcp-dist points to");
-    }
-    expect(failedBadDist).toBe(true);
   });
 });

@@ -32,7 +32,7 @@ module.exports = {
         path: "^mcp_server/src/(errors|app-info|abort|text)\\.ts$",
       },
       to: {
-        path: "^mcp_server/src/(server\\.ts|session(\\.ts|/)|kernel(\\.ts|/)|repl/|device/|map/|jev/|tools\\.ts|mcp\\.ts)",
+        path: "^mcp_server/src/(server\\.ts|session(\\.ts|/)|kernel(\\.ts|/)|repl/|device/|jev/|tools\\.ts|mcp\\.ts)",
       },
     },
     {
@@ -43,7 +43,7 @@ module.exports = {
         path: "^mcp_server/src/device/",
       },
       to: {
-        path: "^mcp_server/src/(reply\\.ts|server\\.ts|session(\\.ts|/)|kernel(\\.ts|/)|repl/|map/|jev/|tools\\.ts|mcp\\.ts)",
+        path: "^mcp_server/src/(reply\\.ts|server\\.ts|session(\\.ts|/)|kernel(\\.ts|/)|repl/|jev/|tools\\.ts|mcp\\.ts)",
       },
     },
     {
@@ -54,29 +54,7 @@ module.exports = {
         path: "^mcp_server/src/jev/",
       },
       to: {
-        path: "^mcp_server/src/(device/|server\\.ts|session(\\.ts|/)|kernel(\\.ts|/)|repl/|map/)",
-      },
-    },
-    {
-      name: "map-no-device-jev-or-upper-layers",
-      severity: "error",
-      comment: "App Map layer must not depend on device, jev, or upper orchestration layers.",
-      from: {
-        path: "^mcp_server/src/map/",
-      },
-      to: {
-        path: "^mcp_server/src/(device/|server\\.ts|session(\\.ts|/)|kernel(\\.ts|/)|repl/|jev/)",
-      },
-    },
-    {
-      name: "mcp-map-barrel-only",
-      severity: "error",
-      comment: "mcp.ts must import App Map APIs from map/index.ts instead of map/cache.ts directly.",
-      from: {
-        path: "^mcp_server/src/mcp\\.ts$",
-      },
-      to: {
-        path: "^mcp_server/src/map/cache\\.ts$",
+        path: "^mcp_server/src/(device/|server\\.ts|session(\\.ts|/)|kernel(\\.ts|/)|repl/)",
       },
     },
     {

@@ -461,8 +461,7 @@ describe("end-to-end cancellation, queuing, and error formatting", () => {
           try { await tea.waitFor(() => null, { timeoutMs: 1000 }); }
           catch (e) { inspect(e.code, e.message); }
           const caps = await tea.getCapabilities();
-          const map = await tea.map.overview({ workspaceRoot: ${JSON.stringify(tmp)} });
-          inspect("offline", caps.activeSession, map.initialized);
+          inspect("offline", caps.activeSession, 'map' in tea);
         `,
       });
       const output = textOf(result);
@@ -1096,7 +1095,7 @@ describe("end-to-end cancellation, queuing, and error formatting", () => {
         description: "Uncaught kernel error preserves single bracketed code",
         code: `await (await tea.uiTree()).byRef("@miss01").click();`,
       });
-      expect(res.isError).toBe(true);
+      expect(res.isError).toBe(false);
       const errText = (res.content[0] as { text: string }).text;
       expect(errText).toMatch(/^status: error \(\d+\.\ds\)\nerror: \[stale_element\] op=click/);
       expect(errText).not.toContain("[stale_element] [stale_element]");
@@ -1557,7 +1556,7 @@ it("keeps bindings on invalid preflight but returns to clean offline mode if run
     expect(server.sessions.transitioning).toBe(false);
     expect(server.sessions.getActive()).toBeNull();
     expect(fs.readFileSync(path.join(other,"runs"),"utf8")).toBe("existing");
-    const check = await run(`inspect(typeof original,(await tea.map.overview({workspaceRoot:${JSON.stringify(root)}})).initialized)`);
+    const check = await run(`inspect(typeof original,(await tea.getCapabilities()).activeSession)`);
     expect(textOf(check)).toContain("undefined false");
     expect((await start(root)).isError).not.toBe(true);
   } finally {

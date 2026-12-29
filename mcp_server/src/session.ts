@@ -53,7 +53,6 @@ export class Session {
   readonly provider: DeviceProvider;
   readonly connection: Connection;
   readonly runDir: RunDir;
-  readonly workspaceDir: string;
   readonly goal: string;
   readonly timeline: TimelineBuffer;
   readonly trackedPackages: Set<string>;
@@ -95,7 +94,6 @@ export class Session {
     this.provider = opts.provider;
     this.connection = opts.connection;
     this.runDir = opts.runDir;
-    this.workspaceDir = opts.runDir.workspaceRoot;
     this.goal = opts.goal;
     this.trackedPackages = opts.trackedPackages;
     this.warnings = opts.warnings;

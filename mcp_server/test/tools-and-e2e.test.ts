@@ -3,7 +3,7 @@ import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import {
   CLIENT_CAPABILITIES_META_KEY,
   CLIENT_INFO_META_KEY,
@@ -16,6 +16,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { SERVER_INSTRUCTIONS, buildApiReference } from "../src/guidance.js";
 import type { JevService } from "../src/jev/service.js";
 import { SERVER_INFO } from "../src/mcp.js";
+import { PACKAGE_INFO } from "../src/package-info.js";
 import { filterAppsByQuery } from "../src/reply.js";
 import { TeaServer } from "../src/server.js";
 import { SessionManager } from "../src/session.js";
@@ -248,6 +249,8 @@ describe("4-tool surface contract, platform neutrality, API reference, and live 
       }
 
       const byName = new Map(tools.map((t) => [t.name, t]));
+      expect(byName.get("preflight")?.description).toContain("`tea_mcp_version`");
+      expect(byName.get("tea_run_code")?.description).toContain("`status: error`");
       expect(byName.get("landing")?.description).toContain("`device`");
       expect(byName.get("tea_get_api_reference")?.description).not.toContain("auto-waiting");
       expect(byName.get("preflight")?.annotations?.idempotentHint).toBe(false);
@@ -696,7 +699,7 @@ describe("4-tool surface contract, platform neutrality, API reference, and live 
       const offlineMissingText = (offlineMissing.content[0] as { text: string }).text;
       expect(offlineMissingText).toContain("[invalid_argument]");
       expect(offlineMissingText).toContain(
-        "`tea.map.*` queries do not require `tea_get_api_reference`",
+        "requires `platform` when no device session is active",
       );
 
       const offlineAndroid = await offlineTools.get("tea_get_api_reference")!({
@@ -731,11 +734,14 @@ describe("4-tool surface contract, platform neutrality, API reference, and live 
       expect(offlineIosDevText).not.toContain("Android");
 
       // State 3: Active Android session with {}
-      await offlineTools.get("preflight")!({
+      const versionLine = `tea_mcp_version: ${PACKAGE_INFO.version}`;
+      const androidPre = await offlineTools.get("preflight")!({
         platform: "android",
         goal: "Test active Android tea_get_api_reference",
         workspace_root: tmp,
       });
+      const androidPreText = (androidPre.content[0] as { text: string }).text;
+      expect(androidPreText.match(/^tea_mcp_version: .*$/gm)).toEqual([versionLine]);
       const activeAndroidEmpty = await offlineTools.get("tea_get_api_reference")!({});
       expect(activeAndroidEmpty.isError).not.toBe(true);
       const activeAndroidText = (activeAndroidEmpty.content[0] as { text: string }).text;
@@ -795,6 +801,8 @@ describe("4-tool surface contract, platform neutrality, API reference, and live 
       });
       expect(simPre1.isError).not.toBe(true);
       const simPre1Text = (simPre1.content[0] as { text: string }).text;
+      expect(simPre1Text.match(/^tea_mcp_version: .*$/gm)).toEqual([versionLine]);
+      expect(simPre1Text.indexOf(versionLine)).toBeLessThan(simPre1Text.indexOf("Trace log:"));
       expect(simPre1Text).not.toContain("setup_notes");
       const traceRel1 = simPre1Text.match(/^Trace log: (.+)$/m)?.[1];
       expect(traceRel1).toBeTruthy();
@@ -802,6 +810,7 @@ describe("4-tool surface contract, platform neutrality, API reference, and live 
         fs.readFileSync(path.join(tmp, traceRel1!), "utf8").trim().split("\n")[0]!,
       ) as Record<string, unknown>;
       expect(firstTrace.type).toBe("session_start");
+      expect(firstTrace.tea_mcp_version).toBe(PACKAGE_INFO.version);
       expect(firstTrace.platform).toBe("ios-simulator");
       expect("setup_notes" in firstTrace).toBe(false);
 
@@ -813,6 +822,7 @@ describe("4-tool surface contract, platform neutrality, API reference, and live 
       });
       expect(simPre2.isError).not.toBe(true);
       const simPre2Text = (simPre2.content[0] as { text: string }).text;
+      expect(simPre2Text.match(/^tea_mcp_version: .*$/gm)).toEqual([versionLine]);
       const replaceMatches = simPre2Text.match(/Replaced unclosed prior session/g) ?? [];
       expect(replaceMatches).toHaveLength(1);
       const reminderStart = simPre2Text.indexOf("<system-reminder>");
@@ -822,6 +832,7 @@ describe("4-tool surface contract, platform neutrality, API reference, and live 
       const secondTrace = JSON.parse(
         fs.readFileSync(path.join(tmp, traceRel2!), "utf8").trim().split("\n")[0]!,
       ) as Record<string, unknown>;
+      expect(secondTrace.tea_mcp_version).toBe(PACKAGE_INFO.version);
       expect(secondTrace.replaced_run_dir).toBeTruthy();
       expect(
         Array.isArray(secondTrace.warnings)
@@ -1006,19 +1017,6 @@ describe("4-tool surface contract, platform neutrality, API reference, and live 
     async () => {
       const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-stdio-e2e-"));
       try {
-        const proj = path.join(tmp, "projects/demo-android");
-        fs.mkdirSync(path.join(proj, "pages"), { recursive: true });
-        fs.mkdirSync(path.join(proj, "screenshots"), { recursive: true });
-        fs.writeFileSync(path.join(proj, "screenshots/home.png"), "png");
-        fs.writeFileSync(
-          path.join(proj, "index.md"),
-          "---\nname: DemoE2E\napp_id: com.demo.e2e\n---\n# DemoE2E\n- [[pages/主页]]\n",
-        );
-        fs.writeFileSync(
-          path.join(proj, "pages/主页.md"),
-          "---\nupdated_at: 2026-11-30\nsource_run: runs/2026-11-30-a3f27c91bd\n---\n# 主页\n## Reference Screenshots\n![[screenshots/home.png]]\n## UI Layout\n<div>home</div>\n## Capabilities\n- 首页\n## Navigation\n- 无\n",
-        );
-
         const child = spawn(process.execPath, [DIST_MAIN], {
           stdio: ["pipe", "pipe", "pipe"],
           env: { ...process.env },
@@ -1143,8 +1141,8 @@ describe("4-tool surface contract, platform neutrality, API reference, and live 
                 params: {
                   name: "tea_run_code",
                   arguments: {
-                    description: "Check capabilities and offline map overview",
-                    code: `const caps = await tea.getCapabilities();\nconst ov = await tea.map.overview({ workspaceRoot: ${JSON.stringify(tmp)}, includeAudit: true });\ninspect({ active: caps.activeSession, project: ov.project, pages: ov.page_count, hasV23Methods: caps.methods.includes("fastFindByImage") && caps.methods.includes("scroll") && caps.methods.includes("swipe") && caps.methods.includes("openUrl") && caps.methods.includes("setClipboard") && caps.methods.includes("pressKey") && !caps.methods.includes("paste") && !caps.methods.includes("fast") && !caps.methods.includes("swipeTo") && !caps.methods.includes("scrollUntilVisible") && !caps.methods.includes("backgroundApp") && !caps.methods.includes("eraseText") && !caps.methods.includes("parseTree") });`,
+                    description: "Check offline capabilities and exposed methods",
+                    code: `const caps = await tea.getCapabilities();\nconst ov = "initial";\ninspect({ active: caps.activeSession, hasMap: "map" in tea || caps.methods.some(m => m.startsWith("map.")), hasV23Methods: caps.methods.includes("fastFindByImage") && caps.methods.includes("scroll") && caps.methods.includes("swipe") && caps.methods.includes("openUrl") && caps.methods.includes("setClipboard") && caps.methods.includes("pressKey") && !caps.methods.includes("paste") && !caps.methods.includes("fast") && !caps.methods.includes("swipeTo") && !caps.methods.includes("scrollUntilVisible") && !caps.methods.includes("backgroundApp") && !caps.methods.includes("eraseText") && !caps.methods.includes("parseTree") });`,
                   },
                 },
               });
@@ -1285,7 +1283,8 @@ describe("4-tool surface contract, platform neutrality, API reference, and live 
         expect(run1?.result?.structuredContent).toBeUndefined();
         const run1Text = run1?.result?.content?.[0]?.text ?? "";
         expect(run1Text).toMatch(/^status: ok \(\d+\.\ds\)\n\ntimeline:/);
-        expect(run1Text).toContain("demo-android");
+        expect(run1Text).toContain("active: false");
+        expect(run1Text).toContain("hasMap: false");
         expect(run1Text).toContain("hasV23Methods: true");
 
         const run2 = responses.find((m) => m.id === 5) as {
@@ -1310,23 +1309,10 @@ describe("4-tool surface contract, platform neutrality, API reference, and live 
   );
 
   it(
-    "validates Zod v4 schemas, rejects unknown tools with ProtocolError, discovers legacy roots/list, and streams interleaved images over SDK v2 InMemoryTransport",
+    "validates Zod v4 schemas, rejects unknown tools with ProtocolError, never requests roots/list, and streams interleaved images over SDK v2 InMemoryTransport",
     async () => {
       const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-v2-inmem-"));
       try {
-        const proj = path.join(tmp, "projects/rootdemo-android");
-        fs.mkdirSync(path.join(proj, "pages"), { recursive: true });
-        fs.mkdirSync(path.join(proj, "screenshots"), { recursive: true });
-        fs.writeFileSync(path.join(proj, "screenshots/home.png"), "png");
-        fs.writeFileSync(
-          path.join(proj, "index.md"),
-          "---\nname: RootDemo\napp_id: com.demo.root\n---\n# RootDemo\n- [[pages/主页]]\n",
-        );
-        fs.writeFileSync(
-          path.join(proj, "pages/主页.md"),
-          "---\nupdated_at: 2026-12-07\nsource_run: runs/2026-12-07-a3f27c91bd\n---\n# 主页\n## Reference Screenshots\n![[screenshots/home.png]]\n## UI Layout\n<div>home</div>\n## Capabilities\n- 首页\n## Navigation\n- 无\n",
-        );
-
         const pngBytes = await createSolidPng(16, 16, 120, 120, 120);
         const provider = {
           platform: "android" as const,
@@ -1370,12 +1356,17 @@ describe("4-tool surface contract, platform neutrality, API reference, and live 
         } as unknown as DeviceProvider;
 
         const tea = new TeaServer({ sessions: new SessionManager(() => provider) });
+        let rootsRequests = 0;
         const conn = await connectInMemoryMcpClient(tea, {
-          clientOptions: { capabilities: { roots: {} } },
+          clientOptions: {
+            capabilities: { roots: {} },
+            versionNegotiation: { mode: "legacy" },
+          },
           configureClient: (client) => {
-            client.setRequestHandler("roots/list", async () => ({
-              roots: [{ uri: pathToFileURL(tmp).href, name: "tea-root" }],
-            }));
+            client.setRequestHandler("roots/list", async () => {
+              rootsRequests += 1;
+              return { roots: [] };
+            });
           },
         });
 
@@ -1441,18 +1432,18 @@ describe("4-tool surface contract, platform neutrality, API reference, and live 
           expect(unknownErr).toBeInstanceOf(ProtocolError);
           expect((unknownErr as ProtocolError).code).toBe(ProtocolErrorCode.InvalidParams);
 
-          // 3. Legacy roots/list auto-populates tea.clientRoot for offline tea.map.overview()
-          const offlineMapRes = await conn.client.callTool({
+          // Even a legacy client advertising roots is never asked for a workspace.
+          const offline = await conn.client.callTool({
             name: "tea_run_code",
             arguments: {
-              description: "Read map overview using client root",
-              code: `const ov = await tea.map.overview(); inspect({ project: ov.project, pages: ov.page_count });`,
+              description: "Read offline capabilities",
+              code: `inspect((await tea.getCapabilities()).activeSession);`,
             },
           });
-          expect(offlineMapRes.isError).not.toBe(true);
-          expect(offlineMapRes.structuredContent).toBeUndefined();
-          expect(tea.clientRoot).toBe(tmp);
-          expect((offlineMapRes.content[0] as { text?: string })?.text).toContain("rootdemo-android");
+          expect(offline.isError).not.toBe(true);
+          expect(offline.structuredContent).toBeUndefined();
+          expect((offline.content[0] as { text?: string })?.text).toContain("false");
+          expect(rootsRequests).toBe(0);
 
           // 4. Interleaved text + image content blocks pass through McpServer without structuredContent
           const preRes = await conn.client.callTool({
@@ -1478,6 +1469,7 @@ describe("4-tool surface contract, platform neutrality, API reference, and live 
             /^image\/(png|jpeg)$/,
           );
           expect((imageBlocks[0] as { data: string }).data.length).toBeGreaterThan(10);
+          expect(rootsRequests).toBe(0);
         } finally {
           await conn.close();
         }
@@ -1493,19 +1485,6 @@ describe("4-tool surface contract, platform neutrality, API reference, and live 
     async () => {
       const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-v2-stdio-"));
       try {
-        const proj = path.join(tmp, "projects/modern-android");
-        fs.mkdirSync(path.join(proj, "pages"), { recursive: true });
-        fs.mkdirSync(path.join(proj, "screenshots"), { recursive: true });
-        fs.writeFileSync(path.join(proj, "screenshots/home.png"), "png");
-        fs.writeFileSync(
-          path.join(proj, "index.md"),
-          "---\nname: ModernE2E\napp_id: com.demo.modern\n---\n# ModernE2E\n- [[pages/主页]]\n",
-        );
-        fs.writeFileSync(
-          path.join(proj, "pages/主页.md"),
-          "---\nupdated_at: 2026-12-07\nsource_run: runs/2026-12-07-a3f27c91bd\n---\n# 主页\n## Reference Screenshots\n![[screenshots/home.png]]\n## UI Layout\n<div>home</div>\n## Capabilities\n- 首页\n## Navigation\n- 无\n",
-        );
-
         // 1. Official v2 Client + StdioClientTransport pinned to modern 2026-07-28 era via serveStdio
         const client = new Client(
           { name: "tea-v2-stdio-client", version: "1.0.0" },
@@ -1514,6 +1493,7 @@ describe("4-tool surface contract, platform neutrality, API reference, and live 
         const transport = new StdioClientTransport({
           command: process.execPath,
           args: [DIST_MAIN],
+          cwd: tmp,
           stderr: "pipe",
         });
         let stderr = "";
@@ -1552,13 +1532,13 @@ describe("4-tool surface contract, platform neutrality, API reference, and live 
           const runRes = await client.callTool({
             name: "tea_run_code",
             arguments: {
-              description: "Check offline map overview over v2 stdio",
-              code: `const ov = await tea.map.overview({ workspaceRoot: ${JSON.stringify(tmp)} }); inspect({ project: ov.project, pages: ov.page_count });`,
+              description: "Check offline capabilities over v2 stdio",
+              code: `inspect("offline", (await tea.getCapabilities()).activeSession, typeof tea.map);`,
             },
           });
           expect(runRes.isError).not.toBe(true);
           expect(runRes.structuredContent).toBeUndefined();
-          expect((runRes.content[0] as { text?: string })?.text).toContain("modern-android");
+          expect((runRes.content[0] as { text?: string })?.text).toContain("offline false undefined");
 
           const invalidRes = await client.callTool({
             name: "tea_run_code",
@@ -1684,267 +1664,6 @@ describe("4-tool surface contract, platform neutrality, API reference, and live 
       }
     },
     45_000,
-  );
-
-  it(
-    "scopes legacy roots/list fallback to offline tea_run_code with abort-safe one-shot probing",
-    async () => {
-      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-roots-scope-"));
-      const tmp2 = fs.mkdtempSync(path.join(os.tmpdir(), "tea-roots-scope-b-"));
-      try {
-        const proj = path.join(tmp, "projects/scopedemo-android");
-        fs.mkdirSync(path.join(proj, "pages"), { recursive: true });
-        fs.mkdirSync(path.join(proj, "screenshots"), { recursive: true });
-        fs.writeFileSync(path.join(proj, "screenshots/home.png"), "png");
-        fs.writeFileSync(
-          path.join(proj, "index.md"),
-          "---\nname: ScopeDemo\napp_id: com.demo.scope\n---\n# ScopeDemo\n- [[pages/主页]]\n",
-        );
-        fs.writeFileSync(
-          path.join(proj, "pages/主页.md"),
-          "---\nupdated_at: 2026-12-07\nsource_run: runs/2026-12-07-a3f27c91bd\n---\n# 主页\n## Reference Screenshots\n![[screenshots/home.png]]\n## UI Layout\n<div>home</div>\n## Capabilities\n- 首页\n## Navigation\n- 无\n",
-        );
-
-        const makeMockProvider = (): DeviceProvider =>
-          ({
-            platform: "android",
-            capabilities: () => ({
-              platform: "android",
-              supportedKeys: ["home", "enter", "backspace", "back", "recents", "notifications"],
-              supportsAppEntry: true,
-              supportsInputAppend: true,
-              supportsElementRef: false,
-            }),
-            prepare: async () => ({
-              connection: { serial: "ROOTS-DEV", token: "tok" },
-              warnings: [],
-            }),
-            deviceEpochMs: async () => Date.now(),
-            page: async () => "com.demo.scope/.MainActivity",
-            perform: async () => "ok",
-            uiSignals: async () => ({
-              nowEpochMs: Date.now(),
-              keyboardVisible: false,
-              events: [],
-            }),
-            pollCrashes: async () => ({ reports: [], maxEpochMs: null }),
-            pollSystemEvents: async (
-              _c: unknown,
-              _s: number,
-              _t: unknown,
-              _p: unknown,
-              env: unknown,
-            ) => ({
-              events: [],
-              anrs: [],
-              maxEpochMs: null,
-              updatedEnv: env,
-              discoveredPackages: [],
-            }),
-          }) as unknown as DeviceProvider;
-
-        // 1. Not triggered by tea_get_api_reference, preflight, or landing;
-        //    triggered once on offline tea_run_code and cached afterward.
-        let singleRootCalls = 0;
-        const tea1 = new TeaServer({ sessions: new SessionManager(makeMockProvider) });
-        const conn1 = await connectInMemoryMcpClient(tea1, {
-          clientOptions: { capabilities: { roots: {} } },
-          configureClient: (client) => {
-            client.setRequestHandler("roots/list", async () => {
-              singleRootCalls += 1;
-              return { roots: [{ uri: pathToFileURL(tmp).href, name: "tea-root" }] };
-            });
-          },
-        });
-        try {
-          const refRes = await conn1.client.callTool({
-            name: "tea_get_api_reference",
-            arguments: { platform: "android" },
-          });
-          expect(refRes.isError).not.toBe(true);
-          expect(singleRootCalls).toBe(0);
-
-          const preRes = await conn1.client.callTool({
-            name: "preflight",
-            arguments: { platform: "android", goal: "Verify roots scoping", workspace_root: tmp },
-          });
-          expect(preRes.isError).not.toBe(true);
-          expect(singleRootCalls).toBe(0);
-
-          const landRes = await conn1.client.callTool({
-            name: "landing",
-            arguments: { reason: "completed", note: "Finished" },
-          });
-          expect(landRes.isError).not.toBe(true);
-          expect(singleRootCalls).toBe(0);
-
-          const run1 = await conn1.client.callTool({
-            name: "tea_run_code",
-            arguments: {
-              description: "Offline map overview triggers legacy roots/list once",
-              code: `const ov = await tea.map.overview(); inspect(ov.project);`,
-            },
-          });
-          expect(run1.isError).not.toBe(true);
-          expect(singleRootCalls).toBe(1);
-          expect(tea1.clientRoot).toBe(tmp);
-          expect((run1.content[0] as { text?: string })?.text).toContain("scopedemo-android");
-
-          const run2 = await conn1.client.callTool({
-            name: "tea_run_code",
-            arguments: {
-              description: "Second offline run does not re-probe roots/list",
-              code: `inspect("second");`,
-            },
-          });
-          expect(run2.isError).not.toBe(true);
-          expect(singleRootCalls).toBe(1);
-        } finally {
-          await conn1.close();
-        }
-
-        // 2. Legacy client returning 0 roots is probed once and not re-probed on subsequent calls.
-        let zeroRootCalls = 0;
-        const teaZero = new TeaServer();
-        const connZero = await connectInMemoryMcpClient(teaZero, {
-          clientOptions: { capabilities: { roots: {} } },
-          configureClient: (client) => {
-            client.setRequestHandler("roots/list", async () => {
-              zeroRootCalls += 1;
-              return { roots: [] };
-            });
-          },
-        });
-        try {
-          await connZero.client.callTool({
-            name: "tea_run_code",
-            arguments: { description: "First 0-root run", code: `inspect(1);` },
-          });
-          await connZero.client.callTool({
-            name: "tea_run_code",
-            arguments: { description: "Second 0-root run", code: `inspect(2);` },
-          });
-          expect(zeroRootCalls).toBe(1);
-          expect(teaZero.clientRoot).toBeNull();
-        } finally {
-          await connZero.close();
-        }
-
-        // 3. Legacy client returning >=2 roots is probed once and not re-probed on subsequent calls.
-        let multiRootCalls = 0;
-        const teaMulti = new TeaServer();
-        const connMulti = await connectInMemoryMcpClient(teaMulti, {
-          clientOptions: { capabilities: { roots: {} } },
-          configureClient: (client) => {
-            client.setRequestHandler("roots/list", async () => {
-              multiRootCalls += 1;
-              return {
-                roots: [
-                  { uri: pathToFileURL(tmp).href, name: "root-a" },
-                  { uri: pathToFileURL(tmp2).href, name: "root-b" },
-                ],
-              };
-            });
-          },
-        });
-        try {
-          await connMulti.client.callTool({
-            name: "tea_run_code",
-            arguments: { description: "First multi-root run", code: `inspect(1);` },
-          });
-          await connMulti.client.callTool({
-            name: "tea_run_code",
-            arguments: { description: "Second multi-root run", code: `inspect(2);` },
-          });
-          expect(multiRootCalls).toBe(1);
-          expect(teaMulti.clientRoot).toBeNull();
-        } finally {
-          await connMulti.close();
-        }
-
-        // 4. Aborted roots/list probe does not poison rootsProbed and retries on the next run.
-        let abortRetryCalls = 0;
-        let resolveEnteredProbe!: () => void;
-        const enteredProbe = new Promise<void>((res) => {
-          resolveEnteredProbe = res;
-        });
-        let resolveProbeAborted!: () => void;
-        const probeAborted = new Promise<void>((res) => {
-          resolveProbeAborted = res;
-        });
-        const teaAbort = new TeaServer();
-        const connAbort = await connectInMemoryMcpClient(teaAbort, {
-          clientOptions: { capabilities: { roots: {} } },
-          configureClient: (client) => {
-            client.setRequestHandler("roots/list", async (_req, ctx) => {
-              abortRetryCalls += 1;
-              if (abortRetryCalls === 1) {
-                resolveEnteredProbe();
-                return new Promise((_resolve, reject) => {
-                  const onAbort = () => {
-                    resolveProbeAborted();
-                    reject(new Error("roots probe aborted"));
-                  };
-                  if (ctx.mcpReq.signal.aborted) {
-                    onAbort();
-                  } else {
-                    ctx.mcpReq.signal.addEventListener("abort", onAbort, { once: true });
-                  }
-                });
-              }
-              return { roots: [{ uri: pathToFileURL(tmp).href, name: "recovered-root" }] };
-            });
-          },
-        });
-        try {
-          const ac = new AbortController();
-          const cancelledCall = connAbort.client.callTool(
-            {
-              name: "tea_run_code",
-              arguments: {
-                description: "Cancelled during roots/list probe",
-                code: `inspect("should not run");`,
-              },
-            },
-            { signal: ac.signal },
-          );
-          await enteredProbe;
-          ac.abort("cancel during roots probe");
-          await expect(cancelledCall).rejects.toThrow();
-          await probeAborted;
-          await new Promise((r) => setTimeout(r, 20));
-          expect(abortRetryCalls).toBe(1);
-          expect(teaAbort.clientRoot).toBeNull();
-
-          const retryRes = await connAbort.client.callTool({
-            name: "tea_run_code",
-            arguments: {
-              description: "Retry after aborted roots probe succeeds",
-              code: `const ov = await tea.map.overview(); inspect(ov.project);`,
-            },
-          });
-          expect(retryRes.isError).not.toBe(true);
-          expect(abortRetryCalls).toBe(2);
-          expect(teaAbort.clientRoot).toBe(tmp);
-          expect((retryRes.content[0] as { text?: string })?.text).toContain("scopedemo-android");
-
-          await connAbort.client.callTool({
-            name: "tea_run_code",
-            arguments: {
-              description: "Subsequent call after recovered probe does not re-probe",
-              code: `inspect("cached");`,
-            },
-          });
-          expect(abortRetryCalls).toBe(2);
-        } finally {
-          await connAbort.close();
-        }
-      } finally {
-        fs.rmSync(tmp, { recursive: true, force: true });
-        fs.rmSync(tmp2, { recursive: true, force: true });
-      }
-    },
-    30_000,
   );
 
   it(

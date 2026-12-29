@@ -1,9 +1,11 @@
 ---
 name: tea-archive
-description: 维护、建档与整理 TEA 的 App 档案（projects/<项目名>-<platform>/），含页面/功能拓扑与领域契约（domain/glossary.md、domain/rules.md）。用于测试或探索结束后依据 runs/<run_id>/ 复盘更新档案，或在未操作设备时依据对话、需求文档或既有档案初始化、建模、修订、重构与巡检项目档案。不用于操作设备执行测试，也不负责撰写 runs/<run_id>/result.md 测试报告。
+description: 离线查询、维护与整理 TEA 的 App 档案（projects/<项目名>-<platform>/），含页面/功能拓扑与领域契约（domain/glossary.md、domain/rules.md）。用于测试或探索结束后依据 runs/<run_id>/ 复盘更新档案，或在未操作设备时依据对话、需求文档或既有档案初始化、建模、修订、重构与巡检项目档案。不用于操作设备执行测试，也不负责撰写 runs/<run_id>/result.md 测试报告。
 ---
 
 ## 一、适用时机
+
+- **开测前或单独查档**：在工作区用 `python3 <tea-archive_dir>/scripts/check_archive.py --overview` 查看项目和页面树。用 `--inspect` 找节点或按关键词筛选，用 `--route` 规划页面路径。详见[离线查询速查](references/app-map.md#离线查询)。查询无需连接设备或启动 MCP。
 
 - **每轮测试或探索收尾时**：对照 `runs/<run_id>/` 复盘并更新本轮实际经过的页面/功能档案、`## UI Layout`、`## Interaction Constraints`、`unexplored` 核销与 `domain/` 领域契约。
 - **长探索中途**：每新经过 2～3 个未建档页面时增量落盘，避免结尾集中遗漏。
@@ -53,4 +55,4 @@ description: 维护、建档与整理 TEA 的 App 档案（projects/<项目名>-
 |---|---|
 | [references/app-map.md](references/app-map.md) | 权威规范：目录结构、YAML 契约、图谱规则、6 问标准、HTML 线框细则、`domain/` 格式、变更维护表与脚本命令 |
 | [references/examples.md](references/examples.md) | 完整示范：各类页面、`features/` 与 `domain/{glossary,rules}.md` 写作及 HTML 线框样例 |
-| [scripts/check_archive.py](scripts/check_archive.py) | 零依赖维护与校验脚本，黑盒调用（参数查 `--help`，不必通读源码） |
+| [scripts/check_archive.py](scripts/check_archive.py) | 零依赖查询、维护与校验脚本，黑盒调用（参数查 `--help`，不必通读源码） |

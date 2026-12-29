@@ -21,7 +21,6 @@ import {
   executeOpenUrl,
   executeSleep,
 } from "./lifecycle.js";
-import { executeMapInspect, executeMapOverview, executeMapRoute } from "./map.js";
 import {
   executeFastFindByImage,
   executeScreenshot,
@@ -118,6 +117,7 @@ export class TeaKernel implements KernelContext {
           ? { includeInvisible: opts.includeInvisible }
           : {}),
       }),
+      { cause: devErr },
     ) as Error & { code?: string };
     err.code = devErr.code ?? devErr.kind;
     return err;
@@ -502,12 +502,6 @@ export class TeaKernel implements KernelContext {
         return executeWaitTransient(this, call.args, traceCtx);
       case "sleep":
         return executeSleep(this, call.args, traceCtx);
-      case "map.overview":
-        return executeMapOverview(this, call.args, traceCtx);
-      case "map.inspect":
-        return executeMapInspect(this, call.args, traceCtx);
-      case "map.route":
-        return executeMapRoute(this, call.args, traceCtx);
     }
   }
 

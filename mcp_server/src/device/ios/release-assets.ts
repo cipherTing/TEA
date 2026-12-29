@@ -1,13 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createScopedTimeout } from "../../abort.js";
 import { TeaError } from "../../errors.js";
+import { PACKAGE_INFO } from "../../package-info.js";
 import { formatFetchErrorDetail } from "../helper-http.js";
-import { type ExecFileFn, asRecord, defaultExecFile, execFailureDetail } from "../process.js";
+import { type ExecFileFn, defaultExecFile, execFailureDetail } from "../process.js";
 import { DeviceError, redactHomePath } from "../types.js";
 
 export const DEFAULT_GITHUB_RELEASE_BASE_URL_PREFIX =
@@ -41,30 +42,8 @@ const DEFAULT_CHECKSUM_TIMEOUT_MS = 30_000;
 const DEFAULT_ARCHIVE_TIMEOUT_MS = 5 * 60_000;
 const DEFAULT_EXTRACT_TIMEOUT_MS = 120_000;
 
-let cachedPackageVersion: string | null = null;
-
-/**
- * Reads the package version dynamically from `mcp_server/package.json`
- * (single source of truth; zero hardcoded release versions).
- */
 export function getTeaPackageVersion(): string {
-  if (cachedPackageVersion) return cachedPackageVersion;
-  const raw = readFileSync(new URL("../../../package.json", import.meta.url), "utf8");
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (err) {
-    throw DeviceError.command(
-      `Could not parse mcp_server/package.json: ${err instanceof Error ? err.message : String(err)}`,
-    );
-  }
-  const rec = asRecord(parsed);
-  const version = typeof rec?.version === "string" ? rec.version.trim() : "";
-  if (!version) {
-    throw DeviceError.command("Could not read package version from mcp_server/package.json.");
-  }
-  cachedPackageVersion = version;
-  return version;
+  return PACKAGE_INFO.version;
 }
 
 function normalizeReleaseVersion(version?: string): string {

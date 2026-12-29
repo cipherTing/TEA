@@ -1,5 +1,7 @@
+import { accessSync, constants, realpathSync, statSync } from "node:fs";
 import type { AppInfo } from "../app-info.js";
 import { TeaError } from "../errors.js";
+import { PACKAGE_INFO } from "../package-info.js";
 import {
   EXPOSED_PLATFORMS,
   type ExposedPlatform,
@@ -110,14 +112,34 @@ export interface TransientWaitResult {
   elapsedMs: number;
 }
 
-const HELPER_SETUP_SCRIPT_REL_PATH = "<tea_skill_dir>/scripts/setup-helper.mjs";
+// Use literal arguments even when paths or device IDs contain shell metacharacters.
+function quoteSetupArg(value: string): string {
+  if (/^[A-Za-z0-9_./:@+-]+$/.test(value)) return value;
+  const escaped =
+    process.platform === "win32" ? value.replaceAll("'", "''") : value.replaceAll("'", "'\\''");
+  return `'${escaped}'`;
+}
+
+function setupLauncher(): string {
+  const entry = process.argv[1];
+  if (entry) {
+    try {
+      const file = realpathSync(entry);
+      if (statSync(file).isFile()) {
+        accessSync(file, constants.R_OK);
+        return `node ${quoteSetupArg(file)}`;
+      }
+    } catch {
+      // A removed entry or broken link cannot be used to invoke setup.
+    }
+  }
+  return `npx -y tea-mcp@${PACKAGE_INFO.version}`;
+}
 
 function formatHelperSetupCommand(platform: ExposedPlatform, deviceId?: string | null): string {
-  const trimmedDevice = deviceId?.trim();
-  const deviceArg = trimmedDevice
-    ? ` --device ${/\s/.test(trimmedDevice) ? JSON.stringify(trimmedDevice) : trimmedDevice}`
-    : "";
-  return `node ${HELPER_SETUP_SCRIPT_REL_PATH} --platform ${platform}${deviceArg}`;
+  const device = deviceId?.trim();
+  const deviceArg = device ? ` --device ${quoteSetupArg(device)}` : "";
+  return `${setupLauncher()} setup --platform ${platform}${deviceArg}`;
 }
 
 export function helperSetupRequiredError(
@@ -134,7 +156,8 @@ export function helperSetupRequiredError(
     );
   }
   const cmd = formatHelperSetupCommand(platform, deviceId);
-  return TeaError.failure("helper_setup_required", `${reason} Setup command: \`${cmd}\``);
+  const shell = process.platform === "win32" ? " (PowerShell)" : "";
+  return TeaError.failure("helper_setup_required", `${reason} Setup command${shell}: \`${cmd}\``);
 }
 
 export interface EnvBaseline {

@@ -10,7 +10,6 @@ import {
   buildTranspileErrorResult,
   cancelledRunResult,
   formatErrorWithCode,
-  formatWorkerError,
   normalizeRunTimeoutMs,
   raceQueuedRun,
   resolveRunErrorCode,
@@ -118,11 +117,7 @@ export class ReplManager {
     return !!this.host.sessions.transitioning || this.state.kind === "resetting";
   }
 
-  async runCode(
-    req: RunCodeRequest,
-    signal?: AbortSignal,
-    prepare?: () => Promise<void>,
-  ): Promise<ToolCallResult> {
+  async runCode(req: RunCodeRequest, signal?: AbortSignal): Promise<ToolCallResult> {
     if (this.changingSession())
       return cancelledRunResult(
         "Session transition in progress. Wait for preflight or landing to finish.",
@@ -141,8 +136,6 @@ export class ReplManager {
         `tea_run_code cancelled before execution started (${req.description}).`,
       );
     }
-    if (prepare) await prepare();
-    if (!current()) return cancelledRunResult("Session changed before execution.");
     let startedExecution = false;
     const run = this.runChain.then(() => {
       if (!current()) return cancelledRunResult("Session changed while queued.");
@@ -276,10 +269,11 @@ export class ReplManager {
       compiledJs = await transpileUserCodeAsync(req.code);
       if (!current()) throw TeaError.cancelled("Session changed during compilation.");
     } catch (err) {
-      const msg = err instanceof TranspileError || err instanceof Error ? err.message : String(err);
+      const msg = err instanceof Error ? err.message : String(err);
       const { result, reminders } = buildTranspileErrorResult(
         Date.now() - startedAt,
         msg,
+        err instanceof TranspileError && current() && !signal?.aborted ? "script" : "host",
         priorStateCleared,
       );
       if (traceSession && traceRunCodeId !== null) {
@@ -429,17 +423,25 @@ export class ReplManager {
       await this.kernel.finalizeRun(scope, {
         cancelled: Boolean(signal?.aborted) || scope.isCancelled(),
       });
-      // The worker can return before outstanding device calls have drained.
-      const interrupted = !current();
-      const formattedError =
-        !result.ok && result.error
-          ? formatWorkerError(result.error)
-          : interrupted
-            ? "Session changed while finishing device operations."
-            : undefined;
+      // A session can end while an RPC is draining. Keep the original diagnostic
+      // even when the interruption takes precedence for the tool error flag.
+      const wasCancelled = signal?.aborted || scope.isCancelled();
+      let failure = result.ok ? undefined : result.error;
+      if (!current() || wasCancelled) {
+        failure = failure
+          ? { ...failure, origin: "host" }
+          : {
+              origin: "host",
+              name: "Error",
+              message: wasCancelled
+                ? "Run cancelled while finishing device operations."
+                : "Session changed while finishing device operations.",
+            };
+      } else if (!result.ok && !failure) {
+        failure = { origin: "host", name: "Error", message: "Missing worker error." };
+      }
       return await buildRunResponse({
-        ok: result.ok && !interrupted,
-        formattedError,
+        failure,
         scope,
         outputs: streamedOutputs,
         replState,
@@ -465,8 +467,7 @@ export class ReplManager {
         .finalizeRun(scope, { timedOut: !isCancelled && timedOut, cancelled: isCancelled })
         .catch(() => undefined);
       return await buildRunResponse({
-        ok: false,
-        formattedError,
+        failure: { origin: "host", name: "Error", message: msg, code },
         scope,
         outputs: streamedOutputs,
         replState,

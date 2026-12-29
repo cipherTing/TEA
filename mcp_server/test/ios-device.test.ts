@@ -639,7 +639,7 @@ describe("IosDeviceProvider", () => {
       expect(de.message).toContain("TeaHelper-unsigned-arm64.ipa");
       expect(de.message).not.toContain("build-device-unsigned.sh");
       expect(de.message).not.toContain("runHelperSetup(");
-      expect(de.message).not.toContain("setup-helper.mjs --platform ios-device");
+      expect(de.message).not.toContain("setup --platform ios-device");
       return true;
     });
     expect(noIpaHarness.spawnedCmds).toHaveLength(0);
@@ -653,7 +653,7 @@ describe("IosDeviceProvider", () => {
       expect(de.code).toBe("helper_setup_required");
       expect(de.message).toMatch(/not cached yet/);
       expect(de.message).not.toContain("runHelperSetup(");
-      expect(de.message).not.toContain("setup-helper.mjs --platform ios-device");
+      expect(de.message).not.toContain("setup --platform ios-device");
       return true;
     });
     expect(uncachedHarness.installedApps).toHaveLength(0);
@@ -666,7 +666,7 @@ describe("IosDeviceProvider", () => {
       expect(de.code).toBe("helper_setup_required");
       expect(de.message).toMatch(/not installed/);
       expect(de.message).not.toContain("runHelperSetup(");
-      expect(de.message).not.toContain("setup-helper.mjs --platform ios-device");
+      expect(de.message).not.toContain("setup --platform ios-device");
       return true;
     });
     expect(notInstalledHarness.installedApps).toHaveLength(0);

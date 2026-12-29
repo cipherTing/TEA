@@ -44,7 +44,7 @@ export const ELEMENT_REF_REGEX = /^@[0-9a-z]{6,8}$/;
 
 // Check the original container before Zod copies its enumerable fields. Otherwise
 // an empty-looking Map, Date or RegExp can silently select all option defaults.
-export function optionsObject<T extends z.ZodRawShape>(shape: T) {
+function optionsObject<T extends z.ZodRawShape>(shape: T) {
   return z.preprocess((input, ctx) => {
     if (input && typeof input === "object") {
       const proto = Object.getPrototypeOf(input);

@@ -1,17 +1,11 @@
-import { existsSync } from "node:fs";
 import { rm } from "node:fs/promises";
-import path from "node:path";
-import type { McpServer, ServerContext } from "@modelcontextprotocol/server";
+import type { McpServer } from "@modelcontextprotocol/server";
 import { raceWithAbort, runWithAbortSignal } from "./abort.js";
-import {
-  foregroundField,
-  foregroundHeader,
-  platformOsFamily,
-  type TargetPlatform,
-} from "./device/types.js";
+import { foregroundField, foregroundHeader, type TargetPlatform } from "./device/types.js";
 import { isTimeoutOrCancelled, TeaError } from "./errors.js";
 import { errorDetail } from "./failure.js";
 import { buildApiReference } from "./guidance.js";
+import { PACKAGE_INFO } from "./package-info.js";
 import {
   type LandingParams,
   LandingParamsSchema,
@@ -140,6 +134,7 @@ async function performPreflight(
     session.runDir.appendTrace({
       type: "session_start",
       session_id: session.id,
+      tea_mcp_version: PACKAGE_INFO.version,
       goal: params.goal,
       platform: session.platform,
       device: session.connection.serial,
@@ -163,6 +158,7 @@ async function performPreflight(
       `session_id: ${session.id}`,
       `run_id: ${session.runDir.runId}`,
       `started_at: ${session.runDir.startedAt}`,
+      `tea_mcp_version: ${PACKAGE_INFO.version}`,
       `platform: ${session.platform}`,
       `device: ${session.connection.serial}`,
       foregroundHeader(session.platform, session.currentPage),
@@ -280,15 +276,8 @@ async function performLanding(
   const shotsDir = session.runDir.shotsRelPath();
   const treesDir = session.runDir.treesRelPath();
   const logsDir = session.runDir.logsRelPath();
-  const resultRel = `${session.runDir.relative}/result.md`;
-  const hasResultMd = existsSync(path.join(session.runDir.absPath(), "result.md"));
   const closingReminders = [
-    `Session closed for goal ("${session.goal}"). Follow the TEA Skill closing workflow to finalize ${resultRel} and any App Map updates, reconciling facts against ${traceFile}, ${shotsDir}, ${treesDir}, and ${logsDir}.`,
-    ...(!hasResultMd
-      ? [
-          `${resultRel} is not present yet; write it using run_id=${session.runDir.runId}, platform=${platformOsFamily(session.platform)}, started_at=${session.runDir.startedAt}, ended_at=${endedAt}.`,
-        ]
-      : []),
+    `Session closed. Evidence preserved in ${session.runDir.relative}/: ${traceFile}, ${shotsDir}/, ${treesDir}/, and ${logsDir}/.`,
   ];
   const lines = [
     "status: closed",
@@ -347,7 +336,7 @@ export async function executeGetApiReference(
       errorDetail(
         TeaError.failure(
           "invalid_argument",
-          "tea_get_api_reference requires `platform` when no device session is active (call `preflight` first, then call `tea_get_api_reference({})`; `tea.map.*` queries do not require `tea_get_api_reference`).",
+          "tea_get_api_reference requires `platform` when no device session is active. Pass a platform or call `preflight` first.",
         ),
         "tea_get_api_reference",
       ),
@@ -367,7 +356,6 @@ export async function executeRunCode(
   server: TeaServer,
   params: TeaRunCodeParams,
   signal?: AbortSignal,
-  prepare?: () => Promise<void>,
 ): Promise<ToolCallResult> {
   return server.repl.runCode(
     {
@@ -376,7 +364,6 @@ export async function executeRunCode(
       timeoutMs: params.timeout_ms,
     },
     signal,
-    prepare,
   );
 }
 
@@ -385,17 +372,13 @@ export async function executeRunCode(
  * order using Zod v4 Standard Schemas and pure `content[]` results (no
  * `outputSchema` / `structuredContent`).
  */
-export function registerTeaTools(
-  mcpServer: McpServer,
-  server: TeaServer,
-  beforeRunCode?: (ctx: ServerContext) => Promise<void>,
-): void {
+export function registerTeaTools(mcpServer: McpServer, server: TeaServer): void {
   mcpServer.registerTool(
     "preflight",
     {
       title: "Start Test Session",
       description:
-        "Start a device testing session and workspace run directory (call after confirming the test plan with the user). Pass the caller's current workspace path as `workspace_root` (or a user-specified directory created first; never scan parent or home folders) plus a verifiable `goal`. Clears prior runtime variables and queued work, replaces any open session while preserving its run directory, binds the session until `landing`, and returns the session metadata (`run_id`, `started_at`, `platform`, `device`, current foreground), run paths, warnings, and any environment reminders. Call `tea_get_api_reference` separately whenever you need the `tea.*` runtime API reference.",
+        "Start a device testing session and workspace run directory. Pass the caller's current workspace path as `workspace_root` (or a user-specified directory created first; never scan parent or home folders) plus a verifiable `goal`. Clears prior runtime variables and queued work, replaces any open session while preserving its run directory, binds the session until `landing`, and returns the session metadata (`run_id`, `started_at`, `tea_mcp_version`, `platform`, `device`, current foreground), run paths, warnings, and any environment reminders. Call `tea_get_api_reference` separately whenever you need the `tea.*` runtime API reference.",
       inputSchema: toPortableMcpSchema(PreflightParamsSchema),
       annotations: {
         title: "Start Test Session",
@@ -449,7 +432,7 @@ export function registerTeaTools(
     {
       title: "Run TEA Orchestration Code",
       description:
-        "Execute TS/JS with the TEA API. Top-level bindings persist between calls until preflight or landing. `tea.map.*` and `tea.getCapabilities()` work before `preflight`. See `tea_get_api_reference` for the runtime contract.",
+        "Execute TS/JS with the TEA API. Check the response status. Script and UI failures return `status: error` and any inspected evidence with `isError` false. Top-level bindings persist between calls until preflight or landing. `tea.getCapabilities()` works before `preflight`. See `tea_get_api_reference` for the runtime contract.",
       inputSchema: toPortableMcpSchema(TeaRunCodeParamsSchema),
       annotations: {
         title: "Run TEA Orchestration Code",
@@ -459,13 +442,6 @@ export function registerTeaTools(
         openWorldHint: false,
       },
     },
-    async (args, ctx) => {
-      return executeRunCode(
-        server,
-        args,
-        ctx.mcpReq.signal,
-        beforeRunCode && (() => beforeRunCode(ctx)),
-      );
-    },
+    async (args, ctx) => executeRunCode(server, args, ctx.mcpReq.signal),
   );
 }

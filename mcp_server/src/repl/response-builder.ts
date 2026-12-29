@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import type { FailureCode } from "../errors.js";
 import { formatDelaySec, type KernelRunScope } from "../kernel.js";
 import type { ImageContent, ToolCallResult, ToolContentBlock } from "../reply.js";
 import type { Session } from "../session.js";
@@ -10,7 +11,38 @@ import {
   type RunTimelineEntry,
   sortRunTimelineEntries,
 } from "../timeline.js";
-import type { WorkerImageRef } from "./ipc-protocol.js";
+import type { SerializedWorkerError, WorkerImageRef } from "./ipc-protocol.js";
+
+// Report script and UI failures in the body so clients can still display
+// streamed evidence. Unrecognized RPC failures remain tool errors.
+const ACTION_FAILURES: ReadonlySet<string> = new Set<FailureCode>([
+  "app_not_ready",
+  "element_not_found",
+  "stale_element",
+  "target_occluded",
+  "no_focus",
+  "not_editable",
+  "set_text_rejected",
+  "set_text_failed",
+  "clipboard_failed",
+  "key_failed",
+  "unsupported_key",
+  "screen_geometry_changed",
+  "bad_request",
+  "interrupted",
+  "invalid_argument",
+  "invalid_selector",
+  "vision_not_configured",
+  "vision_target_not_found",
+]);
+
+function isRunToolError(
+  failure: Pick<SerializedWorkerError, "origin" | "code"> | undefined,
+): boolean {
+  if (!failure || failure.origin === "script") return false;
+  if (failure.origin === "action_rejected") return failure.code !== "command_failed";
+  return failure.origin === "host" || !ACTION_FAILURES.has(failure.code ?? "");
+}
 
 export interface StreamedOutputRecord {
   hostEpochMs: number;
@@ -25,7 +57,7 @@ export function formatErrorWithCode(message: string, code?: string): string {
   return `${prefix}${message}`;
 }
 
-export function formatWorkerError(error: { name: string; message: string; code?: string }): string {
+function formatWorkerError(error: SerializedWorkerError): string {
   const cleanCode = error.code?.trim();
   if (cleanCode) {
     return formatErrorWithCode(error.message, cleanCode);
@@ -43,7 +75,7 @@ export function formatWorkerError(error: { name: string; message: string; code?:
 
 export function cancelledRunResult(message: string): ToolCallResult {
   return {
-    isError: true,
+    isError: isRunToolError({ origin: "host" }),
     content: [
       {
         type: "text",
@@ -108,6 +140,7 @@ export function normalizeRunTimeoutMs(raw?: number): number {
 export function buildTranspileErrorResult(
   durationMs: number,
   message: string,
+  origin: "script" | "host",
   priorStateCleared: boolean,
 ): { result: ToolCallResult; reminders: string[] } {
   const reminders = priorStateCleared
@@ -117,7 +150,7 @@ export function buildTranspileErrorResult(
   return {
     reminders,
     result: {
-      isError: true,
+      isError: isRunToolError({ origin }),
       content: [
         {
           type: "text",
@@ -148,6 +181,10 @@ function collectReminders(
   }
   for (const w of scope.watchdogs) {
     reminders.push(`Watchdog termination detected during run: ${w}`);
+  }
+
+  if (scope.crashes.length || scope.anrs.length || scope.watchdogs.length) {
+    reminders.push("Report the failure. Never silently restart the app to hide it.");
   }
 
   if (scope.userInteractionCount > 0) {
@@ -222,8 +259,7 @@ async function resolveInspectImages(
 }
 
 export async function buildRunResponse(opts: {
-  ok: boolean;
-  formattedError?: string;
+  failure: SerializedWorkerError | undefined;
   scope: KernelRunScope;
   outputs: readonly StreamedOutputRecord[];
   replState: "preserved" | "cleared";
@@ -231,16 +267,9 @@ export async function buildRunResponse(opts: {
   startedAt: number;
   traceSession: Session | null;
 }): Promise<ToolCallResult> {
-  const {
-    ok,
-    formattedError,
-    scope,
-    outputs,
-    replState,
-    priorStateCleared,
-    startedAt,
-    traceSession,
-  } = opts;
+  const { failure, scope, outputs, replState, priorStateCleared, startedAt, traceSession } = opts;
+  const ok = failure === undefined;
+  const formattedError = failure && formatWorkerError(failure);
   const durationMs = Date.now() - startedAt;
   const reminders = collectReminders(scope, replState, priorStateCleared);
 
@@ -381,5 +410,5 @@ export async function buildRunResponse(opts: {
     }
   }
 
-  return { isError: !ok, content };
+  return { isError: isRunToolError(failure), content };
 }

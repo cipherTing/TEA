@@ -1,10 +1,5 @@
 import { z } from "zod/v4";
 import {
-  MapInspectOptionsSchema,
-  MapOverviewOptionsSchema,
-  MapRouteOptionsSchema,
-} from "../map/params.js";
-import {
   AppIdOnlyArgsSchema,
   ClickRequestSchema,
   DragOptionsSchema,
@@ -29,9 +24,8 @@ import {
   WaitTransientOptionsSchema,
 } from "./schemas.js";
 
-export type MethodTraceType = "action" | "observe" | "vision" | "map";
+export type MethodTraceType = "action" | "observe" | "vision";
 export type MethodCategory = "action" | "call" | "excluded";
-export type MethodNamespace = "top" | "map";
 
 export interface TeaMethodSpec<
   TName extends string = string,
@@ -40,7 +34,6 @@ export interface TeaMethodSpec<
   readonly name: TName;
   readonly iosOnly?: true;
   readonly androidOnly?: true;
-  readonly namespace: MethodNamespace;
   readonly category: MethodCategory;
   readonly traceType: MethodTraceType;
   readonly readOnlyTimeout: boolean;
@@ -50,13 +43,12 @@ export interface TeaMethodSpec<
 
 /**
  * Single declarative source of truth for all `tea.*` RPC methods.
- * Names, namespaces, timeline categories, trace types, read-only timeout hints,
+ * Names, timeline categories, trace types, read-only timeout hints,
  * and Zod v4 schemas are all derived from this registry.
  */
 export const TEA_METHOD_SPECS = [
   {
     name: "getCapabilities",
-    namespace: "top",
     category: "excluded",
     traceType: "observe",
     readOnlyTimeout: true,
@@ -64,7 +56,6 @@ export const TEA_METHOD_SPECS = [
   },
   {
     name: "listApps",
-    namespace: "top",
     category: "excluded",
     traceType: "observe",
     readOnlyTimeout: true,
@@ -72,7 +63,6 @@ export const TEA_METHOD_SPECS = [
   },
   {
     name: "openApp",
-    namespace: "top",
     category: "action",
     traceType: "action",
     readOnlyTimeout: false,
@@ -81,7 +71,6 @@ export const TEA_METHOD_SPECS = [
   },
   {
     name: "closeApp",
-    namespace: "top",
     category: "action",
     traceType: "action",
     readOnlyTimeout: false,
@@ -89,7 +78,6 @@ export const TEA_METHOD_SPECS = [
   },
   {
     name: "openUrl",
-    namespace: "top",
     category: "action",
     traceType: "action",
     readOnlyTimeout: false,
@@ -98,7 +86,6 @@ export const TEA_METHOD_SPECS = [
   {
     name: "isAccessibilityReady",
     iosOnly: true,
-    namespace: "top",
     category: "call",
     traceType: "observe",
     readOnlyTimeout: true,
@@ -106,7 +93,6 @@ export const TEA_METHOD_SPECS = [
   },
   {
     name: "uiTree",
-    namespace: "top",
     category: "call",
     traceType: "observe",
     readOnlyTimeout: true,
@@ -114,7 +100,6 @@ export const TEA_METHOD_SPECS = [
   },
   {
     name: "waitFor",
-    namespace: "top",
     category: "call",
     traceType: "observe",
     readOnlyTimeout: true,
@@ -123,7 +108,6 @@ export const TEA_METHOD_SPECS = [
   {
     name: "waitForPage",
     androidOnly: true,
-    namespace: "top",
     category: "call",
     traceType: "observe",
     readOnlyTimeout: true,
@@ -131,7 +115,6 @@ export const TEA_METHOD_SPECS = [
   },
   {
     name: "screenshot",
-    namespace: "top",
     category: "call",
     traceType: "observe",
     readOnlyTimeout: true,
@@ -139,7 +122,6 @@ export const TEA_METHOD_SPECS = [
   },
   {
     name: "click",
-    namespace: "top",
     category: "action",
     traceType: "action",
     readOnlyTimeout: false,
@@ -147,7 +129,6 @@ export const TEA_METHOD_SPECS = [
   },
   {
     name: "typeText",
-    namespace: "top",
     category: "action",
     traceType: "action",
     readOnlyTimeout: false,
@@ -156,7 +137,6 @@ export const TEA_METHOD_SPECS = [
   },
   {
     name: "setClipboard",
-    namespace: "top",
     category: "action",
     traceType: "action",
     readOnlyTimeout: false,
@@ -164,7 +144,6 @@ export const TEA_METHOD_SPECS = [
   },
   {
     name: "scroll",
-    namespace: "top",
     category: "action",
     traceType: "action",
     readOnlyTimeout: false,
@@ -172,7 +151,6 @@ export const TEA_METHOD_SPECS = [
   },
   {
     name: "swipe",
-    namespace: "top",
     category: "action",
     traceType: "action",
     readOnlyTimeout: false,
@@ -180,7 +158,6 @@ export const TEA_METHOD_SPECS = [
   },
   {
     name: "drag",
-    namespace: "top",
     category: "action",
     traceType: "action",
     readOnlyTimeout: false,
@@ -188,7 +165,6 @@ export const TEA_METHOD_SPECS = [
   },
   {
     name: "pressKey",
-    namespace: "top",
     category: "action",
     traceType: "action",
     readOnlyTimeout: false,
@@ -196,7 +172,6 @@ export const TEA_METHOD_SPECS = [
   },
   {
     name: "fastFindByImage",
-    namespace: "top",
     category: "call",
     traceType: "vision",
     readOnlyTimeout: true,
@@ -204,7 +179,6 @@ export const TEA_METHOD_SPECS = [
   },
   {
     name: "waitTransient",
-    namespace: "top",
     category: "call",
     traceType: "observe",
     readOnlyTimeout: true,
@@ -212,35 +186,10 @@ export const TEA_METHOD_SPECS = [
   },
   {
     name: "sleep",
-    namespace: "top",
     category: "excluded",
     traceType: "observe",
     readOnlyTimeout: false,
     argsSchema: SleepArgsSchema,
-  },
-  {
-    name: "map.overview",
-    namespace: "map",
-    category: "excluded",
-    traceType: "map",
-    readOnlyTimeout: false,
-    argsSchema: z.tuple([MapOverviewOptionsSchema.optional()]),
-  },
-  {
-    name: "map.inspect",
-    namespace: "map",
-    category: "excluded",
-    traceType: "map",
-    readOnlyTimeout: false,
-    argsSchema: z.tuple([MapInspectOptionsSchema]),
-  },
-  {
-    name: "map.route",
-    namespace: "map",
-    category: "excluded",
-    traceType: "map",
-    readOnlyTimeout: false,
-    argsSchema: z.tuple([MapRouteOptionsSchema]),
   },
 ] as const satisfies readonly TeaMethodSpec[];
 
@@ -268,14 +217,6 @@ export const TEA_METHOD_NAMES: readonly TeaMethodName[] = methodNamesForPlatform
 export const TEA_ALL_METHOD_NAMES: readonly TeaMethodName[] = TEA_METHOD_SPECS.map(
   (spec) => spec.name,
 );
-
-export const TEA_WORKER_TOP_METHODS: readonly string[] = TEA_METHOD_SPECS.filter(
-  (spec) => spec.namespace === "top",
-).map((spec) => spec.name);
-
-export const TEA_WORKER_MAP_METHODS: readonly string[] = TEA_METHOD_SPECS.filter(
-  (spec) => spec.namespace === "map",
-).map((spec) => spec.name.slice("map.".length));
 
 export const READ_ONLY_TIMEOUT_OPS: ReadonlySet<string> = new Set(
   TEA_METHOD_SPECS.filter((spec) => spec.readOnlyTimeout).map((spec) => spec.name),

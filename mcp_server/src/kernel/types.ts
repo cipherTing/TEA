@@ -2,7 +2,6 @@ import { types as utilTypes } from "node:util";
 import type { DeviceOp, TargetPlatform } from "../device/types.js";
 import type { TeaError } from "../errors.js";
 import type { JevService } from "../jev/service.js";
-import type { MapCache, MapRuntimeContext } from "../map/index.js";
 import type { PressKey } from "../protocol/schemas.js";
 import type { Session } from "../session.js";
 import type { ScreenshotHandleLike } from "../vision.js";
@@ -17,8 +16,6 @@ export interface KernelHostPort {
     getActive(): Session | null;
     requireActive(): Session;
   };
-  readonly maps: MapCache;
-  mapContext(): MapRuntimeContext;
   hasJevService(): boolean;
   getJevService(): Promise<JevService>;
 }

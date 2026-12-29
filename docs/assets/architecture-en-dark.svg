@@ -1,94 +1,190 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 512" width="1080" height="512" role="img" aria-label="TEA System Overview: Workflow Skills, 4 MCP Tools, Execution &amp; Archive Core, Android &amp; iOS Helpers">
-  <rect x="0.75" y="0.75" width="1078.5" height="510.5" rx="14" fill="#0E0E0E" stroke="#2A2724" stroke-width="1.5"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 568" width="1080" height="568" role="img" aria-label="TEA Architecture: Left column is the standalone tea-mcp engine and device helpers; center column holds runs evidence and optional tea QA skill; right column is the fully offline tea-archive skill and projects archive.">
+  <rect x="0.75" y="0.75" width="1078.5" height="566.5" rx="14" fill="#0E0E0E" stroke="#2A2724" stroke-width="1.5"/>
 
-  <text x="34" y="42" fill="#FAF6F0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="22" font-weight="700">TEA System Overview</text>
-  <text x="34" y="66" fill="#A39B91" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5">Workflow Skills · Batched Execution &amp; App Archive Core · Cross-Platform On-Device Helpers</text>
+  <!-- Header -->
+  <text x="30" y="40" fill="#FAF6F0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="22" font-weight="700">TEA Architecture</text>
+  <text x="30" y="63" fill="#A39B91" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13">Three decoupled lanes · Left spine + runs/ works standalone; optional skills layer on the right</text>
 
-  <!-- LAYER 1 -->
-  <g transform="translate(34, 86)">
-    <rect x="0" y="0" width="1012" height="114" rx="11" fill="#161514" stroke="#2E2B27" stroke-width="1.2"/>
-    <text x="18" y="23" fill="#F3C37A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12" font-weight="700">LAYER 1 · AGENT SKILLS &amp; 4 MCP TOOLS</text>
+  <!-- Top Bar: AI Agent -->
+  <rect x="30" y="80" width="1020" height="44" rx="10" fill="#161514" stroke="#2E2B27" stroke-width="1.3"/>
+  <text x="50" y="107" fill="#FAF6F0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700">AI Agent</text>
+  <text x="1030" y="106.5" text-anchor="end" fill="#9E968C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12">Cursor  ·  Claude Code  ·  Codex  ·  Antigravity  ·  VS Code  ·  OpenCode</text>
 
-    <rect x="18" y="34" width="480" height="26" rx="6" fill="#231A10" stroke="#D49A48" stroke-width="1"/>
-    <text x="30" y="51" fill="#F3C37A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12" font-weight="700">skills/tea</text>
-    <text x="486" y="51" text-anchor="end" fill="#9E968C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11.5">Plan alignment · batched flows · evidence reports</text>
+  <!-- Arrows: AI Agent -> Columns -->
+  <line x1="281" y1="124" x2="281" y2="166" stroke="#EAB366" stroke-width="1.6" stroke-linecap="round"/>
+  <polygon points="281,167 276.8,159.5 285.2,159.5" fill="#EAB366"/>
+  <rect x="234" y="133" width="94" height="19" rx="9.5" fill="#0E0E0E" stroke="#D49A48" stroke-width="1"/>
+  <text x="281" y="146.5" text-anchor="middle" fill="#F3C37A" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.2" font-weight="700">MCP (stdio)</text>
 
-    <rect x="514" y="34" width="480" height="26" rx="6" fill="#15181F" stroke="#475569" stroke-width="1"/>
-    <text x="526" y="51" fill="#93C5FD" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12" font-weight="700">skills/tea-archive</text>
-    <text x="982" y="51" text-anchor="end" fill="#9E968C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11.5">App archiving · domain cleanup · validation</text>
+  <line x1="686" y1="124" x2="686" y2="166" stroke="#7AAFF0" stroke-width="1.6" stroke-dasharray="4 4" stroke-linecap="round"/>
+  <polygon points="686,167 681.8,159.5 690.2,159.5" fill="#7AAFF0"/>
+  <rect x="652" y="133" width="68" height="19" rx="9.5" fill="#0E0E0E" stroke="#4B6385" stroke-width="1"/>
+  <text x="686" y="146.5" text-anchor="middle" fill="#93C5FD" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10.2" font-weight="600">Optional</text>
 
-    <rect x="18" y="68" width="235" height="32" rx="7" fill="#1D1B19" stroke="#2E2B27" stroke-width="1.2"/>
-      <text x="135.5" y="88.5" text-anchor="middle" fill="#ECE6DF" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12" font-weight="700">preflight</text>
-    <rect x="265" y="68" width="235" height="32" rx="7" fill="#1D1B19" stroke="#2E2B27" stroke-width="1.2"/>
-      <text x="382.5" y="88.5" text-anchor="middle" fill="#ECE6DF" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12" font-weight="700">tea_get_api_reference</text>
-    <rect x="512" y="68" width="235" height="32" rx="7" fill="#EAB366" stroke="#D49A48" stroke-width="1.2"/>
-      <text x="629.5" y="88.5" text-anchor="middle" fill="#141210" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12" font-weight="700">tea_run_code</text>
-    <rect x="759" y="68" width="235" height="32" rx="7" fill="#1D1B19" stroke="#2E2B27" stroke-width="1.2"/>
-      <text x="876.5" y="88.5" text-anchor="middle" fill="#ECE6DF" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12" font-weight="700">landing</text>
+  <line x1="944" y1="124" x2="944" y2="166" stroke="#7AAFF0" stroke-width="1.6" stroke-dasharray="4 4" stroke-linecap="round"/>
+  <polygon points="944,167 939.8,159.5 948.2,159.5" fill="#7AAFF0"/>
+  <rect x="910" y="133" width="68" height="19" rx="9.5" fill="#0E0E0E" stroke="#4B6385" stroke-width="1"/>
+  <text x="944" y="146.5" text-anchor="middle" fill="#93C5FD" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10.2" font-weight="600">Optional</text>
+
+  <!-- COLUMN 1: Standalone tea-mcp Runtime Engine -->
+  <rect x="30" y="168" width="502" height="252" rx="12" fill="#211910" stroke="#D49A48" stroke-width="1.5"/>
+  <text x="48" y="191" fill="#F3C37A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="0.2">CORE · STANDALONE (NO PYTHON OR SKILLS NEEDED)</text>
+
+  <!-- Engine header row -->
+  <text x="48" y="218" fill="#FAF6F0" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="15.5" font-weight="700">tea-mcp</text>
+  <text x="128" y="217.5" fill="#9E968C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11.5">Node.js ≥ 22</text>
+  <rect x="424" y="202" width="90" height="22" rx="11" fill="#1D1B19" stroke="#D49A48" stroke-width="1"/>
+  <text x="469" y="217" text-anchor="middle" fill="#F3C37A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="700">4 MCP tools</text>
+
+  <!-- Row 1: 4 MCP Tools -->
+  <text x="48" y="253" fill="#9E968C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="600">ENTRY</text>
+  <g transform="translate(48, 260)">
+    <rect x="0" y="0" width="84" height="30" rx="6" fill="#1D1B19" stroke="#332F2B" stroke-width="1.1"/>
+    <text x="42" y="19" text-anchor="middle" fill="#ECE6DF" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="600">preflight</text>
+
+    <rect x="92" y="0" width="174" height="30" rx="6" fill="#1D1B19" stroke="#332F2B" stroke-width="1.1"/>
+    <text x="179" y="19" text-anchor="middle" fill="#ECE6DF" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="600">tea_get_api_reference</text>
+
+    <rect x="274" y="0" width="110" height="30" rx="6" fill="#EAB366" stroke="#D49A48" stroke-width="1.1"/>
+    <text x="329" y="19" text-anchor="middle" fill="#141210" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="700">tea_run_code</text>
+
+    <rect x="392" y="0" width="74" height="30" rx="6" fill="#1D1B19" stroke="#332F2B" stroke-width="1.1"/>
+    <text x="429" y="19" text-anchor="middle" fill="#ECE6DF" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="600">landing</text>
   </g>
 
-  <!-- Down Arrows L1 -> L2 -->
-  <path d="M 276 200 L 276 226 M 271 221 L 276 227 L 281 221" fill="none" stroke="#EAB366" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 804 200 L 804 226 M 799 221 L 804 227 L 809 221" fill="none" stroke="#93C5FD" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Row 2: 3 Internal Modules -->
+  <text x="48" y="310" fill="#9E968C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="600">MODULES</text>
+  <g transform="translate(48, 317)">
+    <rect x="0" y="0" width="148" height="46" rx="7" fill="#1D1B19" stroke="#332F2B" stroke-width="1.1"/>
+    <text x="74" y="20" text-anchor="middle" fill="#ECE6DF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700">Session &amp; REPL</text>
+    <text x="74" y="36" text-anchor="middle" fill="#9E968C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10.2">Scoped · cancelable</text>
 
-  <!-- LAYER 2 -->
-  <g transform="translate(34, 232)">
-    <rect x="0" y="0" width="456" height="136" rx="11" fill="#231A10" stroke="#D49A48" stroke-width="1.4"/>
-    <text x="18" y="28" fill="#F3C37A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700">TEST EXECUTION CORE (mcp_server + optional vision)</text>
-    <text x="18" y="54" fill="#ECE6DF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.2">• Isolated persistent TS/JS runner (tea_run_code)</text>
-    <text x="18" y="76" fill="#ECE6DF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.2">• Compact UI tree, node taps, scroll / swipe &amp; input</text>
-    <text x="18" y="98" fill="#9E968C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.2">• Chronological timeline, toasts, multi-window &amp; crashes</text>
-    <text x="18" y="120" fill="#9E968C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.2">• Optional sub-1s visual locate for custom controls</text>
+    <rect x="159" y="0" width="148" height="46" rx="7" fill="#1D1B19" stroke="#332F2B" stroke-width="1.1"/>
+    <text x="233" y="20" text-anchor="middle" fill="#ECE6DF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700">Action Kernel</text>
+    <text x="233" y="36" text-anchor="middle" fill="#9E968C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10.2">Tree · waitFor · vision</text>
 
-    <!-- Bidirectional arrow -->
-    <text x="506" y="55" text-anchor="middle" fill="#F3C37A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11" font-weight="700">App Map</text>
-    <path d="M 468 68 L 544 68 M 474 63 L 467 68 L 474 73 M 538 63 L 545 68 L 538 73" fill="none" stroke="#EAB366" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-    <text x="506" y="88" text-anchor="middle" fill="#9E968C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11" font-weight="600">Evidence</text>
-
-    <rect x="556" y="0" width="456" height="136" rx="11" fill="#15181F" stroke="#475569" stroke-width="1.4"/>
-    <text x="574" y="28" fill="#93C5FD" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700">RUN EVIDENCE &amp; APP ARCHIVE (runs/ ↔ projects/)</text>
-    <text x="574" y="54" fill="#ECE6DF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.2">• Per-run evidence (runs/): trace, shots, trees &amp; report</text>
-    <text x="574" y="76" fill="#ECE6DF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.2">• App Archive (projects/): wireframes, features &amp; rules</text>
-    <text x="574" y="98" fill="#9E968C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.2">• In-script map lookup &amp; routing (tea.map.*)</text>
-    <text x="574" y="120" fill="#9E968C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.2">• Archive &amp; credential-leak validator (check_archive.py)</text>
+    <rect x="318" y="0" width="148" height="46" rx="7" fill="#1D1B19" stroke="#332F2B" stroke-width="1.1"/>
+    <text x="392" y="20" text-anchor="middle" fill="#ECE6DF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700">Logs &amp; setup</text>
+    <text x="392" y="36" text-anchor="middle" fill="#9E968C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10.2">runs/ · Helper CLI</text>
   </g>
 
-  <!-- DeviceProvider Routing L2 -> L3 -->
-  <path d="M 276 368 L 276 404 M 276 388 L 799 388 L 799 404" fill="none" stroke="#D49A48" stroke-width="1.6"/>
-  <polygon points="276,410 271,401 281,401" fill="#EAB366"/>
-  <polygon points="799,410 794,401 804,401" fill="#EAB366"/>
-  <rect x="206" y="376" width="140" height="22" rx="11" fill="#1D1B19" stroke="#2E2B27" stroke-width="1"/>
-  <text x="276" y="391" text-anchor="middle" fill="#9E968C" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="600">DeviceProvider</text>
+  <!-- Row 3: DeviceProvider Interface Bar -->
+  <rect x="48" y="376" width="466" height="30" rx="7" fill="#161514" stroke="#D49A48" stroke-width="1.1"/>
+  <text x="281" y="395" text-anchor="middle" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.2" font-weight="700" fill="#F3C37A">DeviceProvider<tspan font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="500" fill="#9E968C">  ·  Unified interface · platform-neutral</tspan></text>
 
-  <!-- LAYER 3 -->
-  <g transform="translate(34, 412)">
-    <!-- Android -->
-    <rect x="0" y="0" width="494" height="84" rx="10" fill="#161514" stroke="#22C55E" stroke-width="1.3"/>
-    <rect x="14" y="12" width="24" height="24" rx="6" fill="#0A291C"/>
-    <g transform="translate(17.5, 15.5) scale(0.71)">
+  <!-- Connectors: DeviceProvider -> Android / iOS -->
+  <path d="M 281 420 L 281 440 M 151 440 L 411 440 M 151 440 L 151 460 M 411 440 L 411 460" fill="none" stroke="#EAB366" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <polygon points="151,464 146.8,456.5 155.2,456.5" fill="#EAB366"/>
+  <polygon points="411,464 406.8,456.5 415.2,456.5" fill="#EAB366"/>
+  <rect x="218" y="430" width="126" height="19" rx="9.5" fill="#0E0E0E" stroke="#D49A48" stroke-width="1"/>
+  <text x="281" y="443.5" text-anchor="middle" fill="#F3C37A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10.2" font-weight="600">control &amp; setup</text>
+
+  <!-- Layer 3: Device Helpers -->
+  <!-- Android -->
+  <g transform="translate(30, 466)">
+    <rect x="0" y="0" width="243" height="72" rx="10" fill="#161514" stroke="#22C55E" stroke-width="1.3"/>
+    <rect x="12" y="13" width="24" height="24" rx="6" fill="#0A291C"/>
+    <g transform="translate(15.5, 16.5) scale(0.71)">
       <path d="M18.4395 5.5586c-.675 1.1664-1.352 2.3318-2.0274 3.498-.0366-.0155-.0742-.0286-.1113-.043-1.8249-.6957-3.484-.8-4.42-.787-1.8551.0185-3.3544.4643-4.2597.8203-.084-.1494-1.7526-3.021-2.0215-3.4864a1.1451 1.1451 0 0 0-.1406-.1914c-.3312-.364-.9054-.4859-1.379-.203-.475.282-.7136.9361-.3886 1.5019 1.9466 3.3696-.0966-.2158 1.9473 3.3593.0172.031-.4946.2642-1.3926 1.0177C2.8987 12.176.452 14.772 0 18.9902h24c-.119-1.1108-.3686-2.099-.7461-3.0683-.7438-1.9118-1.8435-3.2928-2.7402-4.1836a12.1048 12.1048 0 0 0-2.1309-1.6875c.6594-1.122 1.312-2.2559 1.9649-3.3848.2077-.3615.1886-.7956-.0079-1.1191a1.1001 1.1001 0 0 0-.8515-.5332c-.5225-.0536-.9392.3128-1.0488.5449zm-.0391 8.461c.3944.5926.324 1.3306-.1563 1.6503-.4799.3197-1.188.0985-1.582-.4941-.3944-.5927-.324-1.3307.1563-1.6504.4727-.315 1.1812-.1086 1.582.4941zM7.207 13.5273c.4803.3197.5506 1.0577.1563 1.6504-.394.5926-1.1038.8138-1.584.4941-.48-.3197-.5503-1.0577-.1563-1.6504.4008-.6021 1.1087-.8106 1.584-.4941z" fill="#3DDC84"/>
     </g>
-    <text x="46" y="29" fill="#FAF6F0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700">Android · Helper APK</text>
-    <rect x="414" y="12" width="64" height="22" rx="11" fill="#0C1E17" stroke="#22C55E" stroke-width="1"/>
-    <text x="446" y="27" text-anchor="middle" fill="#6EE7B7" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11" font-weight="700">Ready</text>
-    <text x="16" y="53" fill="#ECE6DF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12">• Auto-installed &amp; upgraded by Agent on first run</text>
-    <text x="16" y="72" fill="#9E968C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12">• Native UI tree, gestures, shots, toasts &amp; crash logs</text>
+    <text x="43" y="29" fill="#FAF6F0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700">Android Helper</text>
+    <rect x="177" y="15" width="54" height="20" rx="10" fill="#0C1E17" stroke="#22C55E" stroke-width="1"/>
+    <text x="204" y="28.5" text-anchor="middle" fill="#6EE7B7" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10.2" font-weight="700">Ready</text>
+    <text x="12" y="55" fill="#9E968C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10.8">APK · A11y · Shot · Toast · Crash</text>
+  </g>
 
-    <!-- iOS -->
-    <g transform="translate(518, 0)">
-      <rect x="0" y="0" width="494" height="84" rx="10" fill="#161514" stroke="#2E2B27" stroke-width="1.3"/>
-      <rect x="14" y="12" width="24" height="24" rx="6" fill="#242322"/>
-      <g transform="translate(18.5, 15.5) scale(0.67)">
-        <path d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701" fill="#FAF6F0"/>
-      </g>
-      <text x="46" y="29" fill="#FAF6F0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700">iOS · Helper</text>
-      <rect x="360" y="12" width="118" height="22" rx="11" fill="#2C1C08" stroke="#F59E0B" stroke-width="1.1"/>
-      <g transform="translate(369, 16.8) scale(0.5)">
-        <path d="M12 2.75L1.6 20.75h20.8L12 2.75zm0 5.6c.55 0 1 .45 1 1v4.65c0 .55-.45 1-1 1s-1-.45-1-1V9.35c0-.55.45-1 1-1zm0 9.65a1.15 1.15 0 1 1 0-2.3 1.15 1.15 0 0 1 0 2.3z" fill="#FBBF24"/>
-      </g>
-      <text x="429" y="27" text-anchor="middle" fill="#FCD34D" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11" font-weight="700">Simulator Only</text>
-      <text x="16" y="53" fill="#ECE6DF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12">• Supports macOS Xcode Simulator (physical device in dev)</text>
-      <text x="16" y="72" fill="#9E968C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12">• Auto-downloads prebuilt package — no local build</text>
+  <!-- iOS -->
+  <g transform="translate(289, 466)">
+    <rect x="0" y="0" width="243" height="72" rx="10" fill="#161514" stroke="#2E2B27" stroke-width="1.3"/>
+    <rect x="12" y="13" width="24" height="24" rx="6" fill="#242322"/>
+    <g transform="translate(16.5, 16.5) scale(0.67)">
+      <path d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701" fill="#FAF6F0"/>
     </g>
+    <text x="43" y="29" fill="#FAF6F0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700">iOS Helper</text>
+    <rect x="163" y="15" width="68" height="20" rx="10" fill="#2C1C08" stroke="#F59E0B" stroke-width="1"/>
+    <text x="197" y="28.5" text-anchor="middle" fill="#FCD34D" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10.2" font-weight="700">Simulator</text>
+    <text x="12" y="55" fill="#9E968C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10.8">macOS Xcode · prebuilt zip</text>
+  </g>
+
+  <!-- STRAIGHT HORIZONTAL FLOW: tea-mcp -> runs/ -->
+  <line x1="532" y1="344" x2="588" y2="344" stroke="#EAB366" stroke-width="1.7" stroke-linecap="round"/>
+  <polygon points="589,344 581.5,339.8 581.5,348.2" fill="#EAB366"/>
+  <text x="561" y="334" text-anchor="middle" fill="#F3C37A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="700">live write</text>
+
+  <!-- COLUMN 2: Optional tea Skill + runs/ Evidence -->
+  <g transform="translate(590, 168)">
+    <rect x="0" y="0" width="192" height="72" rx="10" fill="#131820" stroke="#4B6385" stroke-width="1.2" stroke-dasharray="5 4"/>
+    <text x="14" y="26" fill="#93C5FD" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12.5" font-weight="700">tea</text>
+    <rect x="140" y="12" width="40" height="19" rx="9.5" fill="#161514" stroke="#4B6385" stroke-width="0.9"/>
+    <text x="160" y="25" text-anchor="middle" fill="#93C5FD" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="9.8" font-weight="600">opt.</text>
+    <text x="14" y="46" fill="#ECE6DF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11.2" font-weight="600">QA workflow</text>
+    <text x="14" y="62" fill="#9E968C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10.2">5 Qs · baseline · report</text>
+  </g>
+
+  <line x1="686" y1="240" x2="686" y2="286" stroke="#7AAFF0" stroke-width="1.6" stroke-dasharray="4 4" stroke-linecap="round"/>
+  <polygon points="686,287 681.8,279.5 690.2,279.5" fill="#7AAFF0"/>
+  <text x="694" y="268" fill="#93C5FD" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10.2" font-weight="600">writes result.md</text>
+
+  <g transform="translate(590, 288)">
+    <rect x="0" y="0" width="192" height="132" rx="10" fill="#161514" stroke="#D49A48" stroke-width="1.3"/>
+    <text x="14" y="25" fill="#FAF6F0" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12.5" font-weight="700">runs/&lt;run_id&gt;/</text>
+    <text x="14" y="43" fill="#9E968C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10.2">Per-run facts (preserved)</text>
+    <line x1="14" y1="53" x2="178" y2="53" stroke="#2E2B27" stroke-width="1"/>
+    <text x="14" y="72" fill="#ECE6DF" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11">trace.jsonl · logs/</text>
+    <text x="14" y="90" fill="#ECE6DF" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11">shots/ · trees/</text>
+    <line x1="14" y1="100" x2="178" y2="100" stroke="#2E2B27" stroke-width="1" stroke-dasharray="3 3"/>
+    <text x="14" y="119" fill="#93C5FD" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.8">result.md</text>
+    <text x="178" y="119" text-anchor="end" fill="#9E968C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="9.6">with tea skill only</text>
+  </g>
+
+  <!-- COLUMN 3: Fully Offline Decoupled Archive Lane -->
+  <rect x="838" y="156" width="212" height="278" rx="12" fill="#11151B" stroke="#4B6385" stroke-width="1.2" stroke-dasharray="6 4"/>
+  <rect x="875" y="425" width="138" height="18" rx="9" fill="#0E0E0E" stroke="#4B6385" stroke-width="0.9"/>
+  <text x="944" y="437.5" text-anchor="middle" fill="#93C5FD" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="9.6" font-weight="700">OFFLINE · NO MCP</text>
+
+  <g transform="translate(848, 168)">
+    <rect x="0" y="0" width="192" height="72" rx="10" fill="#131820" stroke="#4B6385" stroke-width="1.2" stroke-dasharray="5 4"/>
+    <text x="14" y="26" fill="#93C5FD" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12" font-weight="700">tea-archive</text>
+    <rect x="140" y="12" width="40" height="19" rx="9.5" fill="#161514" stroke="#4B6385" stroke-width="0.9"/>
+    <text x="160" y="25" text-anchor="middle" fill="#93C5FD" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="9.8" font-weight="600">opt.</text>
+    <text x="14" y="46" fill="#ECE6DF" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.8" font-weight="600">check_archive.py</text>
+    <text x="14" y="62" fill="#9E968C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10.2">Python 3.9+ · stdlib</text>
+  </g>
+
+  <line x1="944" y1="241" x2="944" y2="286" stroke="#7AAFF0" stroke-width="1.6" stroke-dasharray="4 4" stroke-linecap="round"/>
+  <polygon points="944,287 939.8,279.5 948.2,279.5" fill="#7AAFF0"/>
+  <polygon points="944,240 939.8,247.5 948.2,247.5" fill="#7AAFF0"/>
+  <text x="952" y="268" fill="#93C5FD" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10" font-weight="600">query · edit · lint</text>
+
+  <g transform="translate(848, 288)">
+    <rect x="0" y="0" width="192" height="132" rx="10" fill="#161514" stroke="#4B6385" stroke-width="1.2"/>
+    <text x="14" y="25" fill="#FAF6F0" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12.5" font-weight="700">projects/</text>
+    <text x="14" y="43" fill="#9E968C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10.2">Reusable knowledge graph</text>
+    <line x1="14" y1="53" x2="178" y2="53" stroke="#2B384A" stroke-width="1"/>
+    <text x="14" y="72" fill="#ECE6DF" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11">index.md · pages/**</text>
+    <text x="14" y="90" fill="#ECE6DF" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11">features/ · domain/</text>
+    <line x1="14" y1="100" x2="178" y2="100" stroke="#2B384A" stroke-width="1" stroke-dasharray="3 3"/>
+    <text x="14" y="119" fill="#9E968C" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9.8">credentials.yaml</text>
+    <text x="178" y="119" text-anchor="end" fill="#9E968C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="9.0">refs only</text>
+  </g>
+
+  <!-- STRAIGHT HORIZONTAL OPTIONAL FLOW: runs/ -> projects/ (drawn above Column 3) -->
+  <line x1="782" y1="354" x2="841" y2="354" stroke="#7AAFF0" stroke-width="1.7" stroke-dasharray="4 4" stroke-linecap="round"/>
+  <polygon points="847,354 839.5,349.8 839.5,358.2" fill="#7AAFF0"/>
+  <rect x="786" y="331" width="48" height="16" rx="4" fill="#0E0E0E"/>
+  <text x="810" y="343" text-anchor="middle" fill="#93C5FD" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="9.8" font-weight="600">archive</text>
+
+  <!-- Bottom Right Legend Card -->
+  <g transform="translate(590, 466)">
+    <rect x="0" y="0" width="460" height="72" rx="10" fill="#161514" stroke="#2E2B27" stroke-width="1.2"/>
+    <line x1="18" y1="22" x2="54" y2="22" stroke="#EAB366" stroke-width="2" stroke-linecap="round"/>
+    <polygon points="58,22 51,18.2 51,25.8" fill="#EAB366"/>
+    <text x="68" y="26" fill="#ECE6DF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11.2" font-weight="600">Core runtime path &amp; live writes (standalone)</text>
+
+    <line x1="18" y1="42" x2="54" y2="42" stroke="#7AAFF0" stroke-width="1.8" stroke-dasharray="4 4" stroke-linecap="round"/>
+    <polygon points="58,42 51,38.2 51,45.8" fill="#7AAFF0"/>
+    <text x="68" y="46" fill="#ECE6DF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="11.2" font-weight="600">Optional skills &amp; offline archive (decoupled from MCP)</text>
+
+    <text x="18" y="62.5" fill="#9E968C" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="10.2">MCP-only mode: keep the left column + runs/ to test apps end-to-end</text>
   </g>
 </svg>

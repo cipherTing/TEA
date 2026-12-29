@@ -11,6 +11,7 @@ import {
 } from "../src/device/helper-http.js";
 import { SERVER_INSTRUCTIONS, buildApiReference } from "../src/guidance.js";
 import { formatDelaySec } from "../src/kernel.js";
+import { PACKAGE_INFO } from "../src/package-info.js";
 import { TeaServer } from "../src/server.js";
 import {
   assertAllowedKeys,
@@ -100,7 +101,12 @@ describe("core stateless utilities", () => {
       expect(wd.absPath.endsWith(".log")).toBe(true);
       expect(wd.runRelPath).toBe("logs/watchdog-0001.log");
 
-      run.appendTrace({ type: "session_start", session_id: "s-1", goal: "verify" });
+      run.appendTrace({
+        type: "session_start",
+        session_id: "s-1",
+        tea_mcp_version: PACKAGE_INFO.version,
+        goal: "verify",
+      });
       run.appendTrace({ type: "tool", op: "tea_get_api_reference", ok: true });
       await run.flush();
       const lines = fs
@@ -109,7 +115,12 @@ describe("core stateless utilities", () => {
         .split("\n")
         .map((l) => JSON.parse(l) as Record<string, unknown>);
       expect(lines).toHaveLength(2);
-      expect(lines[0]).toMatchObject({ seq: 1, type: "session_start", session_id: "s-1" });
+      expect(lines[0]).toMatchObject({
+        seq: 1,
+        type: "session_start",
+        session_id: "s-1",
+        tea_mcp_version: PACKAGE_INFO.version,
+      });
       expect(run.startedAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/);
       expect(lines[0]?.ts).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}$/);
       expect(typeof lines[0]?.elapsed_ms).toBe("number");
@@ -1267,7 +1278,7 @@ describe("core stateless utilities", () => {
     const setupErr = helperSetupRequiredError("ios-simulator", "Helper is not installed.", "SIM-1");
     expect(setupErr.code).toBe("helper_setup_required");
     expect(setupErr.message).toContain("Helper is not installed.");
-    expect(setupErr.message).toContain("setup-helper.mjs --platform ios-simulator --device SIM-1");
+    expect(setupErr.message).toContain("setup --platform ios-simulator --device SIM-1");
     expect(setupErr.message).not.toContain("in a terminal");
     expect(setupErr.message).not.toContain("retry `preflight`");
     const setupRendered = errorDetail(setupErr, "preflight");
