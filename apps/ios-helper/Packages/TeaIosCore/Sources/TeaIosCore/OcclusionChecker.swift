@@ -163,8 +163,9 @@ public enum OcclusionChecker {
     ///   clipped bounds) so partially covered controls tap their visible sub-region rather than a blocked center.
     /// - Always verifies the resolved tap point via `fetchOccluder` (`_XCT_requestElementAtPoint:`) and rejects ONLY
     ///   confirmed cross-process (e.g. `SpringBoard` alert / `InputUI` keyboard — where in-process `IsVisible` can
-    ///   still report `true`!) or cross-window (`hit.windowContextID != targetWindowContextID`) occlusion with
-    ///   `.targetOccluded`; same-window hits (such as transparent enlarged hit-area buttons) pass cleanly.
+    ///   still report `true`!) or same-process cross-window occlusion where the hit window is not confirmed to lie
+    ///   strictly below the target window (`hitLayer < targetLayer`, queried lazily via `fetchWindowLayers`);
+    ///   same-window hits (such as transparent enlarged hit-area buttons) pass cleanly.
     public static func resolveTapPoint(
         probe: ElementProbeResult,
         targetDescription: String,
@@ -178,7 +179,8 @@ public enum OcclusionChecker {
         rotation: Int? = nil,
         offsetPxX: Double = 0,
         offsetPxY: Double = 0,
-        fetchOccluder: ((_ tapScreenPt: IosPointPt) -> HitTestObservation?)? = nil
+        fetchOccluder: ((_ tapScreenPt: IosPointPt) -> HitTestObservation?)? = nil,
+        fetchWindowLayers: (() -> [Int64: Int]?)? = nil
     ) throws -> ResolvedTapPoint {
         guard offsetPxX.isFinite && offsetPxY.isFinite else {
             throw HelperCommandError(
@@ -282,29 +284,47 @@ public enum OcclusionChecker {
             targetDescription: targetDescription,
             tapPxX: resolved.tapPxX,
             tapPxY: resolved.tapPxY,
-            hitTest: occluder
+            hitTest: occluder,
+            fetchWindowLayers: fetchWindowLayers
         )
 
         return resolved
     }
 
-    /// Fallback cross-window / cross-process hit-test check used only when a live `axElement`
-    /// attribute probe is unavailable.
+    /// Evaluates OS hit-test ownership and window Z-order:
+    /// - Same-window hits pass with zero extra queries.
+    /// - Cross-process hits always reject with `.targetOccluded`.
+    /// - Same-process cross-window hits lazily query live window Z-order (`fetchWindowLayers`) and
+    ///   allow ONLY when both layers are known and `hitLayer < targetLayer` (AX hit-test penetrated
+    ///   an upper overlay window like `UITextEffectsWindow` to a lower window); otherwise fail closed.
     public static func evaluateHitTest(
         targetOwnerPid: Int32?,
         targetWindowContextID: Int64?,
         targetDescription: String,
         tapPxX: Int,
         tapPxY: Int,
-        hitTest: HitTestObservation?
+        hitTest: HitTestObservation?,
+        fetchWindowLayers: (() -> [Int64: Int]?)? = nil
     ) throws {
         guard let hit = hitTest, hit.pid > 0 else { return }
         guard let targetPid = targetOwnerPid, targetPid > 0 else { return }
         let targetCtx = targetWindowContextID ?? 0
 
+        var confirmedUpperWindow = false
         if hit.pid == targetPid {
             if hit.windowContextID <= 0 || targetCtx <= 0 || hit.windowContextID == targetCtx {
                 return
+            }
+            if let layers = fetchWindowLayers?(),
+               let hitLayer = layers[hit.windowContextID],
+               let targetLayer = layers[targetCtx]
+            {
+                if hitLayer < targetLayer {
+                    return
+                }
+                if hitLayer > targetLayer {
+                    confirmedUpperWindow = true
+                }
             }
         }
         throw makeOccludedError(
@@ -313,7 +333,8 @@ public enum OcclusionChecker {
             targetWindowContextID: targetCtx,
             tapPxX: tapPxX,
             tapPxY: tapPxY,
-            hitTest: hit
+            hitTest: hit,
+            confirmedUpperWindow: confirmedUpperWindow
         )
     }
 
@@ -323,7 +344,8 @@ public enum OcclusionChecker {
         targetWindowContextID: Int64?,
         tapPxX: Int,
         tapPxY: Int,
-        hitTest: HitTestObservation?
+        hitTest: HitTestObservation?,
+        confirmedUpperWindow: Bool = false
     ) -> HelperCommandError {
         if let hit = hitTest, hit.pid > 0 {
             if let targetPid = targetOwnerPid, targetPid > 0, hit.pid != targetPid {
@@ -341,9 +363,10 @@ public enum OcclusionChecker {
             }
             let targetCtx = targetWindowContextID ?? 0
             if hit.windowContextID > 0 && targetCtx > 0 && hit.windowContextID != targetCtx {
+                let windowPhrase = confirmedUpperWindow ? "an upper window" : "another window"
                 return HelperCommandError(
                     code: .targetOccluded,
-                    message: "Target [\(targetDescription)] at (\(tapPxX),\(tapPxY)) is occluded by an upper window (windowContextID=\(hit.windowContextID), targetWindowContextID=\(targetCtx))."
+                    message: "Target [\(targetDescription)] at (\(tapPxX),\(tapPxY)) is occluded by \(windowPhrase) (windowContextID=\(hit.windowContextID), targetWindowContextID=\(targetCtx))."
                 )
             }
         }

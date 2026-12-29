@@ -716,7 +716,14 @@ describe("core stateless utilities", () => {
     expect(OpenUrlArgsSchema.safeParse([""]).success).toBe(false);
 
     expect(SetClipboardArgsSchema.parse(["hello"])).toEqual(["hello"]);
+    expect(SetClipboardArgsSchema.parse([{ secretRef: "credentials.yaml#/app/token" }])).toEqual([
+      { secretRef: "credentials.yaml#/app/token" },
+    ]);
     expect(SetClipboardArgsSchema.safeParse([""]).success).toBe(false);
+    expect(SetClipboardArgsSchema.safeParse([{ secretRef: "" }]).success).toBe(false);
+    expect(
+      SetClipboardArgsSchema.safeParse([{ secretRef: "credentials.yaml#/a", extra: 1 }]).success,
+    ).toBe(false);
 
     expect(PressKeyArgsSchema.parse(["home"])).toEqual(["home"]);
     expect(PressKeyArgsSchema.parse(["paste"])).toEqual(["paste"]);

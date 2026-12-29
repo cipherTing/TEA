@@ -566,6 +566,10 @@ public struct PixelBounds: Codable, Equatable, Sendable {
         return (l < r && t < b) ? PixelBounds(left: l, top: t, right: r, bottom: b) : .empty
     }
 
+    public func intersects(_ other: PixelBounds) -> Bool {
+        !intersected(with: other).isEmpty
+    }
+
     public static func safeRoundedInt(_ value: Double) -> Int? {
         guard value.isFinite else { return nil }
         let rounded = value.rounded()

@@ -199,6 +199,102 @@ def _split_yaml_mapping_entry(content: str) -> tuple[str, str] | None:
     return None
 
 
+def _escape_pointer_segment(segment: str) -> str:
+    return segment.replace("~", "~0").replace("/", "~1")
+
+
+def parse_credentials_key_paths(cred_path: Path) -> list[tuple[str, list[str]]]:
+    """Return keyless grouped YAML pointer paths [(parent_path, [leaf_keys])] without ever exposing values."""
+    try:
+        raw_lines = cred_path.read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, UnicodeError):
+        return []
+
+    stack: list[tuple[int, str]] = []
+    grouped: dict[str, list[str]] = {}
+    order: list[str] = []
+
+    for raw in raw_lines:
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#") or stripped in {"---", "..."}:
+            continue
+        indent = len(raw) - len(raw.lstrip(" "))
+        cleaned = strip_unquoted_comment(stripped)
+        if not cleaned or cleaned.startswith("-"):
+            continue
+        kv = _split_yaml_mapping_entry(cleaned)
+        if kv is None:
+            continue
+        raw_key, raw_val = kv
+        key = unquote_scalar(raw_key.strip())
+        if not key:
+            continue
+        while stack and stack[-1][0] >= indent:
+            stack.pop()
+        escaped_key = _escape_pointer_segment(key)
+        val_clean = strip_unquoted_comment(raw_val.strip())
+        if not val_clean:
+            stack.append((indent, escaped_key))
+            continue
+        if val_clean in {"{}", "[]", "null", "~"}:
+            continue
+        parent_path = "/".join(seg for _, seg in stack)
+        if parent_path not in grouped:
+            grouped[parent_path] = []
+            order.append(parent_path)
+        if escaped_key not in grouped[parent_path]:
+            grouped[parent_path].append(escaped_key)
+
+    return [(parent, grouped[parent]) for parent in order]
+
+
+def format_credential_key_hints(
+    project_dir: Path,
+    project_summary_dict: dict,
+    explicit_creds: Path | None,
+) -> list[str]:
+    cred_path, _ = resolve_credentials_path(project_dir, explicit_creds)
+    if cred_path is None:
+        return []
+    groups = parse_credentials_key_paths(cred_path)
+    if not groups:
+        return []
+
+    rel_name = cred_path.name
+    try:
+        rel_name = cred_path.resolve().relative_to(project_dir.resolve().parent.parent).as_posix()
+    except ValueError:
+        pass
+
+    candidates: set[str] = set()
+    name = project_summary_dict.get("name")
+    if isinstance(name, str) and name.strip():
+        candidates.add(_nfc(name.strip()).casefold())
+    proj = project_summary_dict.get("project")
+    if isinstance(proj, str) and proj.strip():
+        stem = proj.strip()
+        for suffix in VALID_PROJECT_PLATFORM_SUFFIXES:
+            if stem.endswith(suffix):
+                stem = stem[: -len(suffix)]
+                break
+        if stem:
+            candidates.add(_nfc(stem).casefold())
+
+    matched = [
+        g for g in groups
+        if g[0] and _nfc(g[0].split("/", 1)[0]).casefold() in candidates
+    ]
+    selected = matched if matched else groups
+    hints: list[str] = []
+    for parent, leaves in selected:
+        prefix = f"{rel_name}#/{parent}/" if parent else f"{rel_name}#/"
+        if len(leaves) == 1:
+            hints.append(f"{prefix}{leaves[0]}")
+        else:
+            hints.append(f"{prefix}{{{','.join(leaves)}}}")
+    return hints
+
+
 def parse_credentials_values(cred_path: Path) -> list[str]:
     """Extract effective credential scalar values without key paths or regex guessing."""
     try:
@@ -2344,7 +2440,8 @@ def select_project(workspace, selector, overview):
         reason = "ambiguous app_id" if hits else "project not found"
         raise ValueError(f"{reason}: {selector}. Available: {', '.join(p.name for p in candidates)}")
     hint = "Multiple App Map projects found. Select one with --project:\n" + "\n".join(
-        f"- {s['project_dir']} {s.get('app_id', '')}".rstrip() for s in summaries
+        f"- {s['project_dir']} (app_id: {s['app_id']})" if s.get("app_id") else f"- {s['project_dir']}"
+        for s in summaries
     )
     if not overview:
         raise ValueError(hint)
@@ -2362,7 +2459,7 @@ def node_label(node):
     return " ".join(parts)
 
 
-def overview_result(graph, project, args):
+def overview_result(graph, project, args, project_path=None):
     nodes = graph.nodes
     groups = defaultdict(list)
     for key, node in sorted(nodes.items()):
@@ -2374,7 +2471,12 @@ def overview_result(graph, project, args):
     if args.root:
         roots = [graph.resolve(args.root, page=True)]
     tree = []
-    lines = [f"project: {project['project_dir']} {project.get('app_id', '')}".rstrip(),
+    project_line = (
+        f"project: {project['project_dir']} (app_id: {project['app_id']})"
+        if project.get("app_id")
+        else f"project: {project['project_dir']}"
+    )
+    lines = [project_line,
              f"stats: {len(pages)} pages, {len(groups['feature'])} features, {len(groups['domain'])} domain",
              "tree:"]
 
@@ -2398,6 +2500,15 @@ def overview_result(graph, project, args):
             lines.extend(f"- {node_label(nodes[i])}" for i in groups[group])
     result = {"initialized": True, "tree": tree, "page_count": len(pages),
               "feature_count": len(groups["feature"]), "domain_count": len(groups["domain"])}
+    cred_hints = (
+        format_credential_key_hints(project_path, project, args.credentials)
+        if project_path is not None
+        else []
+    )
+    if cred_hints:
+        result["credentials"] = cred_hints
+        lines.append("credentials:")
+        lines.extend(f"- {h}" for h in cred_hints)
     if args.include_audit:
         result.update(audit_errors=len(graph.errors), audit_warnings=len(graph.warnings),
                       audit={"errors": graph.errors, "warnings": graph.warnings})
@@ -2576,7 +2687,7 @@ def query_archive(args, selector):
     validate_project(project, graph=graph)
     summary = project_summary(project, graph.nodes.get("index", {}))
     if args.overview:
-        result = overview_result(graph, summary, args)
+        result = overview_result(graph, summary, args, project_path=project)
     elif args.inspect:
         result = inspect_result(graph, args)
     else:

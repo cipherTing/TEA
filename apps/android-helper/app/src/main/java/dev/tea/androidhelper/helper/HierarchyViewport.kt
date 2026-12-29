@@ -5,10 +5,15 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 
 /** Pure-Kotlin screen rectangle shared by tree dumping, occlusion checks, and viewport clipping. */
-internal data class BoundsBox(val left: Int, val top: Int, val right: Int, val bottom: Int) {
+data class BoundsBox(val left: Int, val top: Int, val right: Int, val bottom: Int) {
     val width: Int get() = (right - left).coerceAtLeast(0)
     val height: Int get() = (bottom - top).coerceAtLeast(0)
     val isEmpty: Boolean get() = width <= 0 || height <= 0
+
+    fun intersects(other: BoundsBox): Boolean =
+        !isEmpty && !other.isEmpty &&
+            maxOf(left, other.left) < minOf(right, other.right) &&
+            maxOf(top, other.top) < minOf(bottom, other.bottom)
 
     override fun toString(): String = "[$left,$top][$right,$bottom]"
 

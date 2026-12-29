@@ -67,7 +67,14 @@ data class NodeSemanticFingerprint(
     val text: String?,
     val label: String?,
     val editable: Boolean = false,
+    val bounds: BoundsBox? = null,
 ) {
+    val isAnonymousShell: Boolean
+        get() = !editable &&
+            normalizeIdentityText(resourceId).isEmpty() &&
+            normalizeIdentityText(label).isEmpty() &&
+            normalizeIdentityText(text).isEmpty()
+
     val summary: String
         get() {
             val shortClass = className.substringAfterLast('.').ifBlank { className }
@@ -96,6 +103,17 @@ data class NodeSemanticFingerprint(
                 return true
             }
             return false
+        }
+
+        /**
+         * Returns `true` when a non-editable anonymous shell (own `resourceId`, `label`, and `text`
+         * all empty) has visibly relocated completely outside its snapshot bounds.
+         */
+        fun hasDisjointAnonymousBounds(before: NodeSemanticFingerprint, liveBounds: BoundsBox?): Boolean {
+            if (!before.isAnonymousShell) return false
+            val snapBounds = before.bounds ?: return false
+            if (snapBounds.isEmpty || liveBounds == null || liveBounds.isEmpty) return false
+            return !snapBounds.intersects(liveBounds)
         }
     }
 }

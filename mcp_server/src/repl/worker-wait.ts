@@ -11,9 +11,15 @@ export const WAIT_FOR_SOURCE = `
       throw invalidArgument("Expected waitFor(select, { timeoutMs, includeSnapshot? })");
     }
     return runWait("waitFor", snap => {
-      const invalid = "waitFor requires a synchronous callback returning a node from the current snapshot or null";
+      const invalid = "waitFor requires a synchronous callback returning a node from the current snapshot, null, undefined, or false";
       const node = synchronousResult(select(snap), invalid);
-      if (node != null && weakMapGet.call(nodeLinks, node)?.owner !== weakMapGet.call(snapshotState, snap).owner) {
+      if (node === false || node == null) return null;
+      if (node === true) {
+        throw invalidArgument(
+          "waitFor callback returned boolean true; return a current-snapshot node instead (put negated checks before the node, e.g. !gone && target)",
+        );
+      }
+      if (weakMapGet.call(nodeLinks, node)?.owner !== weakMapGet.call(snapshotState, snap).owner) {
         throw invalidArgument(invalid);
       }
       return node;

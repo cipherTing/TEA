@@ -957,7 +957,8 @@ export function parseCompactTree(
     if (prefix.ref !== undefined) {
       Object.defineProperty(node, "ref", { value: prefix.ref, enumerable: true });
     }
-    if (attrs["app-id"] !== undefined) node.appId = attrs["app-id"];
+    const inheritedAppId = attrs["app-id"] ?? parentNode?.appId;
+    if (inheritedAppId !== undefined) node.appId = inheritedAppId;
     if (attrs.text !== undefined) node.text = attrs.text;
     if (attrs.label !== undefined) node.label = attrs.label;
     if (attrs.value !== undefined) node.value = attrs.value;

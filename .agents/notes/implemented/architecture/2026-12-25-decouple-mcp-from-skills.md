@@ -16,6 +16,8 @@ Status: implemented
 - [tea-archive](../../../../skills/tea-archive/SKILL.md)负责应用档案。[离线脚本](../../../../skills/tea-archive/scripts/check_archive.py)在校验 Markdown、页面链接和交互约束时收集查询所需信息。概览、正文检索和路径规划共用这套解析结果，无需连接设备或启动 MCP。
 - [tea](../../../../skills/tea/SKILL.md)保留完整 QA 协作流程。开场明确验收范围与授权，执行中核对基线、相邻状态和消耗，收尾按[报告规范](../../../../skills/tea/references/test-results.md)交付，并衔接离线归档。设备接口细节统一查运行手册。
 
+> **部分取代**：[后续决策](2026-12-29-mcp-execution-model-and-neutrality.md)将执行期动作前基线与相邻控件核对下沉至 MCP 运行手册，并移除了手册中笼统的外部 CLI 禁令；本文其余解耦架构保持活跃。
+
 ## Alternatives considered
 
 **保留 `mcp_server/src/map/` 和 `roots/list`。** 旧调用方可以沿用原入口，也能从客户端发现候选目录。代价是离线查档仍依赖 MCP，两套解析逻辑仍可能对同一条路径给出不同结果。改由调用方明确工作区，查档时直接选项目。

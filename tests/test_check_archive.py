@@ -373,6 +373,7 @@ class ArchiveQueryTests(unittest.TestCase):
         write_text(ios / "index.md", "---\nname: 示例应用\napp_id: com.example.ios\n---\n")
         overview = self.query("--overview")
         self.assertTrue(overview["multiple"])
+        self.assertIn(f"- projects/{self.project.name} (app_id: com.example.app)", overview["report"])
         self.assertEqual([p["project"] for p in overview["projects"]], [self.project.name, ios.name])
         self.assertIn("--project", self.reject("--inspect", "--node", "主页"))
         self.assertEqual(self.query("--overview", "--project", "com.example.ios")["page_count"], 0)
@@ -386,6 +387,7 @@ class ArchiveQueryTests(unittest.TestCase):
         self.assertEqual([result[k + "_count"] for k in ("page", "feature", "domain")], [15, 2, 2])
         self.assertEqual((result["audit_errors"], result["audit_warnings"]), (0, 0))
         self.assertEqual([n["depth"] for n in result["tree"]], [0, 1, 1, 1])
+        self.assertIn(f"project: projects/{self.project.name} (app_id: com.example.app)", result["report"])
         self.assertIn("pages/主页/我的", result["report"])
         self.assertNotIn("pages/主页/我的/设置", result["report"])
         self.assertNotIn("audit", self.query("--overview"))
@@ -399,6 +401,31 @@ class ArchiveQueryTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(proc.stdout.strip(), result["report"])
         self.assertEqual(run_cli(str(self.project)).returncode, 1)
+
+    def test_overview_lists_keyless_credential_pointers_without_values(self):
+        secret_phone = "13900139000"
+        secret_pwd = "TopSecret_987!"
+        write_text(
+            self.root / "credentials.yaml",
+            "示例应用:\n"
+            "  accounts:\n"
+            "    正式服_主号:\n"
+            f'      phone: "{secret_phone}"\n'
+            f'      password: "{secret_pwd}"\n'
+            "其他项目:\n"
+            "  accounts:\n"
+            "    other_01:\n"
+            '      token: "OTHER_SECRET_999"\n',
+        )
+        result = self.query("--overview")
+        self.assertEqual(
+            result["credentials"],
+            ["credentials.yaml#/示例应用/accounts/正式服_主号/{phone,password}"],
+        )
+        self.assertIn("credentials:\n- credentials.yaml#/示例应用/accounts/正式服_主号/{phone,password}", result["report"])
+        serialized = json.dumps(result, ensure_ascii=False)
+        for secret in (secret_phone, secret_pwd, "OTHER_SECRET_999"):
+            self.assertNotIn(secret, serialized)
 
     def test_inspect_direction_depth_edge_types_and_metadata(self):
         data = self.query("--inspect", "--node", "我的/设置.md", "--depth", "2",

@@ -41,6 +41,6 @@ Status: implemented
 | `rejected/` | `Status: rejected — 一句话说明否决原因`。保留原提案及其备选方案，适用于已经明确否决、将来还容易重提的选择。 |
 | `archived/` | 仅封存已实施、仍有历史价值但很少再指导工作的记录。保留 `Status: implemented`，紧接下一行加 `Archived: YYYY-MM-DD`，冻结正文。当前行为以活跃记录所指的实现为准。 |
 
-同一决策的路径、名称或证据变了，更新原文。决定本身改变时，另写一篇，双向链接并说明哪些部分被取代。只要旧理由仍约束未来选择，就保持活跃。移动时同步状态和入站链接。归档取决于指导价值，年龄、篇幅和数量都不能替代判断。参见[为什么要把历史记录与活跃决策分开](implemented/process/2026-12-22-frozen-agent-note-archive.md)。
+尚未提交的本轮笔记可直接就地修改完善。对已提交的记录：同一决策的路径、名称或证据变了，更新原文；决定本身改变时，不改写旧决策原文，另写一篇并双向链接、说明哪些部分被取代。只要旧理由仍约束未来选择，就保持活跃。移动时同步状态和入站链接。归档取决于指导价值，年龄、篇幅和数量都不能替代判断。参见[为什么要把历史记录与活跃决策分开](implemented/process/2026-12-22-frozen-agent-note-archive.md)。
 
 维护入口见 [tea-agent-notes](../skills/tea-agent-notes/SKILL.md)。本项目参考了 DeepSeek Harness 的 [Agent Notes 规范](https://github.com/deepseek-ai/deepseek-harness/blob/master/.agents/notes/README.zh.md)和[归档流程](https://github.com/deepseek-ai/deepseek-harness/blob/master/.agents/skills/dsh-archive-agent-notes/SKILL.md)。

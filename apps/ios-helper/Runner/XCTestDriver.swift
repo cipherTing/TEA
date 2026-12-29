@@ -405,7 +405,18 @@ internal final class XCTestDriver {
         let probe = try probeLiveElement(
             axElement, description: "\(entry.ref) \(entry.summary)"
         )
-        if let error = entry.invalidationError(for: probe) {
+        let liveBoundsPx = probe.isValid
+            ? OcclusionChecker.liveClippedBoundsPx(
+                framePt: probe.framePt,
+                screenWidthPt: metrics.widthPt,
+                screenHeightPt: metrics.heightPt,
+                screenWidthPx: metrics.widthPx,
+                screenHeightPx: metrics.heightPx,
+                scale: metrics.scale,
+                rotation: metrics.rotation
+            )
+            : nil
+        if let error = entry.invalidationError(for: probe, liveBoundsPx: liveBoundsPx) {
             refRegistry.remove(ref: entry.ref)
             liveAxElements.removeValue(forKey: entry.uid)
             throw error
@@ -508,6 +519,18 @@ internal final class XCTestDriver {
                     atPortraitPoint: CGPoint(x: portraitPlan.startPt.x, y: portraitPlan.startPt.y),
                     expectedPid: probe.pid > 0 ? probe.pid : (targetOwnerPid ?? 0)
                 ).map { HitTestObservation(pid: $0.pid, windowContextID: $0.windowContextID, bundleId: $0.bundleId) }
+            },
+            fetchWindowLayers: {
+                let effectivePid = probe.pid > 0 ? probe.pid : (targetOwnerPid ?? 0)
+                guard effectivePid > 0,
+                      let rawLayers = TEAWDABridge.windowLayers(forPid: effectivePid)
+                else { return nil }
+                var map: [Int64: Int] = [:]
+                map.reserveCapacity(rawLayers.count)
+                for (ctx, layer) in rawLayers {
+                    map[ctx.int64Value] = layer.intValue
+                }
+                return map
             }
         )
     }
@@ -587,9 +610,13 @@ internal final class XCTestDriver {
             )
         }
         try observer.ensureDeviceUnlocked()
+        let hasFocus = TEAWDABridge.hasKeyboardOrActiveFocus()
         eventBuffer.markActionBoundary(nowUptime: currentUptime())
         try synthesizeTextInput(req.text, errorCode: .setTextFailed, failureReason: "Failed to type text into the focused field")
-        return SimpleResponse(ok: true, detail: "typed (\(req.text.count) chars)")
+        let warning: String? = hasFocus
+            ? nil
+            : "No software keyboard or focused input detected before typing; input may have been dropped."
+        return SimpleResponse(ok: true, detail: "typed (\(req.text.count) chars)", warning: warning)
     }
 
     private func pressKey(_ req: KeyPressRequest) throws -> SimpleResponse {

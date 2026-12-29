@@ -281,6 +281,7 @@ object TreeDumper {
                         text = node.text,
                         label = node.contentDesc,
                         editable = node.editable,
+                        bounds = node.bounds,
                     ),
                 )
             }

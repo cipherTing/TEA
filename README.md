@@ -225,8 +225,8 @@ python3 ~/.claude/skills/tea-archive/scripts/check_archive.py --overview
 </p>
 
 - **先查档案，一次问清再动手**：开测前先离线检索已有页面路由、领域规则与 `credentials.yaml`，一次对齐测试范围、账号、前置条件与高风险操作边界；拍板前不动设备。
-- **稳步跑完，少打断你**：执行中留对比基线、核查相邻控件防误触；遇到硬阻塞或崩溃时如实留证，继续其余可测项或基于事实收尾。
-- **实证报告，测后集中确认**：对照 `runs/` 事实输出 `result.md` 测试报告，并衔接 `tea-archive` 增量归档；新术语或规则冲突在交付末尾一次性汇总确认。
+- **稳步跑完，少打断你**：测试开始后尽量自主推进；遇到硬阻塞或崩溃时如实留证，继续其余可测项或基于事实收尾。
+- **实证报告，测后集中确认**：基于本轮实测事实输出 `result.md` 测试报告，并衔接 `tea-archive` 增量归档；新术语或规则冲突在交付末尾一次性汇总确认。
 
 ### App 档案归档（`tea-archive`）
 
@@ -286,12 +286,12 @@ App 档案以纯 Markdown 与 Wikilink 保存，可直接用 Obsidian 打开为�
 </table>
 
 > [!NOTE]
-> 测试账号与密码统一存放在工作区根目录的 `credentials.yaml` 中；档案与报告里只写 `credentials.yaml#/...` 字段引用，参考截图保留原图，并由 `check_archive.py` 自动反查明文凭据防线。
+> 测试账号统一存放在工作区根目录的 `credentials.yaml` 中；参考截图保留原图，并由 `check_archive.py` 自动完成归档与凭据校验。
 
 <details>
 <summary>速查手册：4 个 MCP 工具与 <code>tea.*</code> 脚本 API</summary>
 
-**MCP 工具**：`preflight`（创建全新运行环境并绑定设备）· `tea_get_api_reference`（获取平台 API 签名与编排范例）· `tea_run_code`（运行 TS/JS，会话内复用变量）· `landing`（结束会话并完整保留 `runs/`）
+**MCP 工具**：`preflight`（创建全新运行环境并绑定设备）· `tea_get_api_reference`（获取平台 API 签名与执行模型）· `tea_run_code`（运行 TS/JS，会话内复用变量）· `landing`（结束会话并完整保留 `runs/`）
 
 | 分类 | `tea_run_code` 内部可用方法 |
 |---|---|

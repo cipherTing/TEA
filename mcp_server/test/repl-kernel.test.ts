@@ -2551,7 +2551,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
           () => tea.waitFor(s=>null,{timeoutMs:0}),
           () => tea.waitFor(s=>null,{timeoutMs:100,poll:10}),
           () => tea.waitFor(s=>selected,{timeoutMs:1000}),
-          () => tea.waitFor(()=>false,{timeoutMs:1000}),
+          () => tea.waitFor(()=>true,{timeoutMs:1000}),
           () => tea.waitFor(s=>s.some({matchText:"Ready"}),{timeoutMs:1000}),
           () => tea.waitFor(async s=>s.roots[0],{timeoutMs:1000}),
           () => tea.waitFor(async s=>{const hit=await s.roots[0];await hit.click();return hit},{timeoutMs:1000}),
@@ -7008,7 +7008,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
     }
   }, 30_000);
 
-  it("runs the API reference example without clicking a different row or an ambiguous control", async () => {
+  it("runs a row-scoped query with waitFor snapshot reuse without clicking a different row or an ambiguous control", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-row-query-"));
     const harness = createMockHarness();
     const server = new TeaServer({ sessions: new SessionManager(() => harness.provider) });
@@ -7032,22 +7032,26 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
     try {
       await tools.get("preflight")!({
         platform: "android",
-        goal: "Check the documented row query",
+        goal: "Check row-scoped query and waitFor snapshot reuse",
         workspace_root: tmp,
       });
-      const ref = textOf(await tools.get("tea_get_api_reference")!({}));
-      const example = ref
-        .split("```ts")
-        .map((block) => block.split("```")[0]!)
-        .find((block) => block.includes("<row type>"));
-      expect(example).toContain(".closest(");
-      const code = example!
-        .replaceAll("<title>", "Beta")
-        .replaceAll("<row type>", "Row")
-        .replaceAll("<control type>", "Button")
-        .replaceAll("<action>", "Open")
-        .replaceAll("<destination id>", "detail")
-        .replaceAll("<next>", "Continue");
+      const code = `
+const before = await tea.uiTree();
+const title = "Beta";
+const isRow = n => n.tag === "Row";
+const titles = before.filter(n => n.text === title);
+const row = titles.length === 1 ? titles[0].closest(isRow) : null;
+const hits = row?.filter(n => n.tag === "Button" && n.text === "Open" && n.closest(isRow) === row) ?? [];
+if (hits.length === 1 && hits[0].ref && !hits[0].disabled) {
+  await hits[0].click();
+  const { node, snapshot } = await tea.waitFor(s => {
+    const matches = s.filter(n => n.text === title && n.closest(p => p.id === "detail"));
+    return matches.length === 1 ? matches[0] : null;
+  }, { timeoutMs: 3000, includeSnapshot: true });
+  if (node) inspect(node.text, snapshot?.find({ matchText: "Continue" })?.text);
+  else inspect("Timed out", snapshot?.diff(before));
+} else inspect(titles.length, hits.map(n => [n.text, n.disabled, n.bounds?.center]));
+`;
       const cases: Array<[string, string | null]> = [
         [nested.replace(/d2 @open02[^\n]*\n/, ""), null],
         [nested, "@open02"],
@@ -7070,8 +7074,9 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
         harness.treeIdx = 0;
         const reads = harness.treeCalls;
         harness.performs.length = 0;
-        const result = await tools.get("tea_run_code")!({ description: "Run row example", code });
+        const result = await tools.get("tea_run_code")!({ description: "Run row-scoped query", code });
         expect(result.isError, textOf(result)).toBe(false);
+        expect(textOf(result)).toMatch(/^status: ok\b/);
         expect(harness.treeCalls - reads).toBe(expectedRef ? 3 : 1);
         if (expectedRef) expect(textOf(result)).toMatch(/inspect\s+Beta/);
         if (expectedRef) expect(textOf(result)).toMatch(/inspect\s+Beta Continue/);
@@ -7232,4 +7237,313 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   }, 30_000);
+
+  it("resolves workspace SecretRef host-side for typeText and setClipboard with zero plaintext leakage and strict containment", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-secret-ref-"));
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), "tea-secret-outside-"));
+    const yamlSecret = "S3cr3t_Yaml_Pwd_#991";
+    const jsonSecret = "Tok3n_Json_Val_#442";
+    const escapedSecret = "Esc_Key_Secret_#773";
+    const outsideSecret = "MUST_NEVER_BE_READ_OUTSIDE";
+
+    fs.writeFileSync(
+      path.join(tmp, "credentials.yaml"),
+      [
+        "示例應用:",
+        "  accounts:",
+        "    # comment line",
+        "    測試帳號_主服:",
+        `      password: "${yamlSecret}"`,
+        "      pin: 804219",
+        '      empty: ""',
+        '  "slash/key~tilde":',
+        `    val: "${escapedSecret}"`,
+      ].join("\n"),
+      "utf8",
+    );
+    fs.mkdirSync(path.join(tmp, "secrets"), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmp, "secrets", "qa.json"),
+      JSON.stringify({ users: [{ token: jsonSecret }], nested: { obj: true } }),
+      "utf8",
+    );
+    fs.writeFileSync(path.join(tmp, "notes.txt"), `raw: ${outsideSecret}`, "utf8");
+    fs.writeFileSync(path.join(outsideDir, "leak.yaml"), `secret: "${outsideSecret}"\n`, "utf8");
+    fs.symlinkSync(path.join(outsideDir, "leak.yaml"), path.join(tmp, "escape-link.yaml"));
+
+    const androidHarness = createMockHarness();
+    const iosHarness = createMockHarness();
+    iosHarness.provider.capabilities = () => ({
+      platform: "ios-simulator",
+      supportedKeys: ["home", "enter", "backspace"],
+      supportsAppEntry: false,
+      supportsInputAppend: false,
+      supportsElementRef: true,
+    });
+    const server = new TeaServer({
+      sessions: new SessionManager((platform) =>
+        platform === "android" ? androidHarness.provider : iosHarness.provider,
+      ),
+    });
+    const tools = createDirectToolHandlers(server);
+
+    try {
+      const pre = await tools.get("preflight")!({
+        platform: "android",
+        goal: "Verify host-side SecretRef resolution and redaction",
+        workspace_root: tmp,
+      });
+      expect(pre.isError).toBeFalsy();
+      const { traceFile, runDir } = extractPreflightPaths(pre);
+      fs.writeFileSync(path.join(tmp, runDir, "leak.yaml"), `secret: "${outsideSecret}"\n`, "utf8");
+
+      const okRes = await tools.get("tea_run_code")!({
+        description: "Type and copy secrets via host-side SecretRef pointers",
+        code: `
+          await tea.typeText({ secretRef: "credentials.yaml#/示例應用/accounts/測試帳號_主服/password" });
+          await tea.typeText({ secretRef: "credentials.yaml#/示例應用/accounts/測試帳號_主服/pin" }, { append: true });
+          await tea.typeText({ secretRef: "credentials.yaml#/示例應用/slash~1key~0tilde/val" });
+          await tea.setClipboard({ secretRef: "secrets/qa.json#/users/0/token" });
+          inspect("secret-ref-ok");
+        `,
+      });
+      expect(okRes.isError, textOf(okRes)).toBe(false);
+      const okText = textOf(okRes);
+      expect(okText).toContain("typeText([REDACTED])");
+      expect(okText).toContain("setClipboard([REDACTED])");
+      expect(okText).toContain("secret-ref-ok");
+      for (const secret of [yamlSecret, jsonSecret, escapedSecret, "804219"]) {
+        expect(okText).not.toContain(secret);
+      }
+
+      // Mock device received exact resolved values
+      const typedBodies = androidHarness.performs
+        .filter((p) => p.op === "type_text")
+        .map((p) => p.body);
+      expect(typedBodies).toEqual([
+        { text: yamlSecret, append: false },
+        { text: "804219", append: true },
+        { text: escapedSecret, append: false },
+      ]);
+      expect(androidHarness.pasteCalls).toEqual([jsonSecret]);
+
+      // Security & validation rejections never leak values
+      const guardRes = await tools.get("tea_run_code")!({
+        description: "Reject invalid, escaping, runs/, non-scalar, and empty SecretRefs",
+        code: `
+          const cases = [
+            ["traversal", () => tea.typeText({ secretRef: "../outside.yaml#/secret" })],
+            ["abs", () => tea.typeText({ secretRef: "/etc/passwd#/a" })],
+            ["symlink", () => tea.typeText({ secretRef: "escape-link.yaml#/secret" })],
+            ["runs", () => tea.typeText({ secretRef: ${JSON.stringify(`${runDir}/leak.yaml#/secret`)} })],
+            ["ext", () => tea.typeText({ secretRef: "notes.txt#/raw" })],
+            ["missing", () => tea.typeText({ secretRef: "credentials.yaml#/示例應用/accounts/missing/password" })],
+            ["object", () => tea.typeText({ secretRef: "secrets/qa.json#/nested" })],
+            ["empty_clip", () => tea.setClipboard({ secretRef: "credentials.yaml#/示例應用/accounts/測試帳號_主服/empty" })],
+          ];
+          const results = {};
+          for (const [name, fn] of cases) {
+            try { await fn(); results[name] = "UNEXPECTED_OK"; }
+            catch (e) { results[name] = e?.code ?? "no_code"; }
+          }
+          inspect(JSON.stringify(results));
+        `,
+      });
+      expect(guardRes.isError, textOf(guardRes)).toBe(false);
+      const guardText = textOf(guardRes);
+      expect(guardText).not.toContain(outsideSecret);
+      const guardResults = JSON.parse(/\{"traversal":.*\}/.exec(guardText)![0]) as Record<
+        string,
+        string
+      >;
+      expect(guardResults).toEqual({
+        traversal: "invalid_argument",
+        abs: "invalid_argument",
+        symlink: "invalid_argument",
+        runs: "invalid_argument",
+        ext: "invalid_argument",
+        missing: "invalid_argument",
+        object: "invalid_argument",
+        empty_clip: "invalid_argument",
+      });
+
+      // Full trace.jsonl must contain ZERO plaintext secrets while retaining secretRef pointers
+      const traceRaw = fs.readFileSync(path.join(tmp, traceFile), "utf8");
+      for (const secret of [yamlSecret, jsonSecret, escapedSecret, outsideSecret, "804219"]) {
+        expect(traceRaw).not.toContain(secret);
+      }
+      expect(traceRaw).toContain('"redacted":true');
+      expect(traceRaw).toContain("credentials.yaml#/示例應用/accounts/測試帳號_主服/password");
+
+      // Symmetric iOS support (including rejecting empty resolved secretRef)
+      const preIos = await tools.get("preflight")!({
+        platform: "ios-simulator",
+        goal: "Verify iOS SecretRef support",
+        workspace_root: tmp,
+      });
+      expect(preIos.isError).toBeFalsy();
+      const { traceFile: iosTraceFile } = extractPreflightPaths(preIos);
+
+      const iosRes = await tools.get("tea_run_code")!({
+        description: "Verify iOS typeText and setClipboard with SecretRef",
+        code: `
+          await tea.typeText({ secretRef: "credentials.yaml#/示例應用/accounts/測試帳號_主服/password" });
+          await tea.setClipboard({ secretRef: "secrets/qa.json#/users/0/token" });
+          let emptyCode = "";
+          try { await tea.typeText({ secretRef: "credentials.yaml#/示例應用/accounts/測試帳號_主服/empty" }); }
+          catch (e) { emptyCode = e?.code ?? ""; }
+          inspect({ emptyCode });
+        `,
+      });
+      expect(iosRes.isError, textOf(iosRes)).toBe(false);
+      const iosText = textOf(iosRes);
+      expect(iosText).toContain("typeText([REDACTED])");
+      expect(iosText).toContain("setClipboard([REDACTED])");
+      expect(iosText).toContain("emptyCode: 'invalid_argument'");
+      expect(iosText).not.toContain(yamlSecret);
+      expect(iosText).not.toContain(jsonSecret);
+      expect(iosHarness.performs.filter((p) => p.op === "type_text").map((p) => p.body)).toEqual([
+        { text: yamlSecret },
+      ]);
+      expect(iosHarness.pasteCalls).toEqual([jsonSecret]);
+      const iosTraceRaw = fs.readFileSync(path.join(tmp, iosTraceFile), "utf8");
+      expect(iosTraceRaw).not.toContain(yamlSecret);
+      expect(iosTraceRaw).not.toContain(jsonSecret);
+    } finally {
+      await server.dispose();
+      fs.rmSync(tmp, { recursive: true, force: true });
+      fs.rmSync(outsideDir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it.each(["android", "ios-simulator"] as const)(
+    "waitFor treats false callback returns as non-match retries, inherits child appId, and rejects true/non-node returns (%s)",
+    async (platform) => {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-wait-false-appid-"));
+      const h = createMockHarness();
+      let treeIndex = 0;
+      const frames =
+        platform === "android"
+          ? [
+              {
+                page: "com.demo/.SettingsActivity",
+                tree: [
+                  "[1080x2400 rotation=0]",
+                  'd0 @r00000 FrameLayout app-id="com.demo" [0,0][1080,2400]',
+                  'd1 @l00000 TextView text="SigningOut" [100,100][500,200]',
+                ].join("\n"),
+              },
+              {
+                page: "com.demo/.LoginActivity",
+                tree: [
+                  "[1080x2400 rotation=0]",
+                  'd0 @r00001 FrameLayout app-id="com.demo" [0,0][1080,2400]',
+                  'd1 @b00001 Button text="SignIn" [100,200][500,320]',
+                ].join("\n"),
+              },
+            ]
+          : [
+              {
+                page: "com.demo.settings",
+                tree: [
+                  "[1179x2556 rotation=0]",
+                  "[window id=w1 type=app layer=1 bounds=[0,0][1179,2556] focused]",
+                  'd0 @r00000 Application app-id="com.demo.settings" [0,0][1179,2556]',
+                  'd1 @l00000 StaticText text="SigningOut" [100,100][500,200]',
+                ].join("\n"),
+              },
+              {
+                page: "com.demo.login",
+                tree: [
+                  "[1179x2556 rotation=0]",
+                  "[window id=w1 type=app layer=1 bounds=[0,0][1179,2556] focused]",
+                  'd0 @r00001 Application app-id="com.demo.login" [0,0][1179,2556]',
+                  'd1 @b00001 Button text="SignIn" [100,200][500,320]',
+                ].join("\n"),
+              },
+            ];
+      const provider = {
+        ...h.provider,
+        platform,
+        capabilities: () => ({
+          ...h.provider.capabilities(),
+          platform,
+        }),
+        async tree() {
+          const idx = Math.min(treeIndex, frames.length - 1);
+          treeIndex += 1;
+          const frame = frames[idx]!;
+          h.currentPage = frame.page;
+          return platform === "android"
+            ? { tree: frame.tree }
+            : { tree: frame.tree, page: frame.page };
+        },
+        async page() {
+          const idx = Math.min(Math.max(treeIndex - 1, 0), frames.length - 1);
+          return frames[idx]!.page;
+        },
+      };
+      const server = new TeaServer({ sessions: new SessionManager(() => provider) });
+      const tools = createDirectToolHandlers(server);
+      try {
+        await tools.get("preflight")!({
+          platform,
+          workspace_root: tmp,
+          goal: "Verify false retry in waitFor and inherited child appId",
+        });
+        server.kernel.uiTreeMinIntervalMs = 20;
+        const guardExpr =
+          platform === "android"
+            ? 's.page?.endsWith("LoginActivity") && s.find(n => n.text === "SignIn" && n.appId === "com.demo")'
+            : 's.app === "com.demo.login" && s.find(n => n.text === "SignIn" && n.appId === "com.demo.login")';
+        const res = await tools.get("tea_run_code")!({
+          description: "Test false retry and inherited appId in waitFor",
+          code: `
+            const hit = await tea.waitFor(s => ${guardExpr}, { timeoutMs: 2000, includeSnapshot: true });
+            const timedOut = await tea.waitFor(() => false, { timeoutMs: 120 });
+            const rejected = {};
+            let trueMsg = "";
+            for (const [k, fn] of [
+              ["trueVal", () => true],
+              ["zero", () => 0],
+              ["emptyStr", () => ""],
+              ["plainObj", () => ({})],
+            ]) {
+              try {
+                await tea.waitFor(fn, { timeoutMs: 500 });
+                rejected[k] = "accepted";
+              } catch (err) {
+                rejected[k] = err?.code ?? "unknown";
+                if (k === "trueVal") trueMsg = String(err?.message ?? "");
+              }
+            }
+            inspect({
+              matchedRef: hit.node?.ref,
+              matchedAppId: hit.node?.appId,
+              timedOutIsNull: timedOut === null,
+              rejected,
+              trueMsg,
+            });
+          `,
+        });
+        expect(res.isError, textOf(res)).toBe(false);
+        const out = textOf(res);
+        expect(out).toContain("status: ok");
+        expect(out).toContain("matchedRef: '@b00001'");
+        expect(out).toContain(
+          platform === "android" ? "matchedAppId: 'com.demo'" : "matchedAppId: 'com.demo.login'",
+        );
+        expect(out).toContain("timedOutIsNull: true");
+        expect(out).toContain("trueVal: 'invalid_argument'");
+        expect(out).toContain("waitFor callback returned boolean true");
+        expect(out).toContain("!gone && target");
+        expect(out).toContain("zero: 'invalid_argument'");
+        expect(out).toContain("emptyStr: 'invalid_argument'");
+        expect(out).toContain("plainObj: 'invalid_argument'");
+      } finally {
+        await server.dispose();
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    },
+  );
 });

@@ -378,7 +378,7 @@ export function registerTeaTools(mcpServer: McpServer, server: TeaServer): void 
     {
       title: "Start Test Session",
       description:
-        "Start a device testing session and workspace run directory. Pass the caller's current workspace path as `workspace_root` (or a user-specified directory created first; never scan parent or home folders) plus a verifiable `goal`. Clears prior runtime variables and queued work, replaces any open session while preserving its run directory, binds the session until `landing`, and returns the session metadata (`run_id`, `started_at`, `tea_mcp_version`, `platform`, `device`, current foreground), run paths, warnings, and any environment reminders. Call `tea_get_api_reference` separately whenever you need the `tea.*` runtime API reference.",
+        "Start a device testing session and workspace run directory. Pass the caller's current workspace path as `workspace_root` (or a user-specified directory created first; never scan parent or home folders) plus a verifiable `goal`. Clears prior runtime variables and queued work, replaces any open session while preserving its run directory, binds the session until `landing`, and returns the session metadata (`run_id`, `started_at`, `tea_mcp_version`, `platform`, `device`, current foreground), run paths, warnings, and any environment reminders. Call `tea_get_api_reference({})` before the first device-operating `tea_run_code`.",
       inputSchema: toPortableMcpSchema(PreflightParamsSchema),
       annotations: {
         title: "Start Test Session",
@@ -414,7 +414,7 @@ export function registerTeaTools(mcpServer: McpServer, server: TeaServer): void 
     {
       title: "Get TEA Runtime API Reference",
       description:
-        "Return the runtime API reference and examples for the active or requested platform. Read after `preflight` before device interaction, on platform changes or when the reference leaves context.",
+        "Return the complete runtime API reference and execution model for the active or requested platform; read it in full without slicing or truncating. Call after `preflight` before device interaction, on platform changes, when the reference leaves context, or after an unknown `tea.*` method error.",
       inputSchema: toPortableMcpSchema(TeaGetApiReferenceParamsSchema),
       annotations: {
         title: "Get TEA Runtime API Reference",
@@ -432,7 +432,7 @@ export function registerTeaTools(mcpServer: McpServer, server: TeaServer): void 
     {
       title: "Run TEA Orchestration Code",
       description:
-        "Execute TS/JS with the TEA API. Check the response status. Script and UI failures return `status: error` and any inspected evidence with `isError` false. Top-level bindings persist between calls until preflight or landing. `tea.getCapabilities()` works before `preflight`. See `tea_get_api_reference` for the runtime contract.",
+        "Run a persistent TS/JS program with TEA to advance the overall task as far as safely possible, not a single step. Do not split known sequences; wait on live state, and keep intermediates in memory (`inspect` only results or blockers). Check response status: script/UI failures return `status: error` and inspected evidence with `isError` false. Bindings persist until `preflight`/`landing`; `tea.getCapabilities()` works before `preflight`. See `tea_get_api_reference` for the contract.",
       inputSchema: toPortableMcpSchema(TeaRunCodeParamsSchema),
       annotations: {
         title: "Run TEA Orchestration Code",

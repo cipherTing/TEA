@@ -239,6 +239,11 @@ typedef TEAWDAHttpResponse * _Nonnull (^TEAWDAHttpRouteHandler)(TEAWDAHttpReques
 + (nullable TEAWDAHitTestResult *)hitTestAtPortraitPoint:(CGPoint)point
                                              expectedPid:(pid_t)expectedPid;
 
++ (nullable NSDictionary<NSNumber *, NSNumber *> *)windowLayersForPid:(pid_t)pid
+    NS_SWIFT_NAME(windowLayers(forPid:));
+
++ (BOOL)hasKeyboardOrActiveFocus;
+
 + (BOOL)synthesizePointerGestureWithStartPoint:(CGPoint)startPoint
                                    hasEndPoint:(BOOL)hasEndPoint
                                       endPoint:(CGPoint)endPoint

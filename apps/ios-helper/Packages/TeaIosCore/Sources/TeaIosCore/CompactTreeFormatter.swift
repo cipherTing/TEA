@@ -659,7 +659,8 @@ public enum CompactTreeFormatter {
                     value: node.fields.value,
                     ownerPid: node.raw.ownerPid ?? window.ownerPid,
                     windowContextID: node.raw.windowContextID ?? window.windowContextID,
-                    appId: node.effectiveAppId
+                    appId: node.effectiveAppId,
+                    snapshotBoundsPx: node.boundsPx
                 )
                 assignedRef = ref
             } else {

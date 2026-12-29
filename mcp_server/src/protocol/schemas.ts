@@ -210,21 +210,28 @@ export const ClickRequestSchema = z.discriminatedUnion("kind", [
 ]);
 export type ClickRequest = z.infer<typeof ClickRequestSchema>;
 
-const TextSchema = z.string();
+const SecretRefSchema = z.strictObject({
+  secretRef: z.string().min(1, "secretRef must be a non-empty '<file>#/<key/path>' pointer"),
+});
+export type SecretRef = z.infer<typeof SecretRefSchema>;
+
+const TextInputSchema = z.union([z.string(), SecretRefSchema]);
+const ClipboardTextInputSchema = z.union([
+  z.string().min(1, "Clipboard text must not be empty"),
+  SecretRefSchema,
+]);
 
 export const IosTypeTextArgsSchema = z.tuple(
-  [TextSchema],
-  "Expected exactly one argument (text) on iOS.",
+  [TextInputSchema],
+  "Expected exactly one argument (text or { secretRef }) on iOS.",
 );
 
 export const TypeTextArgsSchema = z.tuple([
-  TextSchema,
+  TextInputSchema,
   optionsObject({ append: z.boolean().optional() }).optional(),
 ]);
 
-export const SetClipboardArgsSchema = z.tuple([
-  z.string().min(1, "Clipboard text must not be empty"),
-]);
+export const SetClipboardArgsSchema = z.tuple([ClipboardTextInputSchema]);
 
 export const PressKeyArgsSchema = z.tuple([
   PressKeySchema,

@@ -632,4 +632,133 @@ final class OcclusionCheckerTests: XCTestCase {
         XCTAssertEqual(landscapeResolved.tapPxX, 750)
         XCTAssertEqual(landscapeResolved.tapPxY, 729)
     }
+
+    func testSameProcessCrossWindowOcclusionRespectsLiveWindowZOrderAndFailsClosedWhenUnknown() throws {
+        // Upper in-process window (e.g. UITextEffectsWindow MenuItem "Paste" at layer=2) whose OS hit-test
+        // penetrates to the underlying main app window (layer=1): must be ALLOWED via lazy layer lookup.
+        let menuItemProbe = ElementProbeResult(
+            isValid: true,
+            isVisible: true,
+            visiblePointPt: IosPointPt(x: 94, y: 142),
+            framePt: IosRectPt(x: 70, y: 125, width: 60, height: 34),
+            pid: 100,
+            windowContextID: 2002
+        )
+        var layerQueryCount = 0
+        let allowed = try OcclusionChecker.resolveTapPoint(
+            probe: menuItemProbe,
+            targetDescription: "MenuItem text=\"Paste\"",
+            targetOwnerPid: 100,
+            targetWindowContextID: 2002,
+            screenWidthPt: 402,
+            screenHeightPt: 874,
+            screenWidthPx: 1206,
+            screenHeightPx: 2622,
+            scale: 3.0,
+            fetchOccluder: { _ in
+                HitTestObservation(pid: 100, windowContextID: 1001, bundleId: "com.example.app")
+            },
+            fetchWindowLayers: {
+                layerQueryCount += 1
+                return [1001: 1, 2002: 2]
+            }
+        )
+        XCTAssertEqual(layerQueryCount, 1)
+        XCTAssertEqual(allowed.tapPxX, 282)
+        XCTAssertEqual(allowed.tapPxY, 426)
+
+        // Confirmed upper in-process window (hitLayer=2 > targetLayer=1) -> REJECTED with factual "an upper window".
+        let mainWindowProbe = ElementProbeResult(
+            isValid: true,
+            isVisible: true,
+            visiblePointPt: IosPointPt(x: 150, y: 672),
+            framePt: IosRectPt(x: 100, y: 650, width: 100, height: 44),
+            pid: 100,
+            windowContextID: 1001
+        )
+        XCTAssertThrowsError(
+            try OcclusionChecker.resolveTapPoint(
+                probe: mainWindowProbe,
+                targetDescription: "Button text=\"Submit\"",
+                targetOwnerPid: 100,
+                targetWindowContextID: 1001,
+                screenWidthPt: 402,
+                screenHeightPt: 874,
+                screenWidthPx: 1206,
+                screenHeightPx: 2622,
+                scale: 3.0,
+                fetchOccluder: { _ in
+                    HitTestObservation(pid: 100, windowContextID: 2002, bundleId: "com.example.app")
+                },
+                fetchWindowLayers: { [1001: 1, 2002: 2] }
+            )
+        ) { err in
+            let cmd = err as? HelperCommandError
+            XCTAssertEqual(cmd?.code, .targetOccluded)
+            XCTAssertTrue(cmd?.message.contains("by an upper window") == true, cmd?.message ?? "")
+            XCTAssertTrue(cmd?.message.contains("windowContextID=2002") == true)
+            XCTAssertTrue(cmd?.message.contains("targetWindowContextID=1001") == true)
+            assertPureFact(cmd?.message)
+        }
+
+        // Unconfirmed layer order (nil map, missing hit window, missing target window, or equal layer) ->
+        // fail closed with honest "another window" (never fabricating "an upper window").
+        let unconfirmedMaps: [[Int64: Int]?] = [
+            nil,
+            [1001: 1],
+            [2002: 2],
+            [1001: 2, 2002: 2],
+        ]
+        for layerMap in unconfirmedMaps {
+            XCTAssertThrowsError(
+                try OcclusionChecker.evaluateHitTest(
+                    targetOwnerPid: 100,
+                    targetWindowContextID: 2002,
+                    targetDescription: "MenuItem text=\"Paste\"",
+                    tapPxX: 282,
+                    tapPxY: 426,
+                    hitTest: HitTestObservation(pid: 100, windowContextID: 1001, bundleId: "com.example.app"),
+                    fetchWindowLayers: { layerMap }
+                )
+            ) { err in
+                let cmd = err as? HelperCommandError
+                XCTAssertEqual(cmd?.code, .targetOccluded)
+                XCTAssertTrue(cmd?.message.contains("by another window") == true, cmd?.message ?? "")
+                XCTAssertFalse(cmd?.message.contains("an upper window") == true, cmd?.message ?? "")
+                assertPureFact(cmd?.message)
+            }
+        }
+
+        // Fast-path zero-overhead invariant: same-window and cross-process hits MUST NEVER invoke fetchWindowLayers.
+        var fastPathQueries = 0
+        try OcclusionChecker.evaluateHitTest(
+            targetOwnerPid: 100,
+            targetWindowContextID: 1001,
+            targetDescription: "Button text=\"OK\"",
+            tapPxX: 300,
+            tapPxY: 400,
+            hitTest: HitTestObservation(pid: 100, windowContextID: 1001, bundleId: "com.example.app"),
+            fetchWindowLayers: {
+                fastPathQueries += 1
+                return [1001: 1]
+            }
+        )
+        XCTAssertThrowsError(
+            try OcclusionChecker.evaluateHitTest(
+                targetOwnerPid: 100,
+                targetWindowContextID: 2002,
+                targetDescription: "MenuItem text=\"Paste\"",
+                tapPxX: 282,
+                tapPxY: 426,
+                hitTest: HitTestObservation(pid: 50, windowContextID: 5001, bundleId: "com.apple.springboard"),
+                fetchWindowLayers: {
+                    fastPathQueries += 1
+                    return [5001: 0, 2002: 2]
+                }
+            )
+        ) { err in
+            XCTAssertEqual((err as? HelperCommandError)?.code, .targetOccluded)
+        }
+        XCTAssertEqual(fastPathQueries, 0, "fetchWindowLayers must not run on same-window or cross-process paths")
+    }
 }

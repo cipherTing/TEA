@@ -203,4 +203,50 @@ class ElementRefRegistryTest {
         assertTrue(NodeSemanticFingerprint.hasMutatedIdentity(input, input.copy(className = "android.widget.TextView")))
         assertTrue(NodeSemanticFingerprint.hasMutatedIdentity(input, input.copy(editable = false)))
     }
+
+    @Test
+    fun `disjoint anonymous shell bounds guard catches recycled containers without blocking named or editable nodes`() {
+        val rightCard = BoundsBox(786, 811, 1157, 991)
+        val middleCard = BoundsBox(416, 811, 786, 991)
+        val leftCard = BoundsBox(45, 811, 416, 991)
+
+        // BoundsBox.intersects uses strict half-open intervals (adjacent grid cells are disjoint).
+        assertTrue(rightCard.intersects(rightCard))
+        assertTrue(rightCard.intersects(BoundsBox(760, 830, 1130, 1010)))
+        assertTrue(rightCard.intersects(BoundsBox(1156, 990, 1200, 1020)))
+        assertFalse(leftCard.intersects(middleCard))
+        assertFalse(rightCard.intersects(leftCard))
+        assertFalse(rightCard.intersects(BoundsBox.EMPTY))
+
+        val anonCell = NodeSemanticFingerprint(
+            className = "android.view.ViewGroup",
+            resourceId = null,
+            text = null,
+            label = null,
+            editable = false,
+            bounds = rightCard,
+        )
+        assertTrue(anonCell.isAnonymousShell)
+        assertFalse(NodeSemanticFingerprint.hasDisjointAnonymousBounds(anonCell, rightCard))
+        assertFalse(NodeSemanticFingerprint.hasDisjointAnonymousBounds(anonCell, BoundsBox(760, 830, 1130, 1010)))
+        assertFalse(NodeSemanticFingerprint.hasDisjointAnonymousBounds(anonCell, BoundsBox.EMPTY))
+        assertFalse(NodeSemanticFingerprint.hasDisjointAnonymousBounds(anonCell, null))
+        assertTrue(NodeSemanticFingerprint.hasDisjointAnonymousBounds(anonCell, middleCard))
+        assertTrue(NodeSemanticFingerprint.hasDisjointAnonymousBounds(anonCell, leftCard))
+
+        // Without snapshot bounds, guard does not fire.
+        assertFalse(NodeSemanticFingerprint.hasDisjointAnonymousBounds(anonCell.copy(bounds = null), leftCard))
+
+        // Named controls (id, text, or label) and editable inputs are exempt even when completely relocated.
+        val exempt = listOf(
+            anonCell.copy(resourceId = "com.demo:id/card"),
+            anonCell.copy(text = "Bag"),
+            anonCell.copy(label = "Open bag"),
+            anonCell.copy(className = "android.widget.EditText", editable = true),
+        )
+        for (fp in exempt) {
+            assertFalse("Expected exempt: $fp", fp.isAnonymousShell)
+            assertFalse("Expected disjoint guard off: $fp", NodeSemanticFingerprint.hasDisjointAnonymousBounds(fp, leftCard))
+        }
+    }
 }

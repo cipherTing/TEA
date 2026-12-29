@@ -250,9 +250,19 @@ describe("4-tool surface contract, platform neutrality, API reference, and live 
 
       const byName = new Map(tools.map((t) => [t.name, t]));
       expect(byName.get("preflight")?.description).toContain("`tea_mcp_version`");
+      expect(byName.get("preflight")?.description).not.toContain("whenever you need");
+      expect(byName.get("preflight")?.description).toContain(
+        "Call `tea_get_api_reference({})` before the first device-operating `tea_run_code`.",
+      );
       expect(byName.get("tea_run_code")?.description).toContain("`status: error`");
       expect(byName.get("landing")?.description).toContain("`device`");
       expect(byName.get("tea_get_api_reference")?.description).not.toContain("auto-waiting");
+      expect(byName.get("tea_get_api_reference")?.description).toContain("execution model");
+      expect(byName.get("tea_get_api_reference")?.description).toContain(
+        "without slicing or truncating",
+      );
+      expect(byName.get("tea_get_api_reference")?.description).toContain("unknown `tea.*`");
+      expect(byName.get("tea_get_api_reference")?.description).not.toContain("examples");
       expect(byName.get("preflight")?.annotations?.idempotentHint).toBe(false);
       expect(byName.get("landing")?.annotations?.idempotentHint).toBe(false);
       expect(byName.get("tea_get_api_reference")?.annotations?.idempotentHint).toBe(true);
@@ -392,6 +402,11 @@ describe("4-tool surface contract, platform neutrality, API reference, and live 
       refIosDevUnconfigured,
       refIosDevConfigured,
     ]) {
+      expect(ref).toContain("type SecretRef = { secretRef: string }");
+      expect(ref).toContain("type TextInput = string | SecretRef;");
+      expect(ref).toContain("tea.setClipboard(text: TextInput): Promise<ActionResult>");
+      expect(ref).toContain("const finalShot = await tea.screenshot();");
+      expect(ref).toContain("}, finalShot);");
       expect(ref).toContain("tea.openUrl");
       expect(ref).toContain("tea.setClipboard");
       expect(ref).toContain("tea.scroll(");
@@ -411,10 +426,18 @@ describe("4-tool surface contract, platform neutrality, API reference, and live 
       expect(ref).toContain("500ms");
       expect(ref).not.toContain("actions do not reset");
       expect(ref).toContain("actions except `setClipboard`");
-      expect(ref).toContain("await tea.waitFor(s => {");
-      expect(ref).toContain("return matches.length === 1 ? matches[0] : null");
-      expect(ref).toContain("n.closest(p => p.id ===");
-      expect(ref).toContain('inspect("Timed out"');
+      expect(ref).toContain("## Execution Model");
+      expect(ref).toContain("## Operating Constraints");
+      expect(ref).toContain("### Execution Pattern");
+      expect(ref).not.toContain("## Selecting and waiting");
+      expect(ref).toContain("observe -> select -> act -> wait -> reuse snapshot");
+      expect(ref).toContain("`Error` (`code`, `message`)");
+      expect(ref).toContain("try/catch");
+      expect(ref).toContain("Intermediate results stay in script memory unless passed to `inspect(...values)`");
+      expect(ref).toContain("never blind-slice trees");
+      expect(ref).toContain("Never read past `runs/` or modify run evidence");
+      expect(ref).not.toContain("external CLI");
+      expect(ref).toContain("incomplete or occluded trees do not prove absence");
       expect(ref).not.toContain("await tea.sleep(");
       expect(ref).toContain("readonly windows: UiWindow[]; readonly roots: UiNode[];");
       expect(ref).toContain("type UiNode = Queryable &");
@@ -426,7 +449,6 @@ describe("4-tool surface contract, platform neutrality, API reference, and live 
       expect(ref).toContain("JS RegExp (flags `is`)");
       expect(ref).toContain("ASCII \\d \\w \\s");
       expect(ref.match(/waitTransient/g)).toHaveLength(1);
-      expect(ref).toContain("await hits[0].click()");
       expect(ref).toContain("center: Point | null");
       expect(ref).toContain("corners: readonly [Point, Point]");
       expect(ref).toContain("point(offset: Point): Point | null");
@@ -438,7 +460,6 @@ describe("4-tool surface contract, platform neutrality, API reference, and live 
       expect(ref).not.toContain("bounds.click(");
       expect(ref).not.toContain("relying on the 500ms");
       expect(ref).not.toContain("relies on 500ms");
-      expect(ref).toContain("## Selecting and waiting");
       expect(ref).toContain("matchLabel");
       expect(ref).toContain("matchType");
       expect(ref).toContain("tea.typeText(");
@@ -516,11 +537,15 @@ describe("4-tool surface contract, platform neutrality, API reference, and live 
       expect(ref).not.toContain("{ ref:");
     }
 
+    expect(Buffer.byteLength(refAndroidUnconfigured, "utf8")).toBeLessThanOrEqual(14600);
+    expect(Buffer.byteLength(refAndroidConfigured, "utf8")).toBeLessThanOrEqual(15500);
+
     for (const ref of [refAndroidUnconfigured, refAndroidConfigured]) {
+      expect(ref.slice(0, ref.indexOf("## Worker Globals"))).toContain("`tea.waitForPage`");
       expect(ref).toContain("package name");
       expect(ref).toContain("pkg/FullActivity");
       expect(ref).toContain("ACTION_SET_TEXT");
-      expect(ref).toContain("tea.typeText(text: string, opts?: { append?: boolean }): Promise<ActionResult>");
+      expect(ref).toContain("tea.typeText(text: TextInput, opts?: { append?: boolean }): Promise<ActionResult>");
       expect(ref).not.toContain("hardwareKeyboardConnected");
       expect(ref).toContain("tea.setClipboard(");
       expect(ref).toContain('tea.pressKey("paste")');
@@ -581,12 +606,14 @@ describe("4-tool surface contract, platform neutrality, API reference, and live 
       expect(ref).not.toContain("fb_uid");
       expect(ref).not.toContain("FBTypeText");
       expect(ref).not.toContain("GET /screenshot");
-      expect(ref).toContain("tea.typeText(text: string): Promise<ActionResult>");
+      expect(ref).toContain("tea.typeText(text: TextInput): Promise<ActionResult>");
+      expect(ref).toContain("warns if no keyboard/focused input");
       expect(ref).toContain("dispatches launch only");
       expect(ref).toContain("bundleId");
       expect(ref).toContain(".ips");
       expect(ref).toContain("Watchdog");
       expect(ref).not.toContain("truncated");
+      expect(ref).not.toContain("waitForPage");
       for (const androidOnly of [
         "ACTION_SET_TEXT",
         "recents",

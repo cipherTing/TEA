@@ -212,6 +212,14 @@ internal object AccessibilityActions {
                     "Element '$ref' (${entry.fingerprint.summary}) has no visible on-screen area.",
                 )
             }
+            val liveBounds = BoundsBox.fromRect(viewport.bounds)
+            if (NodeSemanticFingerprint.hasDisjointAnonymousBounds(entry.fingerprint, liveBounds)) {
+                refRegistry.remove(ref)
+                throw HelperCommandException(
+                    ErrorCode.STALE_ELEMENT,
+                    "Element '$ref' (${entry.fingerprint.summary}) moved outside its snapshot bounds (was: ${entry.fingerprint.bounds}; now: $liveBounds).",
+                )
+            }
             val selected = SelectedElement(
                 match = ElementMatch(
                     node = privateCopy,

@@ -4,6 +4,7 @@ import type { RpcArgs } from "../protocol/method-specs.js";
 import type { ClickRequest } from "../protocol/index.js";
 import type { Session } from "../session.js";
 import type { TraceCallContext } from "./scope.js";
+import { isSecretRef, resolveSecretRef } from "./secret-ref.js";
 import { assertCoordRange, type KernelContext } from "./types.js";
 
 function throwIfCancelled(signal: AbortSignal | undefined, session: Session): void {
@@ -140,7 +141,7 @@ export async function executeClick(
 
 export async function executeTypeText(
   ctx: KernelContext,
-  [text, opts]: RpcArgs<"typeText">,
+  [input, opts]: RpcArgs<"typeText">,
   traceCtx?: TraceCallContext,
 ) {
   const session = ctx.requireSession();
@@ -153,18 +154,38 @@ export async function executeTypeText(
       `typeText \`append\` is not supported on ${session.platform} (supportsInputAppend=false).`,
     );
   }
+
+  const append = opts?.append ?? false;
+  const secretRef = isSecretRef(input) ? input.secretRef : null;
+  if (traceCtx) {
+    traceCtx.args =
+      secretRef !== null
+        ? { secretRef, redacted: true, ...(caps.supportsInputAppend ? { append } : {}) }
+        : { text: input, ...(caps.supportsInputAppend ? { append } : {}) };
+  }
+
+  let text: string;
+  if (secretRef !== null) {
+    try {
+      text = await resolveSecretRef(session.runDir.workspaceRoot, secretRef);
+    } catch (err) {
+      if (err instanceof TeaError) throw ctx.kernelError(err, "typeText");
+      throw err;
+    }
+  } else {
+    text = input as string;
+  }
+
   if (text.length === 0 && isIosPlatform(session.platform)) {
     throw ctx.invalidArg(
       "typeText",
-      `typeText requires a non-empty string on ${session.platform}; use a clear button or tea.pressKey("backspace", { count }).`,
+      secretRef !== null
+        ? `secretRef "${secretRef}" resolved to an empty string, which is not supported on ${session.platform}; use a clear button or tea.pressKey("backspace", { count }).`
+        : `typeText requires a non-empty string on ${session.platform}; use a clear button or tea.pressKey("backspace", { count }).`,
     );
   }
 
-  const append = opts?.append ?? false;
-  if (traceCtx) {
-    traceCtx.args = { text, ...(caps.supportsInputAppend ? { append } : {}) };
-  }
-
+  const label = secretRef !== null ? "typeText([REDACTED])" : `typeText(${JSON.stringify(text)})`;
   const signal = ctx.activeScope?.signal;
   return ctx.serializeSession(
     session,
@@ -173,7 +194,7 @@ export async function executeTypeText(
       return ctx.runAction(
         session,
         "typeText",
-        `typeText(${JSON.stringify(text)})`,
+        label,
         {
           kind: "device",
           op: "type_text",
@@ -189,14 +210,37 @@ export async function executeTypeText(
 
 export async function executeSetClipboard(
   ctx: KernelContext,
-  [text]: RpcArgs<"setClipboard">,
+  [input]: RpcArgs<"setClipboard">,
   traceCtx?: TraceCallContext,
 ) {
   const session = ctx.requireSession();
   ctx.markTouched();
 
-  if (traceCtx) traceCtx.args = { text };
+  const secretRef = isSecretRef(input) ? input.secretRef : null;
+  if (traceCtx) {
+    traceCtx.args = secretRef !== null ? { secretRef, redacted: true } : { text: input };
+  }
 
+  let text: string;
+  if (secretRef !== null) {
+    try {
+      text = await resolveSecretRef(session.runDir.workspaceRoot, secretRef);
+    } catch (err) {
+      if (err instanceof TeaError) throw ctx.kernelError(err, "setClipboard");
+      throw err;
+    }
+    if (text.length === 0) {
+      throw ctx.invalidArg(
+        "setClipboard",
+        `secretRef "${secretRef}" resolved to an empty string; clipboard text must not be empty.`,
+      );
+    }
+  } else {
+    text = input as string;
+  }
+
+  const label =
+    secretRef !== null ? "setClipboard([REDACTED])" : `setClipboard(${JSON.stringify(text)})`;
   const signal = ctx.activeScope?.signal;
   return ctx.serializeSession(
     session,
@@ -205,7 +249,7 @@ export async function executeSetClipboard(
       return ctx.runAction(
         session,
         "setClipboard",
-        `setClipboard(${JSON.stringify(text)})`,
+        label,
         { kind: "set_clipboard", text },
         undefined,
         traceCtx,

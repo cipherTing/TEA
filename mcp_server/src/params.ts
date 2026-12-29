@@ -166,13 +166,13 @@ export const TeaRunCodeParamsSchema = z.strictObject({
     .string()
     .min(1)
     .describe(
-      "Non-empty TypeScript/JavaScript statements to execute in the persistent tea runtime. All `tea.*` methods are async (`tea.uiTree()` returns a queryable snapshot directly); use `inspect(...values)` to display selected text and images. Top-level `return`, `enum`, and `namespace` are rejected.",
+      "Non-empty TS/JS program statements to execute in the persistent tea runtime. Chain actions, checks, and wait APIs to advance the task as far as safely possible in one call. All `tea.*` methods are async (`tea.uiTree()` returns a queryable snapshot directly); `inspect(...values)` displays selected text or images. Top-level `return`, `enum`, and `namespace` are rejected.",
     ),
   description: z
     .string()
     .min(1)
     .describe(
-      'Non-empty short active-voice summary (5-10 words) of what this program does (e.g. "Launch app and inspect login form").',
+      "Non-empty short active-voice summary (5-10 words) of the multi-step flow or verification this program executes.",
     ),
   timeout_ms: z
     .number()

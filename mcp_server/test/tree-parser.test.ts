@@ -1357,3 +1357,69 @@ it.each(["\u2028", "\u2029"])("keeps quoted separators and the real parent in bo
     expect(()=>parent?.closest(()=>({then(){}}))).toThrow(/synchronous/);
   }
 });
+
+it("inherits delta-encoded appId from parent nodes without leaking across windows or sibling roots", () => {
+  const androidTree = parseCompactTree(
+    [
+      "[1080x2400 rotation=0]",
+      "[window id=w1 type=app layer=1 bounds=[0,0][1080,2400] focused]",
+      'd0 @r00001 FrameLayout app-id="com.demo" [0,0][1080,2400]',
+      "d1 @c00001 LinearLayout [0,0][1080,1200]",
+      'd2 @t00001 TextView text="Badge" [10,10][200,80]',
+      'd1 @w00001 WebView app-id="com.webview" [0,1200][1080,2400]',
+      'd2 @t00002 View text="Embedded" [10,1210][200,1300]',
+      "[window id=w2 type=system layer=2 bounds=[0,0][1080,100]]",
+      "d0 @s00001 FrameLayout [0,0][1080,100]",
+      'd1 @s00002 TextView text="Clock" [0,0][100,100]',
+      "[window id=w3 type=ime layer=3 bounds=[0,1600][1080,2400]]",
+      'd0 @k00001 FrameLayout app-id="com.ime" [0,1600][1080,2400]',
+      'd1 @k00002 Button text="Done" [800,1650][1060,1750]',
+    ].join("\n"),
+    { platform: "android" },
+  );
+
+  expect(androidTree.byRef("@r00001")?.appId).toBe("com.demo");
+  expect(androidTree.byRef("@c00001")?.appId).toBe("com.demo");
+  expect(androidTree.byRef("@t00001")?.appId).toBe("com.demo");
+  expect(androidTree.byRef("@w00001")?.appId).toBe("com.webview");
+  expect(androidTree.byRef("@t00002")?.appId).toBe("com.webview");
+  // Separate window without app-id must not inherit prior window's appId
+  const sysRoot = androidTree.byRef("@s00001")!;
+  const sysChild = androidTree.byRef("@s00002")!;
+  expect(sysRoot.appId).toBeUndefined();
+  expect("appId" in sysRoot).toBe(false);
+  expect(sysChild.appId).toBeUndefined();
+  expect("appId" in sysChild).toBe(false);
+  expect(androidTree.byRef("@k00002")?.appId).toBe("com.ime");
+
+  // Sibling d0 roots without app-id must not inherit from earlier sibling root
+  const siblingRoots = parseCompactTree(
+    [
+      "[1080x2400 rotation=0]",
+      'd0 @a00001 FrameLayout app-id="com.first" [0,0][500,500]',
+      'd1 @a00002 Button text="Inside" [10,10][100,100]',
+      "d0 @b00001 FrameLayout [500,0][1000,500]",
+      'd1 @b00002 Button text="Plain" [510,10][600,100]',
+    ].join("\n"),
+    { platform: "android" },
+  );
+  expect(siblingRoots.byRef("@a00002")?.appId).toBe("com.first");
+  expect(siblingRoots.byRef("@b00001")?.appId).toBeUndefined();
+  expect(siblingRoots.byRef("@b00002")?.appId).toBeUndefined();
+
+  // iOS multi-window inheritance
+  const iosTree = parseCompactTree(
+    [
+      "[1206x2622 rotation=0]",
+      "[window id=w9001 type=system layer=100 bounds=[120,900][1059,1500] focused]",
+      'd0 @alr001 Alert app-id="com.apple.springboard" text="Allow?" [120,900][1059,1500]',
+      'd1 @btn002 Button text="OK" [600,1320][1020,1452]',
+      "[window id=w37384442 type=app layer=3 bounds=[0,0][1206,2622] focused]",
+      'd0 @win003 Window app-id="com.demo.app" [0,0][1206,2622]',
+      'd1 @lnk004 Link text="Diamonds" [798,315][1011,375]',
+    ].join("\n"),
+    { platform: "ios" },
+  );
+  expect(iosTree.byRef("@btn002")?.appId).toBe("com.apple.springboard");
+  expect(iosTree.byRef("@lnk004")?.appId).toBe("com.demo.app");
+});

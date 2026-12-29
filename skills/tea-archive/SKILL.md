@@ -1,14 +1,14 @@
 ---
 name: tea-archive
-description: 离线查询、维护与整理 TEA 的 App 档案（projects/<项目名>-<platform>/），含页面/功能拓扑与领域契约（domain/glossary.md、domain/rules.md）。用于测试或探索结束后依据 runs/<run_id>/ 复盘更新档案，或在未操作设备时依据对话、需求文档或既有档案初始化、建模、修订、重构与巡检项目档案。不用于操作设备执行测试，也不负责撰写 runs/<run_id>/result.md 测试报告。
+description: 离线查询、维护与整理 TEA 的 App 档案（projects/<项目名>-<platform>/），含页面/功能拓扑与领域契约（domain/glossary.md、domain/rules.md）。用于测试或探索结束后基于本轮实测复盘更新档案，或在未操作设备时依据对话、需求文档或既有档案初始化、建模、修订、重构与巡检项目档案。不用于操作设备执行测试，也不负责撰写 runs/<run_id>/result.md 测试报告。
 ---
 
 ## 一、适用时机
 
 - **开测前或单独查档**：在工作区用 `python3 <tea-archive_dir>/scripts/check_archive.py --overview` 查看项目和页面树。用 `--inspect` 找节点或按关键词筛选，用 `--route` 规划页面路径。详见[离线查询速查](references/app-map.md#离线查询)。查询无需连接设备或启动 MCP。
 
-- **每轮测试或探索收尾时**：对照 `runs/<run_id>/` 复盘并更新本轮实际经过的页面/功能档案、`## UI Layout`、`## Interaction Constraints`、`unexplored` 核销与 `domain/` 领域契约。
-- **长探索中途**：每新经过 2～3 个未建档页面时增量落盘，避免结尾集中遗漏。
+- **每轮测试或探索收尾时**：基于本轮实测复盘并更新本轮实际经过的页面/功能档案、`## UI Layout`、`## Interaction Constraints`、`unexplored` 核销与 `domain/` 领域契约。
+- **长探索中途**：每新经过 2～3 个未建档页面时基于当前已有观测增量落盘，避免结尾集中遗漏。
 - **建档、领域建模与整理**：依据对话、PRD/需求文档或既有档案初始化项目、沉淀/修订 `domain/glossary.md` 与 `domain/rules.md`，或重构、迁移、巡检 `projects/<项目名>-<platform>/`。
 
 ---
@@ -27,7 +27,7 @@ description: 离线查询、维护与整理 TEA 的 App 档案（projects/<项�
    - 临时活动浮窗、当轮具体数值/余额/榜单、瞬态 toast、偶发异常与历史工具绕行严禁写入档案，全部留在 `runs/<run_id>/`。
 3. **内容完整度与 `## UI Layout` 裸 HTML 质量线**
    - 页面档案遵循 6 问完整度标准：零静默遗漏、已见未点开入 `unexplored`、严禁捏造未实测行为；正文专业概念严格使用 `domain/glossary.md` 规范词。
-   - 非 `stub` 且非 `external` 的 `pages/` 页面必须在 `## UI Layout` 对照真实 `trees/` 或 `shots/` 独立裸写 `<div>` 空间线框，禁代码围栏、闭合前禁空行、块内禁 `[[...]]`、严禁压成 2～3 行泛化文字盒。
+   - 非 `stub` 且非 `external` 的 `pages/` 页面必须在 `## UI Layout` 对照实测界面树或截图独立裸写 `<div>` 空间线框，禁代码围栏、闭合前禁空行、块内禁 `[[...]]`、严禁压成 2～3 行泛化文字盒。
 4. **原子维护与截图卫生**
    - 新建项目用 `check_archive.py --init`，目录名必须以 `-android` 或 `-ios` 结尾；改名或跨层级迁移一律用 `check_archive.py --move` 原子搬移并全库重写链接，严禁手工 `mv`。
    - `screenshots/` 仅为参考副本，单页建议 ≤ 3 张并及时清理孤儿图；档案中引用账号使用 `` `credentials.yaml#/...` ``。
@@ -36,15 +36,15 @@ description: 离线查询、维护与整理 TEA 的 App 档案（projects/<项�
 
 ## 三、维护流程
 
-无论输入源是本轮 `runs/<run_id>/` 实测记录，还是用户对话 / PRD / 既有文档，均走同一套流程：
+无论输入源是本轮实测，还是用户对话 / PRD / 既有文档，均走同一套流程：
 
-1. **盘点依据**：读取现有 `projects/<项目名>-<platform>/`、`check_archive.py` 审计结果，以及本轮 `runs/<run_id>/` 或用户提供的需求资料；尚无项目目录时先 `--init` 建骨架。
+1. **盘点依据**：读取现有 `projects/<项目名>-<platform>/`、`check_archive.py` 审计结果，以及本轮实测观测（按需只读本轮 `runs/<run_id>/`）或用户提供的需求资料；尚无项目目录时先 `--init` 建骨架。
 2. **澄清与校准事实**：
    - **领域层**：
      - 实测收尾场景：零歧义纯事实（如已定稿术语新增实测 `_UI_` 映射、开场已确认条目）直接落盘；新专有术语、疑似同义词合并或与既有 `domain/` 的规则冲突，不擅自改写 `domain/`，汇总推荐方案留待交付后一次性向用户确认再批量合并。
      - 独立建档/整理场景（无活跃测试打断顾虑）：直接优先使用内置提问工具（不可用时文字提问）一次性澄清冲突词、模糊概念与不可逆红线，定稿即写入 `domain/glossary.md` / `domain/rules.md`。
    - **拓扑层**：核查 `index.md` 启动入口、`pages/` 顶层全局页与子目录归属及 `features/` 单向挂载；历史错挂或改名走 `check_archive.py --move`。
-3. **落盘更新与清理**：新建或修订缺失/变更的 `pages/`、`features/`（对照真实 `trees/`/`shots/` 补厚 `## UI Layout`、核销 `unexplored`、归位 `## Interaction Constraints`、刷新 `updated_at` 与 `source_run`、按需拷入参考截图）与 `domain/`；清理未引用的 `screenshots/` 孤儿副本。
+3. **落盘更新与清理**：新建或修订缺失/变更的 `pages/`、`features/`（对照实测界面树或截图补厚 `## UI Layout`、核销 `unexplored`、归位 `## Interaction Constraints`、刷新 `updated_at` 与 `source_run`、按需拷入参考截图）与 `domain/`；清理未引用的 `screenshots/` 孤儿副本。
 4. **校验闭环**：运行 `python3 <tea-archive_dir>/scripts/check_archive.py projects/<项目名>-<platform>`（同交报告时加 `--run runs/<run_id>`），逐项修复直至 0 Error，并核查清理或归位报告出的疑似错放文件/目录 Warning。
 
 ---

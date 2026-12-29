@@ -225,8 +225,8 @@ Audit and organize the App Archive in this workspace: fix misplaced routes, reco
 </p>
 
 - **Recall first, align once upfront**: Before touching a device, TEA reads existing App Archives, domain rules, and `credentials.yaml`, then confirms scope, accounts, preconditions, and off-limits actions in a single round.
-- **Stay steady with minimal interruptions**: Keeps baselines and checks neighboring controls; on hard blockers or crashes, preserves evidence and finishes remaining testable items or closes cleanly.
-- **Evidence-backed reports &amp; batched sign-off**: Writes `result.md` strictly from `runs/` facts, hands verified updates to `tea-archive`, and batches any new domain terms or rule conflicts at delivery.
+- **Stay steady with minimal interruptions**: Runs autonomously with minimal interruptions; on hard blockers or crashes, preserves evidence and finishes remaining testable items or closes cleanly.
+- **Evidence-backed reports &amp; batched sign-off**: Writes `result.md` strictly from observed run facts, hands verified updates to `tea-archive`, and batches any new domain terms or rule conflicts at delivery.
 
 ### App Archiving (`tea-archive`)
 
@@ -286,12 +286,12 @@ Every App Archive is plain Markdown and Wikilinks that open directly in Obsidian
 </table>
 
 > [!NOTE]
-> Store test accounts in workspace-root `credentials.yaml`. Archives and reports only reference field paths (`credentials.yaml#/...`), reference shots are kept as-is, and `check_archive.py` automatically scans for plaintext credential leaks.
+> Store test accounts in workspace-root `credentials.yaml`. Reference shots are kept as-is, and `check_archive.py` automatically runs archive and credential checks.
 
 <details>
 <summary>Reference: 4 MCP tools &amp; <code>tea.*</code> script APIs</summary>
 
-**MCP Tools**: `preflight` (start a fresh runtime &amp; attach device) · `tea_get_api_reference` (platform API signatures &amp; orchestration patterns) · `tea_run_code` (run TS/JS with session-scoped bindings) · `landing` (end session &amp; preserve `runs/`)
+**MCP Tools**: `preflight` (start a fresh runtime &amp; attach device) · `tea_get_api_reference` (platform API signatures &amp; execution model) · `tea_run_code` (run TS/JS with session-scoped bindings) · `landing` (end session &amp; preserve `runs/`)
 
 | Category | Available inside `tea_run_code` |
 |---|---|

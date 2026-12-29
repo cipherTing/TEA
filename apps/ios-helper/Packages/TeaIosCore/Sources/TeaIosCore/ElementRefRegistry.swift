@@ -97,6 +97,7 @@ public struct RefEntry: Equatable, Sendable {
     public let ownerPid: Int32?
     public let windowContextID: Int64?
     public let appId: String?
+    public let snapshotBoundsPx: PixelBounds?
 
     public init(
         ref: String,
@@ -109,7 +110,8 @@ public struct RefEntry: Equatable, Sendable {
         value: String? = nil,
         ownerPid: Int32? = nil,
         windowContextID: Int64? = nil,
-        appId: String? = nil
+        appId: String? = nil,
+        snapshotBoundsPx: PixelBounds? = nil
     ) {
         self.ref = ref
         self.uid = uid
@@ -122,6 +124,7 @@ public struct RefEntry: Equatable, Sendable {
         self.ownerPid = ownerPid
         self.windowContextID = windowContextID
         self.appId = appId
+        self.snapshotBoundsPx = snapshotBoundsPx
     }
 
     /// Concise identity summary for factual stale-element and action diagnostics.
@@ -177,28 +180,62 @@ public struct RefEntry: Equatable, Sendable {
         return false
     }
 
+    /// Returns `true` when this ref represents a non-editable node with no own semantic
+    /// identity (`id`, `label`, `rawLabel`, and `text` all empty).
+    public var isAnonymousShell: Bool {
+        guard !Self.editableElementTypes.contains(normalizedType) else { return false }
+        return CompactTreeFormatter.normalizeIdentifier(identifier) == nil
+            && Self.normalizeIdentityText(rawLabel).isEmpty
+            && Self.normalizeIdentityText(label).isEmpty
+            && Self.normalizeIdentityText(text).isEmpty
+    }
+
+    /// Returns `true` when a non-editable anonymous shell has visibly relocated completely
+    /// outside its snapshot bounds (`!snapshotBoundsPx.intersects(liveBoundsPx)`).
+    public func hasDisjointAnonymousBounds(liveBoundsPx: PixelBounds?) -> Bool {
+        guard isAnonymousShell,
+              let snapBounds = snapshotBoundsPx, !snapBounds.isEmpty,
+              let liveBounds = liveBoundsPx, !liveBounds.isEmpty
+        else { return false }
+        return !snapBounds.intersects(liveBounds)
+    }
+
     /// Visibility and hit testing affect the current action only, not the binding.
-    public func invalidationError(for probe: ElementProbeResult) -> HelperCommandError? {
+    public func invalidationError(
+        for probe: ElementProbeResult,
+        liveBoundsPx: PixelBounds? = nil
+    ) -> HelperCommandError? {
         guard probe.isValid else {
             return HelperCommandError(
                 code: .staleElement,
                 message: "Element '\(ref)' (\(summary)) is no longer present in the current UI."
             )
         }
-        guard hasMutatedIdentity(
+        if hasMutatedIdentity(
             liveType: probe.normalizedType,
             liveLabel: probe.label,
             liveIdentifier: probe.identifier
-        ) else { return nil }
-        let nowSummary = liveIdentitySummary(
-            liveType: probe.normalizedType,
-            liveLabel: probe.label,
-            liveIdentifier: probe.identifier
-        )
-        return HelperCommandError(
-            code: .staleElement,
-            message: "Element '\(ref)' identity changed in place (was: \(summary); now: \(nowSummary))."
-        )
+        ) {
+            let nowSummary = liveIdentitySummary(
+                liveType: probe.normalizedType,
+                liveLabel: probe.label,
+                liveIdentifier: probe.identifier
+            )
+            return HelperCommandError(
+                code: .staleElement,
+                message: "Element '\(ref)' identity changed in place (was: \(summary); now: \(nowSummary))."
+            )
+        }
+        if hasDisjointAnonymousBounds(liveBoundsPx: liveBoundsPx),
+           let snapBounds = snapshotBoundsPx,
+           let liveBounds = liveBoundsPx
+        {
+            return HelperCommandError(
+                code: .staleElement,
+                message: "Element '\(ref)' (\(summary)) moved outside its snapshot bounds (was: \(snapBounds.formatted); now: \(liveBounds.formatted))."
+            )
+        }
+        return nil
     }
 
     /// Concise identity summary for a live probe result used in `stale_element` diagnostics.

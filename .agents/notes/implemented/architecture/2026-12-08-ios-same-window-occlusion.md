@@ -10,6 +10,8 @@ Status: implemented
 
 iOS Helper 在元素点击和长按的最终落点检查命中的进程与窗口。能确认触摸被其他进程或窗口截获时，返回 `target_occluded`。同一窗口内，Helper 不要求命中的控件与调用方选择的节点完全一致。具体判定见 [OcclusionChecker.evaluateHitTest](../../../../apps/ios-helper/Packages/TeaIosCore/Sources/TeaIosCore/OcclusionChecker.swift)。
 
+同进程跨窗命中时的实时 Z-order 区分（下层窗穿透放行、上层窗与未知层序 fail-closed）见[后续决策](2026-12-29-helper-zorder-bounds-and-ios-focus.md)。
+
 ## Alternatives considered
 
 **要求命中同一个节点，或按矩形重叠拦截。** 两种办法都可能挡住透明按钮和父子控件之间的正常交互。矩形只说明位置，无法说明谁应该处理触摸。

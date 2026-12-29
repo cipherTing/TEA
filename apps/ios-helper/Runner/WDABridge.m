@@ -1088,6 +1088,95 @@ static TEAWDAForegroundResolution *TEAResolveForegroundFromEntries(NSArray<TEAWD
   return [[TEAWDAHitTestResult alloc] initWithPid:hitPid windowContextID:windowContextID bundleId:bundleId];
 }
 
++ (nullable NSDictionary<NSNumber *, NSNumber *> *)windowLayersForPid:(pid_t)pid
+{
+  if (pid <= 0) { return nil; }
+  @try {
+    id axElement = nil;
+    NSString *bundleId = nil;
+    id<FBXCAccessibilityElement> sysAx = [FBXCAXClientProxy.sharedClient systemApplication];
+    if (sysAx != nil && sysAx.processIdentifier == pid) {
+      axElement = sysAx;
+      bundleId = TEASpringBoardBundleId;
+    } else {
+      XCUIApplication *monitored = [FBXCAXClientProxy.sharedClient monitoredApplicationWithProcessIdentifier:pid];
+      if (monitored != nil) {
+        axElement = monitored.accessibilityElement;
+        bundleId = monitored.bundleID;
+      }
+      if (axElement == nil) {
+        TEAWDAAxAppEntry *lastFg = TEAReadLastForeground();
+        if (lastFg != nil && lastFg.pid == pid) {
+          axElement = lastFg.axElement;
+          bundleId = lastFg.bundleId;
+        }
+      }
+      if (axElement == nil) {
+        for (TEAWDAAxAppEntry *entry in TEAResolveActiveAxEntries()) {
+          if (entry.pid == pid && entry.axElement != nil) {
+            axElement = entry.axElement;
+            bundleId = entry.bundleId;
+            break;
+          }
+        }
+      }
+    }
+    if (axElement == nil) { return nil; }
+
+    // maxDepth=2 returns the Application root and its back-to-front Window children (~3.5 ms)
+    // matching WindowPartitioner.splitApplicationWindows (`layer = 1 + rawIdx`).
+    id<XCUIElementSnapshot> shallow = [self captureShallowSnapshotForAxElement:axElement
+                                                                      bundleId:(bundleId.length > 0 ? bundleId : @"unknown")
+                                                                      maxDepth:2
+                                                                         error:nil];
+    NSArray<id<XCUIElementSnapshot>> *children = shallow.children;
+    if (children.count == 0) { return nil; }
+
+    NSMutableDictionary<NSNumber *, NSNumber *> *layers = [NSMutableDictionary dictionaryWithCapacity:children.count];
+    for (NSUInteger idx = 0; idx < children.count; idx++) {
+      id<XCUIElementSnapshot> child = children[idx];
+      if (child.elementType != XCUIElementTypeWindow) { continue; }
+      int64_t ctx = [self windowContextIDForSnapshot:child];
+      if (ctx > 0) {
+        layers[@(ctx)] = @(1 + (NSInteger)idx);
+      }
+    }
+    return layers.count > 0 ? layers.copy : nil;
+  } @catch (NSException *_) {
+    return nil;
+  }
+}
+
++ (BOOL)hasKeyboardOrActiveFocus
+{
+  @try {
+    TEAWDAForegroundResolution *res = [self resolveForegroundApp];
+    TEAWDAAxAppEntry *entry = res.activeApp;
+    if (entry == nil) { return NO; }
+
+    XCUIApplication *app = nil;
+    if ([entry.bundleId isEqualToString:TEASpringBoardBundleId]) {
+      app = [XCUIApplication fb_systemApplication];
+    } else {
+      if (entry.pid > 0) {
+        app = [FBXCAXClientProxy.sharedClient monitoredApplicationWithProcessIdentifier:entry.pid];
+      }
+      if (app == nil && entry.bundleId.length > 0) {
+        app = [[XCUIApplication alloc] initWithBundleIdentifier:entry.bundleId];
+      }
+    }
+    if (app == nil) { return NO; }
+
+    // Fast path (~10–25 ms): on-screen software keyboard covers the common focused case.
+    if (app.keyboards.firstMatch.exists) { return YES; }
+    // Fallback (~10–53 ms): WDA native active-focus query covers hardware keyboards and WKWebView inputs.
+    return app.fb_activeElement != nil;
+  } @catch (NSException *_) {
+    // Fail open on unexpected AX probe exceptions so typing is not accompanied by a spurious warning.
+    return YES;
+  }
+}
+
 #pragma mark - Input, Media & System Primitives
 
 + (BOOL)synthesizePointerGestureWithStartPoint:(CGPoint)startPoint

@@ -505,4 +505,93 @@ final class ElementRefRegistryTests: XCTestCase {
             XCTAssertFalse(tiny.activeUids.contains(ev))
         }
     }
+
+    func testAnonymousShellDisjointBoundsGuardCatchesRecycledCellsWithoutFalseBlockingNamedOrEditableNodes() {
+        // PixelBounds.intersects edge cases: strict half-open intervals (adjacent grid cells are disjoint).
+        let rightCard = PixelBounds(left: 786, top: 811, right: 1157, bottom: 991)
+        let leftCard = PixelBounds(left: 45, top: 811, right: 416, bottom: 991)
+        let middleCard = PixelBounds(left: 416, top: 811, right: 786, bottom: 991)
+        XCTAssertTrue(rightCard.intersects(rightCard))
+        XCTAssertTrue(rightCard.intersects(PixelBounds(left: 780, top: 820, right: 1150, bottom: 1000)))
+        XCTAssertTrue(rightCard.intersects(PixelBounds(left: 1156, top: 990, right: 1200, bottom: 1020)))
+        XCTAssertFalse(leftCard.intersects(middleCard), "Edge-touching adjacent grid cells must not intersect")
+        XCTAssertFalse(rightCard.intersects(leftCard))
+        XCTAssertFalse(rightCard.intersects(.empty))
+
+        // CompactTreeFormatter.formatWithRefs records snapshotBoundsPx for emitted refs.
+        let bagCellNode = IosUiNode(
+            elementType: "Cell",
+            frame: IosRectPt(x: 262, y: 270.33, width: 123.67, height: 60),
+            uid: "uid-bag-cell"
+        )
+        let win = IosWindowSnapshot(
+            appId: "com.demo.app",
+            type: .app,
+            layer: 1,
+            boundsPt: IosRectPt(x: 0, y: 0, width: 402, height: 874),
+            focused: true,
+            root: IosUiNode(
+                elementType: "Application",
+                frame: IosRectPt(x: 0, y: 0, width: 402, height: 874),
+                children: [bagCellNode]
+            )
+        )
+        let formatted = CompactTreeFormatter.formatWithRefs(
+            windows: [win],
+            screenWidthPt: 402,
+            screenHeightPt: 874,
+            scale: 3,
+            rotation: 0,
+            includeInvisible: false
+        )
+        let bagRef = ShortRefHash.encode(uid: "uid-bag-cell")
+        let bagEntry = formatted.refs[bagRef]!
+        XCTAssertTrue(bagEntry.isAnonymousShell)
+        XCTAssertEqual(bagEntry.snapshotBoundsPx, PixelBounds(left: 786, top: 811, right: 1157, bottom: 991))
+
+        let liveProbe = ElementProbeResult(
+            isValid: true,
+            isVisible: true,
+            visiblePointPt: nil,
+            framePt: IosRectPt(x: 15, y: 270.33, width: 123.67, height: 60),
+            normalizedType: "Cell",
+            label: nil,
+            identifier: nil
+        )
+        // Same or overlapping bounds (slight shift / partial scroll) -> allowed.
+        XCTAssertNil(bagEntry.invalidationError(for: liveProbe, liveBoundsPx: rightCard))
+        XCTAssertNil(bagEntry.invalidationError(for: liveProbe, liveBoundsPx: PixelBounds(left: 760, top: 830, right: 1130, bottom: 1010)))
+        // Offscreen empty liveBoundsPx -> not evicted here (handled by visible-area check so timeout_ms can retry).
+        XCTAssertNil(bagEntry.invalidationError(for: liveProbe, liveBoundsPx: .empty))
+        // Adjacent non-overlapping cell or teleported recycled cell -> .staleElement with factual bounds!
+        let adjacentErr = bagEntry.invalidationError(for: liveProbe, liveBoundsPx: middleCard)
+        XCTAssertEqual(adjacentErr?.code, .staleElement)
+        let teleportErr = bagEntry.invalidationError(for: liveProbe, liveBoundsPx: leftCard)
+        XCTAssertEqual(teleportErr?.code, .staleElement)
+        XCTAssertTrue(teleportErr?.message.contains("[786,811][1157,991]") == true, teleportErr?.message ?? "")
+        XCTAssertTrue(teleportErr?.message.contains("[45,811][416,991]") == true, teleportErr?.message ?? "")
+
+        // Named controls (text, label, rawLabel, or identifier) and editable inputs are NEVER rejected by disjoint bounds.
+        let exemptEntries: [RefEntry] = [
+            RefEntry(ref: "@100001", uid: "u1", normalizedType: "Button", text: "OK", snapshotBoundsPx: rightCard),
+            RefEntry(ref: "@100002", uid: "u2", normalizedType: "StaticText", rawLabel: "Bag", snapshotBoundsPx: rightCard),
+            RefEntry(ref: "@100003", uid: "u3", normalizedType: "Image", identifier: "bag_icon", snapshotBoundsPx: rightCard),
+            RefEntry(ref: "@100004", uid: "u4", normalizedType: "TextField", snapshotBoundsPx: rightCard),
+            RefEntry(ref: "@100005", uid: "u5", normalizedType: "SecureTextField", snapshotBoundsPx: rightCard),
+        ]
+        for entry in exemptEntries {
+            XCTAssertFalse(entry.isAnonymousShell, "Expected \(entry.ref) to be exempt from anonymous shell guard")
+            XCTAssertFalse(entry.hasDisjointAnonymousBounds(liveBoundsPx: leftCard))
+            let matchingProbe = ElementProbeResult(
+                isValid: true,
+                isVisible: true,
+                visiblePointPt: nil,
+                framePt: IosRectPt(x: 15, y: 270.33, width: 123.67, height: 60),
+                normalizedType: entry.normalizedType,
+                label: entry.rawLabel,
+                identifier: entry.identifier
+            )
+            XCTAssertNil(entry.invalidationError(for: matchingProbe, liveBoundsPx: leftCard))
+        }
+    }
 }

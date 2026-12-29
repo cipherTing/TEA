@@ -20,4 +20,4 @@ Status: implemented
 
 ## Consequences
 
-参数错误在动作派发前暴露。增加 RPC 时同步补齐[参数矩阵](../../../../mcp_server/test/contract-gates.test.ts)。[内置手册](../../../../mcp_server/src/guidance.ts)负责面向调用方的定义和示例。
+参数错误在动作派发前暴露。增加 RPC 时同步补齐[参数矩阵](../../../../mcp_server/test/contract-gates.test.ts)。[内置手册](../../../../mcp_server/src/guidance.ts)负责面向调用方的签名与执行约束。
