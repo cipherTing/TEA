@@ -417,7 +417,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       const cases = [
         ["throw new TypeError('script failed')", "TypeError: script failed"],
         ["throw {code:'device_unreachable', origin:'host', message:'user code'}", "[device_unreachable] user code"],
-        ["await tea.typeText('sample')", "[no_focus]"],
+        ["await (await tea.uiTree()).find(n => n.ref).typeText('sample')", "[no_focus]"],
         ["await tea.openUrl('demo://missing')", "[command_failed]"],
         ["await tea.pressKey('not_a_key')", "[invalid_argument]"],
       ] as const;
@@ -816,12 +816,31 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
           } catch (e) {
             forgedCode = (e as { code?: string }).code ?? "";
           }
-          const iRes = await tea.typeText("hello");
-          const iClearRes = await tea.typeText("");
-          const iAppendRes = await tea.typeText(" world", { append: true });
+          const inputNode = snapOnly.byRef("@welc01");
+          const iRes = await inputNode.typeText("hello");
+          const iClearRes = await inputNode.typeText("");
+          const iAppendRes = await inputNode.typeText(" world", { append: true });
+          let untargetedTypeCode = "";
+          let untargetedTwoArgMsg = "";
+          let untargetedZeroArgMsg = "";
+          try {
+            await tea.typeText("hello");
+          } catch (e) {
+            untargetedTypeCode = (e as { code?: string }).code ?? "";
+          }
+          try {
+            await (tea.typeText as any)("hello", { append: true });
+          } catch (e) {
+            untargetedTwoArgMsg = String(e);
+          }
+          try {
+            await (tea.typeText as any)();
+          } catch (e) {
+            untargetedZeroArgMsg = String(e);
+          }
           let legacyObjTypeCode = "";
           try {
-            await (tea.typeText as any)({ text: "obj", append: false });
+            await (inputNode.typeText as any)({ text: "obj", append: false });
           } catch (e) {
             legacyObjTypeCode = (e as { code?: string }).code ?? "";
           }
@@ -835,6 +854,9 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
             missingClickCode,
             refusedClickCode,
             forgedCode,
+            untargetedTypeCode,
+            untargetedTwoArgMsg,
+            untargetedZeroArgMsg,
             legacyObjTypeCode,
             inputDispatched: iRes.dispatched && iClearRes.dispatched && iAppendRes.dispatched,
             hasExtraFields: "inputMethod" in iRes || "executionPath" in iRes,
@@ -845,6 +867,9 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       });
       expect(actRes.isError).toBe(false);
       const actText = textOf(actRes);
+      expect(actText).toContain("untargetedTwoArgMsg:");
+      expect(actText).toContain("Android requires node.typeText(text, opts?)");
+      expect(actText).not.toContain("on iOS");
       expect(actText).toContain("cDispatched: true");
       expect(actText).toContain("coordDispatched: true");
       expect(actText).toContain("coordObjDispatched: true");
@@ -853,6 +878,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(actText).toContain("missingClickCode: 'invalid_argument'");
       expect(actText).toContain("refusedClickCode: 'invalid_argument'");
       expect(actText).toContain("forgedCode: 'invalid_argument'");
+      expect(actText).toContain("untargetedTypeCode: 'invalid_argument'");
       expect(actText).toContain("legacyObjTypeCode: 'invalid_argument'");
       expect(actText).toContain("inputDispatched: true");
       expect(actText).toContain("hasExtraFields: false");
@@ -860,9 +886,9 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(actText).toContain("hasReadTimeline: false");
       const typeTextCalls = harness.performs.filter((p) => p.op === "type_text");
       expect(typeTextCalls.map((p) => p.body)).toEqual([
-        { text: "hello", append: false },
-        { text: "", append: false },
-        { text: " world", append: true },
+        { ref: "@welc01", text: "hello", append: false },
+        { ref: "@welc01", text: "", append: false },
+        { ref: "@welc01", text: " world", append: true },
       ]);
 
       const clickScreenCalls = harness.performs.filter((p) => p.op === "click_screen");
@@ -1712,7 +1738,8 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
               new (class { timeoutMs = 1000 })(), Object.create({ timeoutMs: 1000 }),
               { timeoutMs: 1000, extra: true }, { timeoutMs: 1000, [Symbol()]: true },
               Object.defineProperty({ timeoutMs: 1000 }, "extra", { value: true }),
-              ...[null, 1, "true", {}, []].map(includeSnapshot => ({ timeoutMs: 1000, includeSnapshot }))];
+              ...[null, 1, "true", {}, []].map(includeSnapshot => ({ timeoutMs: 1000, includeSnapshot })),
+              ...[null, 1, "true", {}, []].map(optional => ({ timeoutMs: 1000, optional }))];
             for (const options of bad) {
               try { await tea.waitFor(s => s.roots[0], options); }
               catch (e) { if (e.code === "invalid_argument") continue; throw e; }
@@ -1844,15 +1871,15 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
             const late = await tea.waitFor(s => {
               calls++;
               return s.byRef("@final2");
-            }, { timeoutMs: 600, includeSnapshot: true });
+            }, { timeoutMs: 600, includeSnapshot: true, optional: true });
             if (calls !== 1 || late.node !== null || !late.snapshot.byRef("@final2")) throw Error("lost last frame");
             inspect(late.snapshot.savedPath);
             const empty = await tea.waitFor(() => { throw Error("unexpected frame"); },
-              { timeoutMs: 500, includeSnapshot: true });
+              { timeoutMs: 500, includeSnapshot: true, optional: true });
             if (empty.node !== null || empty.snapshot !== null) throw Error("expected no frame");
-            for (const opts of [{}, { includeSnapshot: false }, { includeSnapshot: undefined }]) {
+            for (const opts of [{ optional: true }, { includeSnapshot: false, optional: true }, { includeSnapshot: undefined, optional: true }]) {
               const missed = await tea.waitFor(() => null, { timeoutMs: 500, ...opts });
-              if (missed !== null) throw Error("changed default timeout");
+              if (missed !== null) throw Error("changed optional timeout");
             }
           `,
         });
@@ -1864,7 +1891,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
           description: "Keep the last frame after a null poll",
           code: `
             let seen;
-            const miss = await tea.waitFor(s => { seen = s; }, { timeoutMs: 2000, includeSnapshot: true });
+            const miss = await tea.waitFor(s => { seen = s; }, { timeoutMs: 2000, includeSnapshot: true, optional: true });
             if (miss.node !== null || miss.snapshot.roots !== seen.roots ||
                 !miss.snapshot.byRef("@third3") || "savedPath" in seen) throw Error("wrong last frame");
             inspect(miss.snapshot.savedPath);
@@ -2033,8 +2060,8 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       const timeout = await tools.get("tea_run_code")!({
         description: "Save the last completed miss, then time out before the next read",
         code: `
-          inspect("miss", await tea.waitForPage("Details", { timeoutMs: 2000 }));
-          inspect("empty", await tea.waitForPage(/Other/, { timeoutMs: 1 }));
+          inspect("miss", await tea.waitForPage("Details", { timeoutMs: 2000, optional: true }));
+          inspect("empty", await tea.waitForPage(/Other/, { timeoutMs: 1, optional: true }));
         `,
       });
       expect(timeout.isError, textOf(timeout)).toBe(false);
@@ -2088,6 +2115,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
                 new (class { timeoutMs = 100 })(), Object.create(valid),
                 { ...valid, includeSnapshot: false }, { ...valid, includeSnapshot: undefined },
                 { ...valid, [Symbol()]: 1 }, Object.defineProperty({ ...valid }, "extra", { value: 1 }),
+                ...[null, 1, "true", {}, []].map(optional => ({ ...valid, optional })),
                 ...[0, -1, 600001, 1.5, "1", NaN, Infinity, Number.MAX_SAFE_INTEGER + 1].map(timeoutMs => ({ timeoutMs })),
             ].map(x => [/page/, x]),
           ];
@@ -2246,7 +2274,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       const result = await tools.get("tea_run_code")!({description:"Check explicit read pacing",code:`
         await tea.click([1,2]);
         await tea.uiTree().catch(()=>null);
-        inspect("short",await tea.waitFor(s=>s.roots[0],{timeoutMs:280}));
+        inspect("short",await tea.waitFor(s=>s.roots[0],{timeoutMs:280,optional:true}));
       `});
       expect(textOf(result)).toContain("short null");
       expect(textOf(result)).not.toContain("was throttled");
@@ -2342,11 +2370,11 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
         const node = await tea.waitFor(s=>s.roots[0], {timeoutMs:1500});
         await tea.setClipboard("example");
         await node.click({durationMs:800.6}).catch(()=>null);
-        inspect("without action",await tea.waitFor(s=>s.roots[0],{timeoutMs:180}));
+        inspect("without action",await tea.waitFor(s=>s.roots[0],{timeoutMs:180,optional:true}));
         await node.click({durationMs:800.4});
         await node.click({durationMs:40});
         inspect("after action", (await tea.waitFor(s=>s.roots[0],{timeoutMs:400})).ref);
-        inspect("consumed", await tea.waitFor(s=>s.roots[0],{timeoutMs:180}));
+        inspect("consumed", await tea.waitFor(s=>s.roots[0],{timeoutMs:180,optional:true}));
       `});
       const output = textOf(result);
       expect(result.isError,output).toBe(false);
@@ -2536,7 +2564,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       });
       expect(fs.readFileSync(path.join(session.runDir.absPath(), initialRows[0].tree), "utf8")).toBe(h.trees[1]);
       expect(textOf(found).match(/waitFor\s+matched/g)).toHaveLength(1);
-      const repeated = await run("inspect(await tea.waitFor(s=>s.roots[0],{timeoutMs:50}))");
+      const repeated = await run("inspect(await tea.waitFor(s=>s.roots[0],{timeoutMs:50,optional:true}))");
       expect(textOf(repeated)).toContain("timed out");
       expect(textOf(repeated)).not.toContain("was throttled");
       expect(h.treeCalls).toBe(2);
@@ -2574,10 +2602,10 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       h.failNextTree = true;
       expect(textOf(await run("await tea.waitFor(s=>s.roots[0], {timeoutMs:1000})"))).toContain("mock tree failure");
       h.treeDelayMs = 180;
-      const late = await run("inspect('timeout', await tea.waitFor(s=>s.roots[0], {timeoutMs:40}))");
+      const late = await run("inspect('timeout', await tea.waitFor(s=>s.roots[0], {timeoutMs:40,optional:true}))");
       expect(textOf(late)).toContain("timeout null");
       h.treeDelayMs = 0;
-      const absent = await run("inspect('absent', await tea.waitFor(s=>s.find({matchText:'missing'}), {timeoutMs:150}))");
+      const absent = await run("inspect('absent', await tea.waitFor(s=>s.find({matchText:'missing'}), {timeoutMs:150,optional:true}))");
       expect(textOf(absent)).toContain("absent null");
       expect(h.performs).toHaveLength(1);
       await tools.get("landing")!({ reason: "completed", note: "Verified wait behavior" });
@@ -2877,7 +2905,8 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
           await tea.openApp("com.demo");
           await tea.openUrl("https://example.com");
           await tea.click([100, 150]);
-          await tea.typeText("hi");
+          const targetNode = (await tea.uiTree()).find(n => n.ref);
+          await targetNode.typeText("hi");
           await tea.setClipboard("clip");
           await tea.swipe({ direction: "up" });
           await tea.pressKey("back");
@@ -2889,7 +2918,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(actOut).toContain(">>> openApp(com.demo)  ok");
       expect(actOut).toContain('>>> openUrl("https://example.com")  ok');
       expect(actOut).toContain(">>> click(");
-      expect(actOut).toContain('>>> typeText("hi")');
+      expect(actOut).toMatch(/>>> typeText\("@[0-9a-z]{6,8}", "hi"\)/);
       expect(actOut).toContain('>>> setClipboard("clip")  ok');
       expect(actOut).toContain(">>> swipe(up");
       expect(actOut).toContain(">>> pressKey(back)  ok");
@@ -3391,6 +3420,8 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
               gateMsgs[name] = e.message;
             }
           };
+          const iosNode = (await tea.uiTree()).find(n => n.ref);
+          await capture("node_typeText_ios", () => iosNode.typeText("hi"));
           await capture("openApp_entry_str", () => tea.openApp("com.apple.Preferences", { entry: "Main" }));
           await capture("openApp_entry_obj", () => (tea.openApp as any)({ appId: "com.apple.Preferences", entry: "Main" }));
           await capture("typeText_append_true", () => tea.typeText("hi", { append: true }));
@@ -3424,6 +3455,7 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       expect(iosText).toContain("supportsAppEntry: false");
       expect(iosText).toContain("supportsInputAppend: false");
       expect(iosText).toContain("supportsElementRef: true");
+      expect(iosText).toContain("node_typeText_ios: 'invalid_argument'");
       expect(iosText).toContain("openApp_entry_str: 'invalid_argument'");
       expect(iosText).toContain("openApp_entry_obj: 'invalid_argument'");
       expect(iosText).toContain("typeText_append_true: 'invalid_argument'");
@@ -6523,7 +6555,11 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
           const swallow = async (fn: () => Promise<unknown>) => {
             try { await fn(); } catch {}
           };
-          await swallow(() => (tea.typeText as any)("hello", { matchText: "leaked" }));
+          const nodeForHygiene = (await tea.uiTree()).find((n) => n.ref);
+          await swallow(() => (nodeForHygiene!.typeText as any)("hello", { matchText: "leaked" }));
+          await swallow(() =>
+            (nodeForHygiene!.typeText as any)({ secretRef: "credentials.yaml#/demo/pw" }, { bad: 1 }),
+          );
           await swallow(() => (tea.setClipboard as any)("", { matchText: "leaked" }));
           await swallow(() => (tea.openApp as any)("com.demo", { matchText: "leaked" }));
           await swallow(() => (tea.pressKey as any)("back", { count: 2, matchText: "leaked" }));
@@ -6531,7 +6567,9 @@ describe("TeaKernel & isolated persistent REPL runtime", () => {
       });
       expect(hygieneRes.isError, textOf(hygieneRes)).toBe(false);
       const hygieneOut = textOf(hygieneRes);
-      expect(hygieneOut).toContain('typeText("hello")');
+      expect(hygieneOut).toMatch(/typeText\("@[0-9a-z]{6,8}", "hello"\)/);
+      expect(hygieneOut).toMatch(/typeText\("@[0-9a-z]{6,8}", \[REDACTED\]\)/);
+      expect(hygieneOut).not.toContain("credentials.yaml#/demo/pw");
       expect(hygieneOut).toContain('setClipboard("")');
       expect(hygieneOut).toContain("openApp(com.demo)");
       expect(hygieneOut).toContain("pressKey(back, count=2)");
@@ -7300,16 +7338,18 @@ if (hits.length === 1 && hits[0].ref && !hits[0].disabled) {
       const okRes = await tools.get("tea_run_code")!({
         description: "Type and copy secrets via host-side SecretRef pointers",
         code: `
-          await tea.typeText({ secretRef: "credentials.yaml#/示例應用/accounts/測試帳號_主服/password" });
-          await tea.typeText({ secretRef: "credentials.yaml#/示例應用/accounts/測試帳號_主服/pin" }, { append: true });
-          await tea.typeText({ secretRef: "credentials.yaml#/示例應用/slash~1key~0tilde/val" });
+          const field = (await tea.uiTree()).find((n) => n.ref);
+          await field.typeText({ secretRef: "credentials.yaml#/示例應用/accounts/測試帳號_主服/password" });
+          await field.typeText({ secretRef: "credentials.yaml#/示例應用/accounts/測試帳號_主服/pin" }, { append: true });
+          await field.typeText({ secretRef: "credentials.yaml#/示例應用/slash~1key~0tilde/val" });
           await tea.setClipboard({ secretRef: "secrets/qa.json#/users/0/token" });
-          inspect("secret-ref-ok");
+          inspect("secret-ref-ok", field.ref);
         `,
       });
       expect(okRes.isError, textOf(okRes)).toBe(false);
       const okText = textOf(okRes);
-      expect(okText).toContain("typeText([REDACTED])");
+      const androidFieldRef = /secret-ref-ok (@[0-9a-z]{6,8})/.exec(okText)![1]!;
+      expect(okText).toContain(`typeText("${androidFieldRef}", [REDACTED])`);
       expect(okText).toContain("setClipboard([REDACTED])");
       expect(okText).toContain("secret-ref-ok");
       for (const secret of [yamlSecret, jsonSecret, escapedSecret, "804219"]) {
@@ -7321,9 +7361,9 @@ if (hits.length === 1 && hits[0].ref && !hits[0].disabled) {
         .filter((p) => p.op === "type_text")
         .map((p) => p.body);
       expect(typedBodies).toEqual([
-        { text: yamlSecret, append: false },
-        { text: "804219", append: true },
-        { text: escapedSecret, append: false },
+        { ref: androidFieldRef, text: yamlSecret, append: false },
+        { ref: androidFieldRef, text: "804219", append: true },
+        { ref: androidFieldRef, text: escapedSecret, append: false },
       ]);
       expect(androidHarness.pasteCalls).toEqual([jsonSecret]);
 
@@ -7331,14 +7371,15 @@ if (hits.length === 1 && hits[0].ref && !hits[0].disabled) {
       const guardRes = await tools.get("tea_run_code")!({
         description: "Reject invalid, escaping, runs/, non-scalar, and empty SecretRefs",
         code: `
+          const field = (await tea.uiTree()).find((n) => n.ref);
           const cases = [
-            ["traversal", () => tea.typeText({ secretRef: "../outside.yaml#/secret" })],
-            ["abs", () => tea.typeText({ secretRef: "/etc/passwd#/a" })],
-            ["symlink", () => tea.typeText({ secretRef: "escape-link.yaml#/secret" })],
-            ["runs", () => tea.typeText({ secretRef: ${JSON.stringify(`${runDir}/leak.yaml#/secret`)} })],
-            ["ext", () => tea.typeText({ secretRef: "notes.txt#/raw" })],
-            ["missing", () => tea.typeText({ secretRef: "credentials.yaml#/示例應用/accounts/missing/password" })],
-            ["object", () => tea.typeText({ secretRef: "secrets/qa.json#/nested" })],
+            ["traversal", () => field.typeText({ secretRef: "../outside.yaml#/secret" })],
+            ["abs", () => field.typeText({ secretRef: "/etc/passwd#/a" })],
+            ["symlink", () => field.typeText({ secretRef: "escape-link.yaml#/secret" })],
+            ["runs", () => field.typeText({ secretRef: ${JSON.stringify(`${runDir}/leak.yaml#/secret`)} })],
+            ["ext", () => field.typeText({ secretRef: "notes.txt#/raw" })],
+            ["missing", () => field.typeText({ secretRef: "credentials.yaml#/示例應用/accounts/missing/password" })],
+            ["object", () => field.typeText({ secretRef: "secrets/qa.json#/nested" })],
             ["empty_clip", () => tea.setClipboard({ secretRef: "credentials.yaml#/示例應用/accounts/測試帳號_主服/empty" })],
           ];
           const results = {};
@@ -7500,7 +7541,7 @@ if (hits.length === 1 && hits[0].ref && !hits[0].disabled) {
           description: "Test false retry and inherited appId in waitFor",
           code: `
             const hit = await tea.waitFor(s => ${guardExpr}, { timeoutMs: 2000, includeSnapshot: true });
-            const timedOut = await tea.waitFor(() => false, { timeoutMs: 120 });
+            const timedOut = await tea.waitFor(() => false, { timeoutMs: 120, optional: true });
             const rejected = {};
             let trueMsg = "";
             for (const [k, fn] of [
@@ -7540,6 +7581,224 @@ if (hits.length === 1 && hits[0].ref && !hits[0].disabled) {
         expect(out).toContain("zero: 'invalid_argument'");
         expect(out).toContain("emptyStr: 'invalid_argument'");
         expect(out).toContain("plainObj: 'invalid_argument'");
+      } finally {
+        await server.dispose();
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each(["android", "ios-simulator"] as const)(
+    "waitFor throws wait_timeout with non-enumerable last snapshot by default, clamps >10s with warning, and halts subsequent actions on %s",
+    async (platform) => {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tea-wait-throw-"));
+      const h = createMockHarness();
+      h.trees = [
+        '[400x800 rotation=0]\nd0 @btn001 Button text="Submit" [0,0][100,50]',
+        '[400x800 rotation=0]\nd0 @btn002 Button text="StillWaiting" [0,0][100,50]',
+      ];
+      h.currentPage = platform === "android" ? "demo/.Login" : "com.demo.app";
+      const provider: DeviceProvider = {
+        ...h.provider,
+        platform,
+        async tree(...args) {
+          const res = await h.provider.tree(...args);
+          return platform === "android" ? res : { ...res, page: h.currentPage };
+        },
+      };
+      const server = new TeaServer({ sessions: new SessionManager(() => provider) });
+      const tools = createDirectToolHandlers(server);
+      try {
+        await tools.get("preflight")!({
+          platform,
+          workspace_root: tmp,
+          goal: "Verify waitFor default wait_timeout and 10s clamp warning",
+        });
+        const session = server.sessions.requireActive();
+        server.kernel.uiTreeMinIntervalMs = 20;
+
+        // 1. Clamped >10s waitFor that matches quickly still warns and records requestedTimeoutMs
+        const clampedMatch = await tools.get("tea_run_code")!({
+          description: "Match with >10s timeoutMs and surface clamp warning",
+          code: `
+            const hit = await tea.waitFor(s => s.find({ matchText: "Submit" }), { timeoutMs: 15000 });
+            inspect(hit.ref);
+          `,
+        });
+        expect(clampedMatch.isError, textOf(clampedMatch)).toBe(false);
+        expect(textOf(clampedMatch)).toContain("@btn001");
+        expect(textOf(clampedMatch)).toContain(
+          "[warning: waitFor timeoutMs=15000ms exceeded max 10000ms; clamped to 10000ms.]",
+        );
+
+        // 2. Catching wait_timeout exposes non-enumerable err.snapshot with savedPath and releases active wait for immediate reuse
+        const caughtRes = await tools.get("tea_run_code")!({
+          description: "Catch wait_timeout, verify err.snapshot, and start a follow-up waitFor inside catch",
+          code: `
+            let code = "", hasSaved = false, snapRef = null, enumKeys = [], retryRef = null;
+            try {
+              await tea.waitFor(() => null, { timeoutMs: 120 });
+            } catch (e) {
+              code = e.code;
+              enumKeys = Object.keys(e);
+              hasSaved = typeof e.snapshot?.savedPath === "string" && e.snapshot.savedPath.length > 0;
+              snapRef = e.snapshot?.roots?.[0]?.ref ?? null;
+              const retryHit = await tea.waitFor(s => s.find({ matchText: "StillWaiting" }), { timeoutMs: 300 });
+              retryRef = retryHit.ref;
+            }
+            inspect({ code, hasSaved, snapRef, retryRef, hasEnumSnapshot: enumKeys.includes("snapshot") });
+          `,
+        });
+        expect(caughtRes.isError, textOf(caughtRes)).toBe(false);
+        expect(textOf(caughtRes)).toContain("code: 'wait_timeout'");
+        expect(textOf(caughtRes)).toContain("hasSaved: true");
+        expect(textOf(caughtRes)).toContain("snapRef: '@btn002'");
+        expect(textOf(caughtRes)).toContain("retryRef: '@btn002'");
+        expect(textOf(caughtRes)).toContain("hasEnumSnapshot: false");
+
+        // 2b. Clamped >10s waitFor failing via selector error still surfaces [warning: ...] in timeline and trace
+        const clampedErr = await tools.get("tea_run_code")!({
+          description: "Surface clamp warning when >10s waitFor fails in selector",
+          code: `
+            try {
+              await tea.waitFor(() => { throw new Error("selector boom"); }, { timeoutMs: 15000 });
+            } catch (e) {
+              inspect({ errMsg: (e as Error).message });
+            }
+          `,
+        });
+        expect(clampedErr.isError, textOf(clampedErr)).toBe(false);
+        expect(textOf(clampedErr)).toContain("selector boom");
+        expect(textOf(clampedErr)).toContain(
+          "[warning: waitFor timeoutMs=15000ms exceeded max 10000ms; clamped to 10000ms.]",
+        );
+
+        // 2c. Clamped wait_timeout finish formats "(clamped from ...ms)" and records warning on !ok trace row
+        const clampScope = server.kernel.beginRun(99);
+        try {
+          await server.kernel.invoke("waitFor", [
+            { kind: "start", id: 99, deadlineMs: Date.now() + 500, timeoutMs: 10000, requestedTimeoutMs: 18000 },
+          ]);
+          const settled = (await server.kernel.invoke("waitFor", [
+            { kind: "finish", id: 99, outcome: "timedOut", errorCode: "wait_timeout" },
+          ])) as { savedPath: string | null; errorMessage?: string };
+          expect(settled.errorMessage).toContain("waitFor timed out after 10000ms (clamped from 18000ms)");
+          expect(settled.errorMessage).toContain("polls=1");
+          expect(clampScope.calls[0]).toMatchObject({
+            kind: "call",
+            warning: "waitFor timeoutMs=18000ms exceeded max 10000ms; clamped to 10000ms.",
+          });
+        } finally {
+          server.kernel.endRun(clampScope);
+        }
+
+        // 3. Unhandled wait_timeout halts subsequent actions and returns status: error with isError: false
+        const halted = await tools.get("tea_run_code")!({
+          description: "Abort script on unhandled wait_timeout without running trailing actions",
+          code: `
+            await tea.waitFor(() => null, { timeoutMs: 120 });
+            await tea.click([50, 50]);
+          `,
+        });
+        expect(halted.isError).toBe(false);
+        expect(textOf(halted)).toMatch(/^status: error /);
+        expect(textOf(halted)).toContain("[wait_timeout]");
+        expect(textOf(halted)).toContain("savedPath=");
+        expect(h.performs).toHaveLength(0);
+
+        // 4. Verify trace.jsonl records clamp warning (both ok and !ok) + wait_timeout metadata cleanly
+        await session.runDir.flush();
+        const rows = fs
+          .readFileSync(session.runDir.tracePath(), "utf8")
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line))
+          .filter((r) => r.op === "waitFor");
+        expect(rows).toHaveLength(6);
+        expect(rows[0]).toMatchObject({
+          ok: true,
+          args: { timeoutMs: 10000, requestedTimeoutMs: 15000 },
+          warning: "waitFor timeoutMs=15000ms exceeded max 10000ms; clamped to 10000ms.",
+          result: { matched: true, timedOut: false },
+        });
+        expect(rows[1]).toMatchObject({
+          ok: false,
+          error_code: "wait_timeout",
+          tree: expect.stringMatching(/^trees\//),
+          result: { matched: false, timedOut: true },
+        });
+        expect(rows[2]).toMatchObject({
+          ok: true,
+          result: { matched: true, timedOut: false },
+        });
+        expect(rows[3]).toMatchObject({
+          ok: false,
+          args: { timeoutMs: 10000, requestedTimeoutMs: 15000 },
+          warning: "waitFor timeoutMs=15000ms exceeded max 10000ms; clamped to 10000ms.",
+        });
+        expect(rows[4]).toMatchObject({
+          ok: false,
+          error_code: "wait_timeout",
+          args: { timeoutMs: 10000, requestedTimeoutMs: 18000 },
+          warning: "waitFor timeoutMs=18000ms exceeded max 10000ms; clamped to 10000ms.",
+          result: { matched: false, timedOut: true },
+        });
+        expect(rows[5]).toMatchObject({
+          ok: false,
+          error_code: "wait_timeout",
+          tree: expect.stringMatching(/^trees\//),
+          result: { matched: false, timedOut: true },
+        });
+
+        // 4b. Zero-frame default wait_timeout (polls=0) attaches non-enumerable snapshot=null and omits savedPath
+        server.kernel.uiTreeMinIntervalMs = 500;
+        const zeroFrame = await tools.get("tea_run_code")!({
+          description: "Verify zero-frame default wait_timeout exposes snapshot=null and polls=0",
+          code: `
+            let code = "", msg = "", snapVal: unknown = "unset", enumKeys: string[] = [];
+            try {
+              await tea.waitFor(() => null, { timeoutMs: 30 });
+            } catch (e: any) {
+              code = e.code;
+              msg = e.message;
+              snapVal = e.snapshot;
+              enumKeys = Object.keys(e);
+            }
+            inspect({ code, snapIsNull: snapVal === null, hasEnumSnapshot: enumKeys.includes("snapshot"), hasPolls0: msg.includes("polls=0"), hasSavedPath: msg.includes("savedPath=") });
+          `,
+        });
+        expect(zeroFrame.isError, textOf(zeroFrame)).toBe(false);
+        expect(textOf(zeroFrame)).toContain("code: 'wait_timeout'");
+        expect(textOf(zeroFrame)).toContain("snapIsNull: true");
+        expect(textOf(zeroFrame)).toContain("hasEnumSnapshot: false");
+        expect(textOf(zeroFrame)).toContain("hasPolls0: true");
+        expect(textOf(zeroFrame)).toContain("hasSavedPath: false");
+        server.kernel.uiTreeMinIntervalMs = 20;
+
+        // 5. Android waitForPage also clamps >10s with warning and throws wait_timeout by default
+        if (platform === "android") {
+          const pageClamp = await tools.get("tea_run_code")!({
+            description: "Check waitForPage >10s clamp warning and default wait_timeout",
+            code: `
+              const matched = await tea.waitForPage(".Login", { timeoutMs: 25000 });
+              let pageTimeoutCode = "", pageSnap = null;
+              try {
+                await tea.waitForPage(".Missing", { timeoutMs: 120 });
+              } catch (e) {
+                pageTimeoutCode = e.code;
+                pageSnap = e.snapshot?.page ?? null;
+              }
+              inspect({ matchedPage: matched.page, pageTimeoutCode, pageSnap });
+            `,
+          });
+          expect(pageClamp.isError, textOf(pageClamp)).toBe(false);
+          expect(textOf(pageClamp)).toContain("matchedPage: 'demo/.Login'");
+          expect(textOf(pageClamp)).toContain("pageTimeoutCode: 'wait_timeout'");
+          expect(textOf(pageClamp)).toContain("pageSnap: 'demo/.Login'");
+          expect(textOf(pageClamp)).toContain(
+            "[warning: waitForPage timeoutMs=25000ms exceeded max 10000ms; clamped to 10000ms.]",
+          );
+        }
       } finally {
         await server.dispose();
         fs.rmSync(tmp, { recursive: true, force: true });

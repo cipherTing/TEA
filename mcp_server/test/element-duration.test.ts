@@ -71,3 +71,31 @@ it("only accepts the boolean duration capability in a helper ping", () => {
     expect(ping?.supportsClickElementDuration === true).toBe(value === true);
   }
 });
+
+it("guards targeted Android text entry by supportsTargetedText before POST /text", async () => {
+  const request = vi.fn(
+    async (_url: string | URL | Request, _opts?: RequestInit) => new Response('{"ok":true}'),
+  );
+  vi.stubGlobal("fetch", request);
+  try {
+    const provider = new AndroidProvider("adb");
+    const conn = { serial: "test", port: 49810, token: "test" };
+    const body = { ref: "@4kj1bl", text: "hello", append: false };
+    for (const capability of [undefined, false, "true", 1, null]) {
+      const old = Object.assign(
+        {},
+        conn,
+        capability === undefined ? {} : { supportsTargetedText: capability },
+      );
+      await expect(
+        provider.perform(old as typeof conn, "type_text", body),
+      ).rejects.toMatchObject({ code: "helper_setup_required" });
+    }
+    expect(request).not.toHaveBeenCalled();
+    await provider.perform({ ...conn, supportsTargetedText: true }, "type_text", body);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(request.mock.calls[0]?.[1]?.body))).toEqual(body);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

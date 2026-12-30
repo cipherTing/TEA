@@ -13,6 +13,7 @@ export const FAILURE_CODES = [
   "unsigned_ipa_missing",
   "authentication_failed",
   "timeout",
+  "wait_timeout",
   "element_not_found",
   "stale_element",
   "target_occluded",

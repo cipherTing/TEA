@@ -5,7 +5,6 @@ import {
   DragOptionsSchema,
   DragTargetSchema,
   FastFindByImageArgsSchema,
-  IosTypeTextArgsSchema,
   IsAccessibilityReadyArgsSchema,
   isIosPlatform,
   ListAppsOptionsSchema,
@@ -129,11 +128,11 @@ export const TEA_METHOD_SPECS = [
   },
   {
     name: "typeText",
+    iosOnly: true,
     category: "action",
     traceType: "action",
     readOnlyTimeout: false,
     argsSchema: TypeTextArgsSchema,
-    iosArgsSchema: IosTypeTextArgsSchema,
   },
   {
     name: "setClipboard",

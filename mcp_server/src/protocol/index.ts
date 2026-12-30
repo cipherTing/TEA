@@ -10,6 +10,7 @@ export {
   EXPOSED_PLATFORMS,
   type ExposedPlatform,
   isIosPlatform,
+  MAX_WAIT_TIMEOUT_MS,
   OpenUrlArgsSchema,
   type OsFamily,
   type PressKey,
@@ -17,4 +18,5 @@ export {
   SetClipboardArgsSchema,
   TARGET_PLATFORMS,
   type TargetPlatform,
+  type TypeTextRequest,
 } from "./schemas.js";

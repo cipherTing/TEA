@@ -66,6 +66,21 @@ export function checkElementDuration(
   }
 }
 
+export function checkTargetedText(
+  platform: TargetPlatform,
+  connection: Connection,
+  op: DeviceOp,
+  body: Record<string, unknown>,
+): void {
+  if (op === "type_text" && body.ref !== undefined && connection.supportsTargetedText !== true) {
+    throw helperSetupRequiredError(
+      platform,
+      "The connected helper does not confirm support for targeted element text entry.",
+      connection.serial,
+    );
+  }
+}
+
 export function opPath(op: DeviceOp): string {
   switch (op) {
     case "resolve_target":

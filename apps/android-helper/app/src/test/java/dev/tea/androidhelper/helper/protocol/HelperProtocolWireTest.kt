@@ -28,26 +28,24 @@ class HelperProtocolWireTest {
     }
 
     @Test
-    fun `set_text wire contract accepts text and optional append only`() {
+    fun `set_text wire contract requires ref and accepts text and optional append`() {
         assertEquals(
-            HelperCommand.SetText(text = "hello", append = false),
-            HelperJson.decodeFromString(HelperCommand.SetText.serializer(), """{"text":"hello"}"""),
+            HelperCommand.SetText(ref = "@abc123", text = "hello", append = false),
+            HelperJson.decodeFromString(HelperCommand.SetText.serializer(), """{"ref":"@abc123","text":"hello"}"""),
         )
         assertEquals(
-            HelperCommand.SetText(text = " world", append = true),
-            HelperJson.decodeFromString(HelperCommand.SetText.serializer(), """{"text":" world","append":true}"""),
+            HelperCommand.SetText(ref = "@abc123", text = " world", append = true),
+            HelperJson.decodeFromString(HelperCommand.SetText.serializer(), """{"ref":"@abc123","text":" world","append":true}"""),
         )
         assertEquals(
-            HelperCommand.SetText(text = "", append = false),
-            HelperJson.decodeFromString(HelperCommand.SetText.serializer(), """{"text":""}"""),
+            HelperCommand.SetText(ref = "@abc123", text = "", append = false),
+            HelperJson.decodeFromString(HelperCommand.SetText.serializer(), """{"ref":"@abc123","text":""}"""),
         )
-        assertEquals(
-            HelperCommand.SetText(text = "hi", append = false),
-            HelperJson.decodeFromString(
-                HelperCommand.SetText.serializer(),
-                """{"text":"hi","target":{"text":"Search"},"timeout_ms":1000,"include_system_ui":true}""",
-            ),
-        )
+        try {
+            HelperJson.decodeFromString(HelperCommand.SetText.serializer(), """{"text":"hello"}""")
+            fail("expected SerializationException when ref is missing")
+        } catch (_: SerializationException) {
+        }
     }
 
     @Test
@@ -100,15 +98,15 @@ class HelperProtocolWireTest {
     @Test
     fun `ping keeps wire shape and serializes optional display geometry when present`() {
         assertEquals(
-            """{"ok":true,"service":"tea-helper","tokenSet":true,"sdk_int":${Build.VERSION.SDK_INT},"supportsClickElementDuration":true}""",
+            """{"ok":true,"service":"tea-helper","tokenSet":true,"sdk_int":${Build.VERSION.SDK_INT},"supportsClickElementDuration":true,"supportsTargetedText":true}""",
             HelperJson.encodeToString(PingResponse.serializer(), PingResponse(tokenSet = true)),
         )
         assertEquals(
-            """{"ok":true,"service":"tea-helper","tokenSet":true,"sdk_int":28,"supportsClickElementDuration":true}""",
+            """{"ok":true,"service":"tea-helper","tokenSet":true,"sdk_int":28,"supportsClickElementDuration":true,"supportsTargetedText":true}""",
             HelperJson.encodeToString(PingResponse.serializer(), PingResponse(tokenSet = true, sdkInt = 28)),
         )
         assertEquals(
-            """{"ok":true,"service":"tea-helper","tokenSet":true,"sdk_int":34,"now_epoch_ms":1700000000123,"width":2400,"height":1080,"rotation":90,"supportsClickElementDuration":true}""",
+            """{"ok":true,"service":"tea-helper","tokenSet":true,"sdk_int":34,"now_epoch_ms":1700000000123,"width":2400,"height":1080,"rotation":90,"supportsClickElementDuration":true,"supportsTargetedText":true}""",
             HelperJson.encodeToString(
                 PingResponse.serializer(),
                 PingResponse(

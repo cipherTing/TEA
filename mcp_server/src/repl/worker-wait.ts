@@ -1,3 +1,5 @@
+import { MAX_WAIT_REQUESTED_TIMEOUT_MS, MAX_WAIT_TIMEOUT_MS } from "../protocol/schemas.js";
+
 // Each invocation owns a private id. Scheduling and evidence belong to the host.
 export const WAIT_FOR_SOURCE = `
   const nowMs = SandboxDate.now;
@@ -6,9 +8,11 @@ export const WAIT_FOR_SOURCE = `
   const ownKeys = Reflect.ownKeys;
   const hasOwn = SandboxObject.hasOwn;
   const regexpSource = objectGetOwnPropertyDescriptor(SandboxRegExp.prototype, "source").get;
+  const MAX_WAIT_TIMEOUT_MS = ${MAX_WAIT_TIMEOUT_MS};
+  const MAX_WAIT_REQUESTED_TIMEOUT_MS = ${MAX_WAIT_REQUESTED_TIMEOUT_MS};
   async function waitFor(select, options) {
     if (arguments.length !== 2 || typeof select !== "function") {
-      throw invalidArgument("Expected waitFor(select, { timeoutMs, includeSnapshot? })");
+      throw invalidArgument("Expected waitFor(select, { timeoutMs, includeSnapshot?, optional? })");
     }
     return runWait("waitFor", snap => {
       const invalid = "waitFor requires a synchronous callback returning a node from the current snapshot, null, undefined, or false";
@@ -27,7 +31,7 @@ export const WAIT_FOR_SOURCE = `
   }
 
   async function waitForPage(page, options) {
-    const invalid = "Expected waitForPage(nonblank string or RegExp, { timeoutMs })";
+    const invalid = "Expected waitForPage(nonblank string or RegExp, { timeoutMs, optional? })";
     if (arguments.length !== 2) throw invalidArgument(invalid);
     let matches;
     if (typeof page === "string" && page.trim()) {
@@ -53,26 +57,36 @@ export const WAIT_FOR_SOURCE = `
     }
     const proto = objectGetPrototypeOf(options);
     if ((proto !== null && proto !== SandboxObject.prototype) ||
-        ownKeys(options).some(k => k !== "timeoutMs" && (byPage || k !== "includeSnapshot"))) {
-      throw invalidArgument("Expected a plain object with only timeoutMs" + (byPage ? "" : " and optional includeSnapshot"));
+        ownKeys(options).some(k => k !== "timeoutMs" && k !== "optional" && (byPage || k !== "includeSnapshot"))) {
+      throw invalidArgument("Expected a plain object with timeoutMs, optional" + (byPage ? "" : ", and optional includeSnapshot"));
     }
     const timeout = hasOwn(options, "timeoutMs") ? options.timeoutMs : undefined;
-    if (!isSafeInteger(timeout) || timeout < 1 || timeout > 600000) {
-      throw invalidArgument(method + " timeoutMs must be an integer from 1 to 600000");
+    if (!isSafeInteger(timeout) || timeout < 1 || timeout > MAX_WAIT_REQUESTED_TIMEOUT_MS) {
+      throw invalidArgument(method + " timeoutMs must be an integer from 1 to " + MAX_WAIT_REQUESTED_TIMEOUT_MS);
     }
     const includeSnapshot = !byPage && hasOwn(options, "includeSnapshot") ? options.includeSnapshot : undefined;
     if (includeSnapshot !== undefined && typeof includeSnapshot !== "boolean") {
       throw invalidArgument("waitFor includeSnapshot must be a boolean");
     }
+    const optionalOpt = hasOwn(options, "optional") ? options.optional : undefined;
+    if (optionalOpt !== undefined && typeof optionalOpt !== "boolean") {
+      throw invalidArgument(method + " optional must be a boolean");
+    }
+    const optional = optionalOpt === true;
 
-    const deadlineMs = nowMs() + timeout;
+    const effectiveTimeout = timeout > MAX_WAIT_TIMEOUT_MS ? MAX_WAIT_TIMEOUT_MS : timeout;
+    const requestedTimeout = timeout > MAX_WAIT_TIMEOUT_MS ? timeout : undefined;
+    const deadlineMs = nowMs() + effectiveTimeout;
     const id = ++waitSequence;
     let started = false;
     let outcome = "timedOut";
-    let selected = null, lastSnap = null, savedPath = null;
+    let selected = null, lastSnap = null, savedPath = null, finishErrorMessage = null;
     let errorCode, errorMessage;
     try {
-      let snap = await rpcCall(method, [{ kind: "start", id, deadlineMs, timeoutMs: timeout }]);
+      const startReq = { kind: "start", id, deadlineMs, timeoutMs: effectiveTimeout };
+      if (requestedTimeout !== undefined) startReq.requestedTimeoutMs = requestedTimeout;
+      if (optional) startReq.optional = true;
+      let snap = await rpcCall(method, [startReq]);
       started = true;
       while (snap !== null) {
         // The host accepted this frame even if the reply crossed the deadline in transit.
@@ -103,14 +117,27 @@ export const WAIT_FOR_SOURCE = `
       throw err;
     } finally {
       if (started) {
-        const finish = { kind: "finish", id, outcome, errorCode, errorMessage };
+        const timeoutErrCode = outcome === "timedOut" && !optional ? "wait_timeout" : errorCode;
+        const finish = { kind: "finish", id, outcome, errorCode: timeoutErrCode, errorMessage };
         if (outcome === "error") {
           // A closed session can reject finish while the original error is unwinding.
           try { await rpcCall(method, [finish]); } catch {}
         } else {
-          savedPath = (await rpcCall(method, [finish])).savedPath;
+          const settled = await rpcCall(method, [finish]);
+          savedPath = settled.savedPath;
+          if (typeof settled.errorMessage === "string") finishErrorMessage = settled.errorMessage;
         }
       }
+    }
+    if (selected === null && !optional) {
+      const finalSnap = lastSnap === null ? null : finalizeSnapshotWithSavedPath(lastSnap, savedPath);
+      const err = createSandboxError(
+        "Error",
+        finishErrorMessage || (method + " timed out after " + effectiveTimeout + "ms"),
+        "wait_timeout",
+      );
+      def(err, "snapshot", finalSnap, false);
+      throw err;
     }
     if (byPage) return selected === null ? null : finalizeSnapshotWithSavedPath(selected, savedPath);
     if (!includeSnapshot) return selected;

@@ -1,6 +1,7 @@
 import { createScopedTimeout } from "../abort.js";
 import { foregroundField, type TreeCaptureResult } from "../device/types.js";
 import { TeaError } from "../errors.js";
+import { MAX_WAIT_TIMEOUT_MS } from "../protocol/index.js";
 import type { RpcArgs } from "../protocol/method-specs.js";
 import type { TreeWait } from "../session/tree-reads.js";
 import { parseCompactTreeDimensions } from "../text.js";
@@ -27,11 +28,13 @@ export async function executeWaitFor(
   if (step.kind === "finish") {
     // A failed device read or a concurrent cancellation may already have settled this id.
     if (reads.active?.id === step.id && reads.active.method === method) {
-      return reads.active.finish(
-        step.outcome === "matched",
-        step.outcome === "error" ? (step.errorCode ?? "command_failed") : undefined,
-        step.errorMessage,
-      );
+      const finishErrorCode =
+        step.outcome === "error"
+          ? (step.errorCode ?? "command_failed")
+          : step.outcome === "timedOut" && step.errorCode === "wait_timeout"
+            ? "wait_timeout"
+            : undefined;
+      return reads.active.finish(step.outcome === "matched", finishErrorCode, step.errorMessage);
     }
     return { savedPath: null };
   }
@@ -48,8 +51,26 @@ export async function executeWaitFor(
   }
   ctx.markTouched();
   const hostEpochMs = Date.now();
+  const effectiveTimeoutMs = Math.min(step.timeoutMs, MAX_WAIT_TIMEOUT_MS);
+  const clampedFrom =
+    step.requestedTimeoutMs !== undefined && step.requestedTimeoutMs > effectiveTimeoutMs
+      ? step.requestedTimeoutMs
+      : undefined;
+  const clampWarning =
+    clampedFrom !== undefined
+      ? `${method} timeoutMs=${clampedFrom}ms exceeded max ${MAX_WAIT_TIMEOUT_MS}ms; clamped to ${MAX_WAIT_TIMEOUT_MS}ms.`
+      : undefined;
+  const effectiveDeadlineMs = Math.min(step.deadlineMs, hostEpochMs + MAX_WAIT_TIMEOUT_MS);
   const orderSeq = scope?.allocateOrderSeq() ?? 0;
-  const traceCtx: TraceCallContext = { page: null, args: { timeoutMs: step.timeoutMs } };
+  const traceCtx: TraceCallContext = {
+    page: null,
+    args: {
+      timeoutMs: effectiveTimeoutMs,
+      ...(clampedFrom !== undefined ? { requestedTimeoutMs: clampedFrom } : {}),
+      ...(step.optional ? { optional: true } : {}),
+    },
+    ...(clampWarning !== undefined ? { actionWarning: clampWarning } : {}),
+  };
   const controller = new AbortController();
   const parent = scope ? AbortSignal.any([scope.signal, controller.signal]) : controller.signal;
   let last: TreeCaptureResult | undefined;
@@ -57,7 +78,7 @@ export async function executeWaitFor(
   const wait: TreeWait = {
     method,
     id: step.id,
-    deadlineMs: step.deadlineMs,
+    deadlineMs: effectiveDeadlineMs,
     polls: 0,
     abort: (code, message) => finish(false, code, message),
     finish,
@@ -75,7 +96,7 @@ export async function executeWaitFor(
     if (scope) scope.abortWait = undefined;
     controller.abort();
     const durationMs = Math.max(0, Date.now() - hostEpochMs);
-    const timedOut = !matched && !errorCode;
+    const timedOut = !matched && (!errorCode || errorCode === "wait_timeout");
     const status = errorCode ? `error ${errorCode}` : matched ? "matched" : "timed out";
     let savedPath: string | null = null;
     if (last) {
@@ -83,6 +104,15 @@ export async function executeWaitFor(
       const saved = session.runDir.saveTree(last.tree, "uitree");
       traceCtx.tree = saved.runRelPath;
       savedPath = saved.relPath;
+    }
+    let resolvedErrorMessage = errorMessage;
+    if (errorCode === "wait_timeout" && !resolvedErrorMessage) {
+      const clampedPart = clampedFrom !== undefined ? ` (clamped from ${clampedFrom}ms)` : "";
+      const fgKey = session.platform === "android" ? "page" : "app";
+      const fgVal = last?.page || null;
+      const fgPart = fgVal ? `, ${fgKey}=${fgVal}` : "";
+      const pathPart = savedPath ? `, savedPath=${savedPath}` : "";
+      resolvedErrorMessage = `${method} timed out after ${effectiveTimeoutMs}ms${clampedPart} (polls=${wait.polls}${fgPart}${pathPart})`;
     }
     traceCtx.result = { polls: wait.polls, matched, timedOut };
     traceCtx.callSummary = `${status} (polls=${wait.polls})${errorCode ? ` ${formatDurationSec(durationMs)}` : ""}`;
@@ -97,9 +127,12 @@ export async function executeWaitFor(
       durationMs,
       ok: !errorCode,
       errorCode,
-      errorMsg: errorMessage,
+      errorMsg: resolvedErrorMessage,
     });
-    return { savedPath };
+    return {
+      savedPath,
+      ...(resolvedErrorMessage !== undefined ? { errorMessage: resolvedErrorMessage } : {}),
+    };
   }
 
   async function poll() {

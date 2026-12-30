@@ -219,6 +219,14 @@ export const SANDBOX_BOOTSTRAP_SOURCE = String.raw`(function bootstrapTeaSandbox
     if (arguments.length > 1) throw invalidArgument("Expected node.click(options?)");
     return rpcCall("click", [{ kind: "node", ref: requireNodeRef(this), options }]);
   }, false);
+  def(UiNode.prototype, "typeText", async function typeText(text, options) {
+    if (arguments.length < 1 || arguments.length > 2) {
+      throw invalidArgument("Expected node.typeText(text, options?)");
+    }
+    return rpcCall("typeText", [
+      { kind: "node", ref: requireNodeRef(this), text, ...(arguments.length === 2 ? { options } : {}) },
+    ]);
+  }, false);
   objectDefineProperty(UiNode.prototype, "parent", {
     enumerable: false, configurable: true, get() { return weakMapGet.call(nodeLinks, this).parent; },
   });
@@ -363,10 +371,17 @@ export const SANDBOX_BOOTSTRAP_SOURCE = String.raw`(function bootstrapTeaSandbox
     return rpcCall("click", [{ kind: "point", point, options }]);
   }
 
+  async function typeText(text) {
+    const req = { kind: "focused", text };
+    if (arguments.length !== 1) req.argCount = arguments.length;
+    return rpcCall("typeText", [req]);
+  }
+
   const teaApi = objectCreate(null);
   for (let i = 0; i < methods.length; i += 1) {
     const m = methods[i];
     if (m === "click") def(teaApi, m, click);
+    else if (m === "typeText") def(teaApi, m, typeText);
     else if (m === "waitFor") def(teaApi, m, waitFor);
     else if (m === "waitForPage") def(teaApi, m, waitForPage);
     else def(teaApi, m, function teaMethod(...args) { return rpcCall(m, args); });

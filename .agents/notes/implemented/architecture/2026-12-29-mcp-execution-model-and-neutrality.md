@@ -2,6 +2,8 @@
 
 Status: implemented
 
+> 后续决策：[2026-12-30-fail-fast-wait-and-android-targeted-text.md](2026-12-30-fail-fast-wait-and-android-targeted-text.md) 部分取代了本篇“双端对称通过 `tea.typeText` 传入 `SecretRef`”及“暂不改造 `waitFor` 超时语义”的阶段性决定（Android 改用 `node.typeText` 目标绑定输入，`waitFor`/`waitForPage` 改为默认超时抛 `wait_timeout` 与 10 秒限幅告警），其余执行模型与平台中立边界保持不变。
+
 ## Problem
 
 一次匿名真实 App 端到端测试回放中，总耗时约 33 分钟里大部分时间消耗在模型往返与碎片化单步调用（超半数 `tea_run_code` 仅执行 0–1 个动作、全程未使用 `waitFor` 并写下百余次 `sleep`），且同时暴露了四类相互制约的契约问题：

@@ -83,7 +83,7 @@ class HelperApiTest {
         val response = client.get("/ping")
         assertEquals(HttpStatusCode.OK, response.status)
         assertEquals(
-            """{"ok":true,"service":"tea-helper","tokenSet":false,"sdk_int":${Build.VERSION.SDK_INT},"now_epoch_ms":1700000000000,"supportsClickElementDuration":true}""",
+            """{"ok":true,"service":"tea-helper","tokenSet":false,"sdk_int":${Build.VERSION.SDK_INT},"now_epoch_ms":1700000000000,"supportsClickElementDuration":true,"supportsTargetedText":true}""",
             response.bodyAsText(),
         )
     }
@@ -104,7 +104,7 @@ class HelperApiTest {
         val populated = client.get("/ping")
         assertEquals(HttpStatusCode.OK, populated.status)
         assertEquals(
-            """{"ok":true,"service":"tea-helper","tokenSet":false,"sdk_int":${Build.VERSION.SDK_INT},"now_epoch_ms":1700000000000,"width":2400,"height":1080,"rotation":90,"supportsClickElementDuration":true}""",
+            """{"ok":true,"service":"tea-helper","tokenSet":false,"sdk_int":${Build.VERSION.SDK_INT},"now_epoch_ms":1700000000000,"width":2400,"height":1080,"rotation":90,"supportsClickElementDuration":true,"supportsTargetedText":true}""",
             populated.bodyAsText(),
         )
 
@@ -112,7 +112,7 @@ class HelperApiTest {
         val failed = client.get("/ping")
         assertEquals(HttpStatusCode.OK, failed.status)
         assertEquals(
-            """{"ok":true,"service":"tea-helper","tokenSet":false,"sdk_int":${Build.VERSION.SDK_INT},"now_epoch_ms":1700000000000,"supportsClickElementDuration":true}""",
+            """{"ok":true,"service":"tea-helper","tokenSet":false,"sdk_int":${Build.VERSION.SDK_INT},"now_epoch_ms":1700000000000,"supportsClickElementDuration":true,"supportsTargetedText":true}""",
             failed.bodyAsText(),
         )
 
@@ -120,7 +120,7 @@ class HelperApiTest {
         val nonPositive = client.get("/ping")
         assertEquals(HttpStatusCode.OK, nonPositive.status)
         assertEquals(
-            """{"ok":true,"service":"tea-helper","tokenSet":false,"sdk_int":${Build.VERSION.SDK_INT},"now_epoch_ms":1700000000000,"supportsClickElementDuration":true}""",
+            """{"ok":true,"service":"tea-helper","tokenSet":false,"sdk_int":${Build.VERSION.SDK_INT},"now_epoch_ms":1700000000000,"supportsClickElementDuration":true,"supportsTargetedText":true}""",
             nonPositive.bodyAsText(),
         )
     }
@@ -277,31 +277,88 @@ class HelperApiTest {
     fun `business error keeps the legacy 200 shape`() = testApplication {
         TokenStore.set("t0")
         val executor = FakeExecutor {
-            throw HelperCommandException(ErrorCode.NO_FOCUS, "No input field currently has focus.")
+            throw HelperCommandException(ErrorCode.NO_FOCUS, "Target element @abc123 does not have input focus.")
         }
         application { helperApi(executor) }
         val response = client.post("/text") {
             header("X-Tea-Token", "t0")
             contentType(ContentType.Application.Json)
-            setBody("""{"text":"hi"}""")
+            setBody("""{"ref":"@abc123","text":"hi"}""")
         }
         assertEquals(HttpStatusCode.OK, response.status)
         assertEquals(
-            """{"ok":false,"error":{"code":"no_focus","message":"No input field currently has focus."}}""",
+            """{"ok":false,"error":{"code":"no_focus","message":"Target element @abc123 does not have input focus."}}""",
             response.bodyAsText(),
         )
-        assertEquals(HelperCommand.SetText(text = "hi", append = false), executor.seen.single())
+        assertEquals(HelperCommand.SetText(ref = "@abc123", text = "hi", append = false), executor.seen.single())
     }
 
     @Test
-    fun `text route decodes append and empty-string clear payloads cleanly`() = testApplication {
+    fun `text route requires non-null ref, rejects malformed payloads, and maps executor errors cleanly`() = testApplication {
         TokenStore.set("t0")
-        application { helperApi(okExecutor) }
+        val executor = FakeExecutor { command ->
+            val setText = command as HelperCommand.SetText
+            when (setText.ref) {
+                "@stale0" -> throw HelperCommandException(ErrorCode.STALE_ELEMENT, "Element ref '@stale0' is stale.")
+                "@noedit" -> throw HelperCommandException(ErrorCode.NOT_EDITABLE, "Target element @noedit is not editable.")
+                "@badref" -> throw HelperCommandException(ErrorCode.INVALID_ARGUMENT, "Invalid element ref '@badref'.")
+                else -> SimpleResponse(detail = "ok")
+            }
+        }
+        application { helperApi(executor) }
+
+        for (payload in listOf("""{"text":" world"}""", """{"ref":null,"text":" world"}""")) {
+            val missingRefRes = client.post("/text") {
+                header("X-Tea-Token", "t0")
+                contentType(ContentType.Application.Json)
+                setBody(payload)
+            }
+            assertEquals(payload, HttpStatusCode.BadRequest, missingRefRes.status)
+            assertEquals(
+                """{"ok":false,"error":{"code":"invalid_argument","message":"ref is required for POST /text."}}""",
+                missingRefRes.bodyAsText(),
+            )
+        }
+
+        val missingTextRes = client.post("/text") {
+            header("X-Tea-Token", "t0")
+            contentType(ContentType.Application.Json)
+            setBody("""{"ref":"@abc123"}""")
+        }
+        assertEquals(HttpStatusCode.BadRequest, missingTextRes.status)
+        assertTrue(missingTextRes.bodyAsText().contains("\"bad_request\""))
+
+        val staleRes = client.post("/text") {
+            header("X-Tea-Token", "t0")
+            contentType(ContentType.Application.Json)
+            setBody("""{"ref":"@stale0","text":"hi"}""")
+        }
+        assertEquals(HttpStatusCode.Conflict, staleRes.status)
+        assertTrue(staleRes.bodyAsText().contains("\"stale_element\""))
+
+        val notEditableRes = client.post("/text") {
+            header("X-Tea-Token", "t0")
+            contentType(ContentType.Application.Json)
+            setBody("""{"ref":"@noedit","text":"hi"}""")
+        }
+        assertEquals(HttpStatusCode.OK, notEditableRes.status)
+        assertEquals(
+            """{"ok":false,"error":{"code":"not_editable","message":"Target element @noedit is not editable."}}""",
+            notEditableRes.bodyAsText(),
+        )
+
+        val invalidArgRes = client.post("/text") {
+            header("X-Tea-Token", "t0")
+            contentType(ContentType.Application.Json)
+            setBody("""{"ref":"@badref","text":"hi"}""")
+        }
+        assertEquals(HttpStatusCode.BadRequest, invalidArgRes.status)
+        assertTrue(invalidArgRes.bodyAsText().contains("\"invalid_argument\""))
 
         val appendRes = client.post("/text") {
             header("X-Tea-Token", "t0")
             contentType(ContentType.Application.Json)
-            setBody("""{"text":" world","append":true}""")
+            setBody("""{"ref":"@abc123","text":" world","append":true}""")
         }
         assertEquals(HttpStatusCode.OK, appendRes.status)
         assertEquals("""{"ok":true,"detail":"ok"}""", appendRes.bodyAsText())
@@ -309,17 +366,20 @@ class HelperApiTest {
         val clearRes = client.post("/text") {
             header("X-Tea-Token", "t0")
             contentType(ContentType.Application.Json)
-            setBody("""{"text":""}""")
+            setBody("""{"ref":"@abc123","text":""}""")
         }
         assertEquals(HttpStatusCode.OK, clearRes.status)
         assertEquals("""{"ok":true,"detail":"ok"}""", clearRes.bodyAsText())
 
         assertEquals(
             listOf(
-                HelperCommand.SetText(text = " world", append = true),
-                HelperCommand.SetText(text = "", append = false),
+                HelperCommand.SetText(ref = "@stale0", text = "hi", append = false),
+                HelperCommand.SetText(ref = "@noedit", text = "hi", append = false),
+                HelperCommand.SetText(ref = "@badref", text = "hi", append = false),
+                HelperCommand.SetText(ref = "@abc123", text = " world", append = true),
+                HelperCommand.SetText(ref = "@abc123", text = "", append = false),
             ),
-            okExecutor.seen,
+            executor.seen,
         )
     }
 
@@ -413,7 +473,7 @@ class HelperApiTest {
             when (command) {
                 is HelperCommand.SetText -> throw HelperCommandException(
                     ErrorCode.SET_TEXT_REJECTED,
-                    "Focused control rejected ACTION_SET_TEXT.",
+                    "Target element @abc123 rejected ACTION_SET_TEXT.",
                 )
                 is HelperCommand.SetClipboard -> throw HelperCommandException(
                     ErrorCode.CLIPBOARD_FAILED,
@@ -427,11 +487,11 @@ class HelperApiTest {
         val textRes = client.post("/text") {
             header("X-Tea-Token", "t0")
             contentType(ContentType.Application.Json)
-            setBody("""{"text":"abc"}""")
+            setBody("""{"ref":"@abc123","text":"abc"}""")
         }
         assertEquals(HttpStatusCode.OK, textRes.status)
         assertEquals(
-            """{"ok":false,"error":{"code":"set_text_rejected","message":"Focused control rejected ACTION_SET_TEXT."}}""",
+            """{"ok":false,"error":{"code":"set_text_rejected","message":"Target element @abc123 rejected ACTION_SET_TEXT."}}""",
             textRes.bodyAsText(),
         )
 
@@ -648,7 +708,7 @@ class HelperApiTest {
             "/click_screen" to """{"x":1,"y":2,"description":"Save"}""",
             "/resolve_target" to """{"ref":"@abc123"}""",
             "/swipe" to """{"x1":1,"y1":2,"x2":3,"y2":4}""",
-            "/text" to """{"text":"hi"}""",
+            "/text" to """{"ref":"@abc123","text":"hi"}""",
             "/key" to """{"key":"back","count":2}""",
             "/clipboard" to """{"text":"abc"}""",
             "/wait_transient" to """{"text":"Saved"}""",
@@ -962,7 +1022,7 @@ class HelperApiTest {
             resolved.bodyAsText(),
         )
 
-        for (route in listOf("/click_element", "/resolve_target")) {
+        for (route in listOf("/click_element", "/resolve_target", "/text")) {
             for (payload in listOf(
                 """{"selector":{"text":"Save"}}""",
                 """{"ref":"@7k2mpq","selector":{}}""",

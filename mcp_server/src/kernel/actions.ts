@@ -141,13 +141,44 @@ export async function executeClick(
 
 export async function executeTypeText(
   ctx: KernelContext,
-  [input, opts]: RpcArgs<"typeText">,
+  [request]: RpcArgs<"typeText">,
   traceCtx?: TraceCallContext,
 ) {
   const session = ctx.requireSession();
   ctx.markTouched();
   const caps = session.provider.capabilities();
 
+  if (session.platform === "android") {
+    if (request.kind !== "node") {
+      throw ctx.invalidArg(
+        "typeText",
+        "Android requires node.typeText(text, opts?) on a UiNode target; untargeted tea.typeText() is not supported on android.",
+      );
+    }
+    if (!caps.supportsElementRef) {
+      throw ctx.invalidArg(
+        "typeText",
+        `Element ref targeting is not supported on ${session.platform}.`,
+      );
+    }
+  } else if (request.kind === "node") {
+    throw ctx.invalidArg(
+      "typeText",
+      `node.typeText() is only supported on Android; use tea.typeText(text) on ${session.platform}.`,
+    );
+  } else if (request.argCount !== undefined && request.argCount !== 1) {
+    throw ctx.invalidArg(
+      "typeText",
+      "Expected exactly one argument: tea.typeText(text | { secretRef }).",
+    );
+  }
+
+  const input = request.text;
+  if (input === undefined) {
+    throw ctx.invalidArg("typeText", "Expected text (string or { secretRef }).");
+  }
+
+  const opts = request.kind === "node" ? request.options : undefined;
   if (!caps.supportsInputAppend && opts?.append !== undefined) {
     throw ctx.invalidArg(
       "typeText",
@@ -155,13 +186,23 @@ export async function executeTypeText(
     );
   }
 
+  const ref = request.kind === "node" ? request.ref : undefined;
   const append = opts?.append ?? false;
   const secretRef = isSecretRef(input) ? input.secretRef : null;
   if (traceCtx) {
     traceCtx.args =
       secretRef !== null
-        ? { secretRef, redacted: true, ...(caps.supportsInputAppend ? { append } : {}) }
-        : { text: input, ...(caps.supportsInputAppend ? { append } : {}) };
+        ? {
+            ...(ref !== undefined ? { ref } : {}),
+            secretRef,
+            redacted: true,
+            ...(caps.supportsInputAppend ? { append } : {}),
+          }
+        : {
+            ...(ref !== undefined ? { ref } : {}),
+            text: input,
+            ...(caps.supportsInputAppend ? { append } : {}),
+          };
   }
 
   let text: string;
@@ -185,7 +226,9 @@ export async function executeTypeText(
     );
   }
 
-  const label = secretRef !== null ? "typeText([REDACTED])" : `typeText(${JSON.stringify(text)})`;
+  const textLabel = secretRef !== null ? "[REDACTED]" : JSON.stringify(text);
+  const label =
+    ref !== undefined ? `typeText(${JSON.stringify(ref)}, ${textLabel})` : `typeText(${textLabel})`;
   const signal = ctx.activeScope?.signal;
   return ctx.serializeSession(
     session,
@@ -198,9 +241,13 @@ export async function executeTypeText(
         {
           kind: "device",
           op: "type_text",
-          body: { text, ...(caps.supportsInputAppend ? { append } : {}) },
+          body: {
+            ...(ref !== undefined ? { ref } : {}),
+            text,
+            ...(caps.supportsInputAppend ? { append } : {}),
+          },
         },
-        undefined,
+        ref,
         traceCtx,
       );
     },

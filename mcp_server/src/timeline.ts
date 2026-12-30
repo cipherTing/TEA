@@ -64,6 +64,7 @@ export interface RunTimelineCallEntry {
   readonly orderSeq: number;
   readonly op: TimelineCallOp;
   readonly detail: string;
+  readonly warning?: string;
   readonly durationMs?: number;
   readonly collapsedCount?: number;
   readonly readinessTiming?: ReadinessTimingSummary;
@@ -418,7 +419,8 @@ export function formatRunTimelineEntry(tsLabel: string, entry: RunTimelineEntry)
         entry.durationMs !== undefined && !entry.detail.startsWith("error ")
           ? `  ${formatDurationSec(entry.durationMs)}`
           : "";
-      return `  ${paddedTs}  ${entry.op.padEnd(20, " ")}  ${entry.detail}${durationPart}`;
+      const warningPart = entry.warning ? `  [warning: ${entry.warning}]` : "";
+      return `  ${paddedTs}  ${entry.op.padEnd(20, " ")}  ${entry.detail}${durationPart}${warningPart}`;
     }
     case "inspect": {
       const lines = entry.text.split(/\r?\n/);

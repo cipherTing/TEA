@@ -2,6 +2,8 @@
 
 Status: implemented
 
+> 后续决策：[2026-12-30-fail-fast-wait-and-android-targeted-text.md](../architecture/2026-12-30-fail-fast-wait-and-android-targeted-text.md) 部分取代了本篇“超时默认返回 `null`”的语义，改为默认抛 `wait_timeout`（附 `err.snapshot`）并对超过 `10000 ms` 的 `timeoutMs` 限幅告警，同时保留 `{ optional: true }` 探测分支与其余读树/协议机制。
+
 ## Problem
 
 [将元素查询集中到 UI 树](../simplification/2026-12-23-tree-only-element-queries.md)后，已经拿到引用的控件可以重新定位，尚未出现的控件只能反复抓树。普通读取之间的间隔足以让一个可操作按钮出现又消失；树中已有按钮时，转场也可能还没完成。同时，直接把等待做成按轮询写盘、写日志的循环，还会引发限流状态分散、并发等待争抢会话、重复树文件膨胀、时间线刷屏，以及无随树前台信息时旧页面名回填等问题。

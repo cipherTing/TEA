@@ -53,6 +53,7 @@ export type RunCallRecord =
       orderSeq: number;
       op: TimelineCallOp;
       detail: string;
+      warning?: string;
       durationMs?: number;
       readinessTiming?: ReadinessTimingSummary;
     };

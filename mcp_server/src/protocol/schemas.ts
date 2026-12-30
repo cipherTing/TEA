@@ -157,13 +157,18 @@ export const UiTreeOptionsSchema = optionsObject({
 });
 
 // Private phases of one public call. The selector and selected node never cross IPC.
+export const MAX_WAIT_TIMEOUT_MS = 10_000;
+export const MAX_WAIT_REQUESTED_TIMEOUT_MS = 600_000;
+
 const waitId = z.number().int().positive();
 export const WaitForStepSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("start"),
     id: waitId,
     deadlineMs: z.number().int().positive(),
-    timeoutMs: z.number().int().min(1).max(600_000),
+    timeoutMs: z.number().int().min(1).max(MAX_WAIT_TIMEOUT_MS),
+    requestedTimeoutMs: z.number().int().min(1).max(MAX_WAIT_REQUESTED_TIMEOUT_MS).optional(),
+    optional: z.boolean().optional(),
   }),
   z.strictObject({ kind: z.literal("poll"), id: waitId }),
   z.strictObject({
@@ -221,15 +226,25 @@ const ClipboardTextInputSchema = z.union([
   SecretRefSchema,
 ]);
 
-export const IosTypeTextArgsSchema = z.tuple(
-  [TextInputSchema],
-  "Expected exactly one argument (text or { secretRef }) on iOS.",
-);
+const TypeTextOptionsSchema = optionsObject({ append: z.boolean().optional() });
 
-export const TypeTextArgsSchema = z.tuple([
-  TextInputSchema,
-  optionsObject({ append: z.boolean().optional() }).optional(),
+// The calling method sets the discriminator (`node.typeText` vs `tea.typeText`), never raw caller data.
+export const TypeTextRequestSchema = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("node"),
+    ref: ElementRefSchema,
+    text: TextInputSchema,
+    options: TypeTextOptionsSchema.optional(),
+  }),
+  z.strictObject({
+    kind: z.literal("focused"),
+    text: TextInputSchema.optional(),
+    argCount: z.number().int().min(0).optional(),
+  }),
 ]);
+export type TypeTextRequest = z.infer<typeof TypeTextRequestSchema>;
+
+export const TypeTextArgsSchema = z.tuple([TypeTextRequestSchema]);
 
 export const SetClipboardArgsSchema = z.tuple([ClipboardTextInputSchema]);
 

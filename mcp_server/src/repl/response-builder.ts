@@ -17,6 +17,7 @@ import type { SerializedWorkerError, WorkerImageRef } from "./ipc-protocol.js";
 // streamed evidence. Unrecognized RPC failures remain tool errors.
 const ACTION_FAILURES: ReadonlySet<string> = new Set<FailureCode>([
   "app_not_ready",
+  "wait_timeout",
   "element_not_found",
   "stale_element",
   "target_occluded",
@@ -307,6 +308,7 @@ export async function buildRunResponse(opts: {
         orderSeq: call.orderSeq,
         op: call.op,
         detail: call.detail,
+        ...(call.warning !== undefined ? { warning: call.warning } : {}),
         ...(call.durationMs !== undefined ? { durationMs: call.durationMs } : {}),
         ...(call.readinessTiming !== undefined ? { readinessTiming: call.readinessTiming } : {}),
       });

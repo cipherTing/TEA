@@ -198,15 +198,14 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
         )
     }
 
-    private fun setText(command: HelperCommand.SetText): CommandResult {
-        service.markActionBoundary()
-        return executeSetText(
+    private suspend fun setText(command: HelperCommand.SetText): CommandResult =
+        executeSetText(
             command = command,
-            probe = { findFocusedInput(service) },
-            wrap = ::wrapSetTextTarget,
-            dispose = AccessibilityNodeInfo::recycleCompat,
+            resolveTarget = { ref -> resolveActionTarget(ref, timeoutMs = 0L).first },
+            onBeforeDispatch = { service.markActionBoundary() },
+            wrap = { wrapSetTextTarget(it) },
+            dispose = SelectedElement::dispose,
         )
-    }
 
     private suspend fun setClipboard(command: HelperCommand.SetClipboard): CommandResult {
         service.markActionBoundary()
@@ -241,16 +240,21 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
             TreeDumper.screenshotImage(service, command.quality)
         } ?: throw HelperCommandException(ErrorCode.SCREENSHOT_FAILED)
 
-    private fun wrapSetTextTarget(node: AccessibilityNodeInfo): SetTextTarget = object : SetTextTarget {
-        override val isEditable: Boolean get() = node.isEditable
-        override val text: String
-            get() = if (node.isShowingHintText) "" else node.text?.toString() ?: ""
+    private fun wrapSetTextTarget(selected: SelectedElement): SetTextTarget {
+        val node = selected.match.node
+        val windowFocused = isTargetWindowFocused(selected.match.windowId, selected.windowSnapshots)
+        return object : SetTextTarget {
+            override val isEditable: Boolean get() = node.isEditable
+            override val isFocused: Boolean get() = node.isFocused && windowFocused
+            override val text: String
+                get() = if (node.isShowingHintText) "" else node.text?.toString() ?: ""
 
-        override fun setText(next: String): Boolean {
-            val args = Bundle().apply {
-                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, next)
+            override fun setText(next: String): Boolean {
+                val args = Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, next)
+                }
+                return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
             }
-            return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
         }
     }
 
@@ -288,6 +292,7 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
 
     internal interface SetTextTarget {
         val isEditable: Boolean
+        val isFocused: Boolean
         val text: String
         fun setText(next: String): Boolean
     }
@@ -400,9 +405,6 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
             }
         }
 
-        internal fun findFocusedInput(service: AccessibilityService): AccessibilityNodeInfo? =
-            service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-
         internal suspend fun executeWaitTransient(
             command: HelperCommand.WaitTransient,
             awaitEvent: suspend (Long, (HelperEventDto) -> Boolean) -> HelperEventDto?,
@@ -446,45 +448,70 @@ class HelperCommandExecutor(private val service: HelperAccessibilityService) : C
             }
         }
 
-        internal fun <T> executeSetText(
+        internal fun isTargetWindowFocused(
+            targetWindowId: Int?,
+            windowSnapshots: List<WindowSnapshot>,
+        ): Boolean {
+            if (targetWindowId == null || windowSnapshots.isEmpty()) return true
+            val matched = windowSnapshots.firstOrNull { it.id == targetWindowId } ?: return true
+            return matched.isFocusedOrActive
+        }
+
+        internal suspend fun <T> executeSetText(
             command: HelperCommand.SetText,
-            probe: () -> T?,
+            resolveTarget: suspend (ref: String) -> T,
+            onBeforeDispatch: () -> Unit = {},
             wrap: (T) -> SetTextTarget,
             dispose: (T) -> Unit = {},
         ): CommandResult {
-            val focused = probe()
+            if (command.ref.isBlank()) {
+                throw HelperCommandException(
+                    ErrorCode.INVALID_ARGUMENT,
+                    "ref must be a non-empty string.",
+                )
+            }
+            val selected = resolveTarget(command.ref)
             return try {
-                applySetText(focused?.let(wrap), command.text, command.append)
+                applySetText(
+                    target = wrap(selected),
+                    targetRef = command.ref,
+                    text = command.text,
+                    append = command.append,
+                    onBeforeDispatch = onBeforeDispatch,
+                )
             } finally {
-                focused?.let(dispose)
+                dispose(selected)
             }
         }
 
         internal fun applySetText(
-            focused: SetTextTarget?,
+            target: SetTextTarget,
+            targetRef: String,
             text: String,
             append: Boolean,
+            onBeforeDispatch: () -> Unit = {},
         ): CommandResult {
-            if (focused == null) {
-                throw HelperCommandException(
-                    ErrorCode.NO_FOCUS,
-                    "No input field currently has focus.",
-                )
-            }
-            if (!focused.isEditable) {
+            if (!target.isEditable) {
                 throw HelperCommandException(
                     ErrorCode.NOT_EDITABLE,
-                    "Focused control is not editable.",
+                    "Target element $targetRef is not editable.",
                 )
             }
-            val next = if (append) focused.text + text else text
-            if (!focused.setText(next)) {
+            if (!target.isFocused) {
+                throw HelperCommandException(
+                    ErrorCode.NO_FOCUS,
+                    "Target element $targetRef does not have input focus.",
+                )
+            }
+            val next = if (append) target.text + text else text
+            onBeforeDispatch()
+            if (!target.setText(next)) {
                 throw HelperCommandException(
                     ErrorCode.SET_TEXT_REJECTED,
-                    "Focused control rejected ACTION_SET_TEXT.",
+                    "Target element $targetRef rejected ACTION_SET_TEXT.",
                 )
             }
-            return SimpleResponse(detail = "${if (append) "appended" else "set"} (${text.length} chars)")
+            return SimpleResponse(detail = "${if (append) "appended" else "set"} $targetRef (${text.length} chars)")
         }
     }
 }

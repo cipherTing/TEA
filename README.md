@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/cipherTing/TEA/releases"><img src="https://img.shields.io/badge/TEA-v0.2.0-2563EB?style=flat-square" alt="TEA v0.2.0" /></a>
+  <a href="https://github.com/cipherTing/TEA/releases"><img src="https://img.shields.io/badge/TEA-v0.2.1-2563EB?style=flat-square" alt="TEA v0.2.1" /></a>
   <img src="https://img.shields.io/badge/Node.js-%3E%3D22-2E2B27?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js >= 22" />
   <img src="https://img.shields.io/badge/MCP_SDK-v2-2E2B27?style=flat-square" alt="MCP SDK v2" />
   <img src="https://img.shields.io/badge/Android-已可用-24B463?style=flat-square&logo=android&logoColor=white" alt="Android 已可用" />
@@ -59,12 +59,8 @@ if (!item) {
     s => s.find(n => n.visible && n.id === "detail_title" && n.text === "蓝色马克杯"),
     { timeoutMs: 3000, includeSnapshot: true },
   );
-  if (!res.node || !res.snapshot) {
-    inspect("未进入详情页", await tea.screenshot());
-  } else {
-    const price = res.snapshot.find(n => n.visible && n.id === "detail_price")?.text;
-    inspect({ title: res.node.text, price });
-  }
+  const price = res.snapshot.find(n => n.visible && n.id === "detail_price")?.text;
+  inspect({ title: res.node.text, price });
 }
 ```
 
@@ -100,7 +96,7 @@ timeline:
 - **iOS**（暂只支持模拟器）：macOS + Xcode 与 iOS Simulator 运行时，保持目标模拟器处于运行状态*（真机支持开发中）*
 
 > [!NOTE]
-> `tea-mcp` 内置了 Android 与 iOS 模拟器的 Helper。首次连接或需要升级时，若 `preflight` 返回 `helper_setup_required`，按提示运行内置 `setup` 命令即可，例如 `npx -y tea-mcp@0.2.0 setup --platform android`（iOS 模拟器用 `--platform ios-simulator`，多台设备时加 `--device <id>`），完成后重试 `preflight`。
+> `tea-mcp` 内置了 Android 与 iOS 模拟器的 Helper。首次连接或需要升级时，若 `preflight` 返回 `helper_setup_required`，按提示运行内置 `setup` 命令即可，例如 `npx -y tea-mcp@0.2.1 setup --platform android`（iOS 模拟器用 `--platform ios-simulator`，多台设备时加 `--device <id>`），完成后重试 `preflight`。
 
 ### 注册 MCP 服务
 
@@ -111,7 +107,7 @@ Cursor / Antigravity / 标准 MCP 客户端：
   "mcpServers": {
     "tea": {
       "command": "npx",
-      "args": ["-y", "tea-mcp@0.2.0"]
+      "args": ["-y", "tea-mcp@0.2.1"]
     }
   }
 }
@@ -138,19 +134,19 @@ Cursor / Antigravity / 标准 MCP 客户端：
 
 - **Claude Code**：
   ```bash
-  claude mcp add tea -- npx -y tea-mcp@0.2.0
+  claude mcp add tea -- npx -y tea-mcp@0.2.1
   ```
-  *（`-e` 需放在 `--` 之前：显式指定 Android `adb` 用 `claude mcp add tea -e TEA_ADB=/path/to/adb -- npx -y tea-mcp@0.2.0`；启用视觉定位再在 `--` 前追加 `-e JEV_PROVIDER=typesafe -e JEV_API_KEY=your-api-key -e JEV_BASE_URL=https://api.typesafe.ai -e JEV_MODEL=jev-latest`）*
+  *（`-e` 需放在 `--` 之前：显式指定 Android `adb` 用 `claude mcp add tea -e TEA_ADB=/path/to/adb -- npx -y tea-mcp@0.2.1`；启用视觉定位再在 `--` 前追加 `-e JEV_PROVIDER=typesafe -e JEV_API_KEY=your-api-key -e JEV_BASE_URL=https://api.typesafe.ai -e JEV_MODEL=jev-latest`）*
 - **VS Code**：
   ```bash
-  code --add-mcp '{"name":"tea","command":"npx","args":["-y","tea-mcp@0.2.0"]}'
+  code --add-mcp '{"name":"tea","command":"npx","args":["-y","tea-mcp@0.2.1"]}'
   ```
   *（显式指定 Android `adb` 时，在 JSON 对象内加上 `"env":{"TEA_ADB":"/path/to/adb"}`）*
 - **Codex CLI**（`~/.codex/config.toml`）：
   ```toml
   [mcp_servers.tea]
   command = "npx"
-  args = ["-y", "tea-mcp@0.2.0"]
+  args = ["-y", "tea-mcp@0.2.1"]
 
   # 按需启用：
   # [mcp_servers.tea.env]
@@ -166,7 +162,7 @@ Cursor / Antigravity / 标准 MCP 客户端：
     "mcp": {
       "tea": {
         "type": "local",
-        "command": ["npx", "-y", "tea-mcp@0.2.0"]
+        "command": ["npx", "-y", "tea-mcp@0.2.1"]
       }
     }
   }
@@ -228,10 +224,10 @@ Cursor / Antigravity / 标准 MCP 客户端：
 
 ### 安装与使用
 
-前往 [GitHub Releases](https://github.com/cipherTing/TEA/releases) 下载对应版本的 `tea-skills-v0.2.0.zip`，解压到你的 Agent Skills 目录（例如全局 `~/.claude/skills/` 或测试工作区的 `.agents/skills/`）：
+前往 [GitHub Releases](https://github.com/cipherTing/TEA/releases) 下载对应版本的 `tea-skills-v0.2.1.zip`，解压到你的 Agent Skills 目录（例如全局 `~/.claude/skills/` 或测试工作区的 `.agents/skills/`）：
 
 ```bash
-unzip tea-skills-v0.2.0.zip -d ~/.claude/skills/
+unzip tea-skills-v0.2.1.zip -d ~/.claude/skills/
 ```
 
 安装后直接向 Agent 下达测试或档案整理指令即可：
@@ -299,8 +295,8 @@ unzip tea-skills-v0.2.0.zip -d ~/.claude/skills/
 | **会话信息** | `tea.getCapabilities()` |
 | **应用与链接** | `tea.listApps()`、`tea.openApp()`、`tea.openUrl()`、`tea.closeApp()` |
 | **观察与等待** | `tea.uiTree()`、`tea.screenshot()`、`tea.waitFor()`、`tea.waitForPage()` *（仅 Android）*、`tea.waitTransient()`、`tea.sleep()`、`tea.isAccessibilityReady()` *（仅 iOS）* |
-| **节点与位置** | 在快照中用 `snap.find(...)` / `snap.filter(...)` 定位节点并调用 `await node.click()`；`snap.filter(n => n.bounds?.contains([x, y]))` 可列出覆盖某点的节点 |
-| **交互操作** | `tea.click(point)`、`tea.typeText()` *（支持文本或凭据引用）*、`tea.setClipboard()` *（支持文本或凭据引用）*、`tea.scroll()`、`tea.swipe()`、`tea.drag()`、`tea.pressKey()` |
+| **节点与位置** | 在快照中用 `snap.find(...)` / `snap.filter(...)` 定位节点并调用 `await node.click()` 或 `await node.typeText()` *（仅 Android，支持文本或凭据引用）*；`snap.filter(n => n.bounds?.contains([x, y]))` 可列出覆盖某点的节点 |
+| **交互操作** | `tea.click(point)`、`tea.typeText()` *（仅 iOS，支持文本或凭据引用）*、`tea.setClipboard()` *（支持文本或凭据引用）*、`tea.scroll()`、`tea.swipe()`、`tea.drag()`、`tea.pressKey()` |
 | **视觉定位** | `tea.fastFindByImage()` *（可选，需配置 `JEV_*`）* |
 | **辅助函数** | `inspect(...values)`、`console.*`、`setTimeout` / `clearTimeout` |
 

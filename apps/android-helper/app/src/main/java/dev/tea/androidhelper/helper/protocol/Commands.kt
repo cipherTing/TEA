@@ -62,9 +62,10 @@ sealed interface HelperCommand {
         @SerialName("hold_end_ms") val holdEndMs: Long? = null,
     ) : HelperCommand
 
-    /** Set (or append) text on the currently focused editable field. */
+    /** Set (or append) text on the referenced focused editable field. */
     @Serializable
     data class SetText(
+        val ref: String,
         val text: String,
         val append: Boolean = false,
     ) : HelperCommand

@@ -737,8 +737,8 @@ describe("end-to-end cancellation, queuing, and error formatting", () => {
         const result = await tools.get("tea_run_code")!({
           description: "Ignore the incomplete second pair",
           code: method === "waitFor"
-            ? 'inspect("timeout", await tea.waitFor(s => s.page === "demo/.Loading" ? null : s.roots[0], { timeoutMs: 600 }))'
-            : 'inspect("timeout", await tea.waitForPage("Detail", { timeoutMs: 600 }))',
+            ? 'inspect("timeout", await tea.waitFor(s => s.page === "demo/.Loading" ? null : s.roots[0], { timeoutMs: 600, optional: true }))'
+            : 'inspect("timeout", await tea.waitForPage("Detail", { timeoutMs: 600, optional: true }))',
         });
         expect(result.isError, textOf(result)).toBe(false);
         expect(textOf(result)).toContain("timeout null");
@@ -845,7 +845,7 @@ describe("end-to-end cancellation, queuing, and error formatting", () => {
       await tools.get("preflight")!({ platform: "android", goal: "Check deadline", workspace_root: tmp });
       const code = (timeoutMs: number) => ({
         description: "Check wait cancellation",
-        code: `inspect(await tea.waitFor(s => s.roots[0], {timeoutMs:${timeoutMs}}))`,
+        code: `inspect(await tea.waitFor(s => s.roots[0], {timeoutMs:${timeoutMs}, optional: true}))`,
         timeout_ms: 5000,
       });
       const timeout = await tools.get("tea_run_code")!(code(200));
@@ -860,14 +860,37 @@ describe("end-to-end cancellation, queuing, and error formatting", () => {
       const result = await cancelled;
       expect(result.isError).toBe(true);
       expect(textOf(result).match(/waitFor\s+error/g)).toHaveLength(1);
+
+      // Default (non-optional) waitFor & waitForPage must also propagate external abort rather than converting to wait_timeout
+      for (const defaultWaitCode of [
+        "await tea.waitFor(s => s.roots[0], { timeoutMs: 3000 })",
+        'await tea.waitForPage("Detail", { timeoutMs: 3000 })',
+      ]) {
+        entered = createDeferred();
+        const ctrl = new AbortController();
+        const pending = tools.get("tea_run_code")!(
+          { description: "Abort default non-optional wait", code: defaultWaitCode, timeout_ms: 5000 },
+          ctrl.signal,
+        );
+        await entered.promise;
+        ctrl.abort();
+        const res = await pending;
+        expect(res.isError).toBe(true);
+        expect(textOf(res)).not.toContain("[wait_timeout]");
+      }
+
       const session = server.sessions.requireActive();
       const rows = readTraceRows(session.runDir.tracePath()).filter(row => row.op === "waitFor");
-      expect(rows).toHaveLength(2);
+      expect(rows).toHaveLength(3);
       expect(rows[0]).toMatchObject({ok:true,result:{polls:1,timedOut:true,matched:false}});
       expect(rows[1]).toMatchObject({ok:false,result:{polls:1,timedOut:false,matched:false}});
+      expect(rows[2]).toMatchObject({ok:false,result:{polls:1,timedOut:false,matched:false}});
       expect(rows.every(r => !r.tree)).toBe(true);
+      const pageRows = readTraceRows(session.runDir.tracePath()).filter(row => row.op === "waitForPage");
+      expect(pageRows).toHaveLength(1);
+      expect(pageRows[0]).toMatchObject({ok:false,result:{polls:1,timedOut:false,matched:false}});
       expect(fs.readdirSync(session.runDir.treesPath())).toHaveLength(0);
-      expect(aborted).toBe(2);
+      expect(aborted).toBe(4);
       expect(server.sessions.getActive()?.closed).toBe(false);
     } finally {
       await server.dispose();

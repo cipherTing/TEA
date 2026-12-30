@@ -289,6 +289,7 @@ export interface DeviceEventBatch {
 export interface Connection {
   serial: string;
   supportsClickElementDuration?: boolean;
+  supportsTargetedText?: boolean;
   token?: string;
 }
 

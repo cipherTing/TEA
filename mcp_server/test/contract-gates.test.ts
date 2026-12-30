@@ -112,7 +112,8 @@ describe("v0.1.4 Automated Contract Gates", () => {
         expect(ref).not.toContain("## Selecting and waiting");
         expect(ref).not.toContain("null in `waitFor`");
         expect(ref).not.toMatch(/tea\.map|App Map|result\.md|TEA Skill/);
-        expect(ref).toContain("timeout: null node, last frame or null");
+        expect(ref).toContain("clamped to 10000 with warning");
+        expect(ref).toContain("throws wait_timeout (err.snapshot)");
       }
     }
     for (const ref of [androidRef, iosSimRef, iosDevRef]) {
@@ -177,7 +178,11 @@ describe("v0.1.4 Automated Contract Gates", () => {
         expect(opening).toContain("Bounds are snapshots");
         expect(opening).toContain("`await node.click()`");
         expect(opening).toContain("`await tea.click([x,y])`");
-        expect(opening).toContain("`tea.typeText` targets the focused input");
+        if (platform === "android") {
+          expect(opening).toContain("`node.typeText` writes to that focused editable control");
+        } else {
+          expect(opening).toContain("`tea.typeText` targets the focused input");
+        }
         expect(opening).toContain("observe clipping, scroll, expand and overlay checks");
         expect(opening).toContain("Use listed TEA APIs for device actions");
         expect(opening).not.toContain("external CLI");
@@ -186,7 +191,7 @@ describe("v0.1.4 Automated Contract Gates", () => {
         expect(opening).toContain("pass to `inspect(shot)` only when visual judgment is needed");
         expect(opening).toContain("Never read past `runs/` or modify run evidence");
         expect(opening).not.toContain("visual guidance below");
-        expect(ref.match(/timeout: null node, last frame or null/g)?.length).toBe(1);
+        expect(ref.match(/clamped to 10000 with warning/g)?.length).toBe(platform === "android" ? 2 : 1);
         const patternCode = opening?.match(/### Execution Pattern\n```ts\n([\s\S]+?)\n```/)?.[1];
         expect(patternCode).toBeDefined();
         expect(() => transpileUserCode(patternCode!)).not.toThrow();
@@ -260,8 +265,16 @@ describe("v0.1.4 Automated Contract Gates", () => {
     }
     expect(iosRef).toContain("tea.isAccessibilityReady(");
     expect(androidRef).not.toContain("tea.isAccessibilityReady(");
+    expect(iosRef).toContain("tea.typeText(");
+    expect(iosRef).not.toContain("node.typeText(");
+    expect(androidRef).toContain("node.typeText(");
+    expect(androidRef).not.toContain("tea.typeText(");
     expect(TEA_METHOD_NAMES).not.toContain("isAccessibilityReady");
     expect(TEA_METHOD_NAMES).not.toContain("waitForPage");
+    expect(TEA_METHOD_NAMES).not.toContain("typeText");
+    expect(TEA_METHOD_SPECS.find(s => s.name === "typeText")).toMatchObject({
+      iosOnly: true, category: "action", traceType: "action", readOnlyTimeout: false,
+    });
     expect(TEA_METHOD_SPECS.find(s => s.name === "waitForPage")).toMatchObject({
       androidOnly: true, category: "call", traceType: "observe", readOnlyTimeout: true,
     });
@@ -271,7 +284,7 @@ describe("v0.1.4 Automated Contract Gates", () => {
     for (const vision of [false, true]) {
       const port = { hasJevService: () => vision };
       expect(buildApiReference(port, "android")).toContain(
-        "tea.waitForPage(page: string | RegExp, opts: { timeoutMs: number }): Promise<UiTreeSnapshot | null>",
+        "tea.waitForPage(page: string | RegExp, opts: { timeoutMs: number; optional?: boolean }): Promise<UiTreeSnapshot | null>",
       );
       for (const platform of ["ios-simulator", "ios-device"] as const) {
         expect(buildApiReference(port, platform)).not.toContain("waitForPage");
@@ -308,7 +321,7 @@ describe("Whole RPC argument lists", () => {
     waitForPage: [{kind:"start",id:1,deadlineMs:1000,timeoutMs:1000}],
     screenshot: [],
     click: [{kind:"node",ref:"@save01",options:{durationMs:40}}],
-    typeText: ["test",{}],
+    typeText: [{kind:"node",ref:"@save01",text:"test",options:{}}],
     setClipboard: ["test"],
     scroll: [{direction:"up"}],
     swipe: [{from:[1,2],to:[3,4]}],
@@ -352,7 +365,8 @@ describe("Whole RPC argument lists", () => {
         ["click",[{kind:"node",ref:"@save01",options:bad}]],
         ["click",[{kind:"point",point:[1,2],options:bad}]],
         ["openApp",["demo.app",bad]],
-        ["typeText",["test",bad]],
+        ["typeText",[{kind:"node",ref:"@save01",text:"test",options:bad}]],
+        ["typeText",[{kind:"focused",text:"test",options:bad}]],
         ["pressKey",["enter",bad]],
         ["drag",[[1,2],[3,4],bad]],
         ["listApps",[bad]],

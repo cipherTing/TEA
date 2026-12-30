@@ -42,6 +42,10 @@ class HelperServerLoopbackTest {
                 "ping body should advertise supportsClickElementDuration=true: ${ping.body()}",
                 ping.body().contains(""""supportsClickElementDuration":true"""),
             )
+            assertTrue(
+                "ping body should advertise supportsTargetedText=true: ${ping.body()}",
+                ping.body().contains(""""supportsTargetedText":true"""),
+            )
 
             val click = http.send(
                 HttpRequest.newBuilder(URI("http://127.0.0.1:$port/click_screen"))
@@ -89,6 +93,10 @@ class HelperServerLoopbackTest {
             assertTrue(
                 "ping body should advertise supportsClickElementDuration=true: ${ping.body()}",
                 ping.body().contains(""""supportsClickElementDuration":true"""),
+            )
+            assertTrue(
+                "ping body should advertise supportsTargetedText=true: ${ping.body()}",
+                ping.body().contains(""""supportsTargetedText":true"""),
             )
         } finally {
             server.stop()

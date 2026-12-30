@@ -1,6 +1,6 @@
 {
   "name": "tea-mcp",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "type": "module",
   "description": "TEA MCP server for mobile UI automation, semantic/visual controls, and session timelines",
   "license": "SEE LICENSE IN LICENSE",

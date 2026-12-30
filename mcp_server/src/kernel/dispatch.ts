@@ -1,7 +1,7 @@
 import { createScopedTimeout } from "../abort.js";
 import { foregroundField } from "../device/types.js";
 import { normalizeFailureCode } from "../errors.js";
-import type { ClickRequest } from "../protocol/index.js";
+import type { ClickRequest, TypeTextRequest } from "../protocol/index.js";
 import { getMethodSpec } from "../protocol/method-specs.js";
 import type { MethodTraceEntry } from "../run-dir.js";
 import type { Session } from "../session.js";
@@ -45,7 +45,22 @@ function buildFallbackActionLabel(method: string, args: readonly unknown[]): str
   if (method === "drag") {
     return `drag(${formatTargetFallback(first)}->${formatTargetFallback(second)})`;
   }
-  if (method === "typeText" || method === "setClipboard" || method === "openUrl") {
+  if (method === "typeText") {
+    const request = first as TypeTextRequest | undefined;
+    const textPart =
+      typeof request?.text === "string"
+        ? JSON.stringify(request.text)
+        : request?.text && typeof request.text === "object"
+          ? "[REDACTED]"
+          : "";
+    if (request?.kind === "node") {
+      return textPart
+        ? `typeText(${JSON.stringify(request.ref)}, ${textPart})`
+        : `typeText(${JSON.stringify(request.ref)})`;
+    }
+    return textPart ? `typeText(${textPart})` : "typeText()";
+  }
+  if (method === "setClipboard" || method === "openUrl") {
     return typeof first === "string" ? `${method}(${JSON.stringify(first)})` : `${method}()`;
   }
   if (method === "openApp" || method === "closeApp") {
@@ -148,7 +163,7 @@ export function recordCallOutcome(opts: {
       ...(traceCtx.queueWaitMs && traceCtx.queueWaitMs > 0
         ? { queue_wait_ms: traceCtx.queueWaitMs }
         : {}),
-      ...(ok && traceCtx.actionWarning !== undefined ? { warning: traceCtx.actionWarning } : {}),
+      ...(traceCtx.actionWarning !== undefined ? { warning: traceCtx.actionWarning } : {}),
       ...((ok || isTreeWaitMethod(method)) && traceCtx.result !== undefined
         ? { result: traceCtx.result }
         : {}),
@@ -198,6 +213,7 @@ export function recordCallOutcome(opts: {
       ok || (isTreeWaitMethod(method) && traceCtx.callSummary)
         ? (traceCtx.callSummary ?? "ok")
         : `error ${errorCode ?? "command_failed"} ${formatDurationSec(durationMs)}${delaySuffix}`,
+    ...(traceCtx.actionWarning !== undefined ? { warning: traceCtx.actionWarning } : {}),
     durationMs,
     ...(ok && traceCtx.readinessTiming !== undefined
       ? { readinessTiming: traceCtx.readinessTiming }

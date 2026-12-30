@@ -38,6 +38,7 @@ class TreeAndTransientTest {
         offscreen: Boolean = false,
         offscreenDirection: String? = null,
         visibleToUser: Boolean = true,
+        editable: Boolean = false,
         windowMeta: WindowMeta? = null,
         bounds: BoundsBox = BoundsBox(0, 0, 100, 50),
         children: List<UiNode> = emptyList(),
@@ -64,6 +65,7 @@ class TreeAndTransientTest {
         offscreen = offscreen,
         offscreenDirection = offscreenDirection,
         visibleToUser = visibleToUser,
+        editable = editable,
         windowMeta = windowMeta,
     ).also { it.children.addAll(children) }
 
@@ -843,6 +845,7 @@ class TreeAndTransientTest {
             node(fullClass = "androidx.recyclerview.widget.RecyclerView", id = "com.example.app:id/feed"),
             node(fullClass = "android.widget.FrameLayout", hint = "Search"),
             node(fullClass = "android.widget.FrameLayout", inputType = 1),
+            node(fullClass = "android.widget.FrameLayout", editable = true),
             node(fullClass = "android.widget.FrameLayout", checkable = true),
             node(fullClass = "android.widget.FrameLayout", checked = true),
             node(fullClass = "android.widget.FrameLayout", enabled = false),
@@ -875,6 +878,14 @@ class TreeAndTransientTest {
                                         node(text = "Item 1", bounds = BoundsBox(20, 140, 400, 240)),
                                     ),
                                 ),
+                                node(
+                                    fullClass = "android.view.View",
+                                    editable = true,
+                                    bounds = BoundsBox(20, 280, 900, 380),
+                                    children = listOf(
+                                        node(text = "Nested", bounds = BoundsBox(40, 300, 300, 360)),
+                                    ),
+                                ),
                             ),
                         ),
                     ),
@@ -892,6 +903,8 @@ class TreeAndTransientTest {
         assertTrue(rendered.contains("""d1 RecyclerView id="com.example.app:id/feed" [0,100][1080,2200]"""))
         assertTrue(rendered.contains("""d2 FrameLayout selected [0,120][1080,260]"""))
         assertTrue(rendered.contains("""d3 TextView text="Item 1" [20,140][400,240]"""))
+        assertTrue(rendered.contains("""d2 View [20,280][900,380]"""))
+        assertTrue(rendered.contains("""d3 TextView text="Nested" [40,300][300,360]"""))
     }
 
     @Test

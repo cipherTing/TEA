@@ -52,6 +52,7 @@ data class PingResponse(
     val height: Int? = null,
     val rotation: Int? = null,
     @SerialName("supportsClickElementDuration") val supportsClickElementDuration: Boolean = true,
+    @SerialName("supportsTargetedText") val supportsTargetedText: Boolean = true,
 )
 
 /** One installed application as the platform reports it. */

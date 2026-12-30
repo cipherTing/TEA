@@ -257,7 +257,7 @@ describe("core stateless utilities", () => {
     expect(setTextRejected.toLowerCase()).not.toContain("accessibility");
 
     const clipboardFailed = errorDetail({ code: "clipboard_failed", message: "" }, "setClipboard");
-    expect(clipboardFailed).toContain("tea.typeText(...)");
+    expect(clipboardFailed).toContain("typeText(...)");
     expect(clipboardFailed).not.toContain("inputText");
 
     const screenshotUnsupported = errorDetail({ code: "screenshot_unsupported", message: "" }, "screenshot");

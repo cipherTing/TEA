@@ -64,12 +64,12 @@ const CATALOG_RECORD: Record<FailureCode, FailureCatalogEntry> = {
     next: "Use `tea.uiTree()` or `inspect(await tea.screenshot())` to identify what covers the target and decide how to proceed.",
   },
   no_focus: {
-    summary: "No editable field currently has input focus.",
+    summary: "The target or active editable field does not have input focus.",
     next: "Check focus in `tea.uiTree()`. If needed, use `node.click()` on the intended field and verify focus before typing.",
   },
   not_editable: {
-    summary: "The focused control does not accept direct text entry.",
-    next: "Inspect the focused control and its surrounding nodes in `tea.uiTree()` to identify the intended editable field.",
+    summary: "The target or focused control does not accept direct text entry.",
+    next: "Inspect the control and its surrounding nodes in `tea.uiTree()` to identify the intended editable field.",
   },
   set_text_rejected: {
     summary: "The target field rejected direct text entry.",
@@ -81,7 +81,7 @@ const CATALOG_RECORD: Record<FailureCode, FailureCatalogEntry> = {
   },
   clipboard_failed: {
     summary: "Could not write text to the device clipboard.",
-    next: "Verify the device session is active and retry `tea.setClipboard(text)`, or use `tea.typeText(...)` on supported fields.",
+    next: "Verify the device session is active and retry `tea.setClipboard(text)`, or use `typeText(...)` on supported fields.",
   },
   key_failed: {
     summary: "The device rejected the key event.",
@@ -114,6 +114,10 @@ const CATALOG_RECORD: Record<FailureCode, FailureCatalogEntry> = {
   timeout: {
     summary: "The request timed out before completion; prior effects may still have occurred.",
     next: "Inspect `tea.uiTree()`, `inspect(await tea.screenshot())`, or the run `timeline:` to verify actual state before repeating any action.",
+  },
+  wait_timeout: {
+    summary: "The wait condition did not match before the timeout expired.",
+    next: "Inspect `err.snapshot` (or the saved final frame in the error message) to see actual UI state before retrying, adjusting the condition, or passing `{ optional: true }` for optional probes.",
   },
   device_locked: {
     summary: "The device screen is locked.",

@@ -16,7 +16,7 @@ export interface TreeWait {
     matched: boolean,
     errorCode?: string,
     errorMessage?: string,
-  ) => { savedPath: string | null };
+  ) => { savedPath: string | null; errorMessage?: string };
   poll: () => Promise<unknown>;
 }
 

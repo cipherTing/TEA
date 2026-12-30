@@ -55,6 +55,7 @@ import {
   abortableDeviceSleep,
   buildTreeEndpoint,
   checkElementDuration,
+  checkTargetedText,
   computePerformBudgetMs,
   opPath,
   parseScreenshotResponse,
@@ -390,6 +391,7 @@ export class AndroidProvider implements DeviceProvider<AndroidConnection> {
     body: Record<string, unknown>,
   ): Promise<string> {
     checkElementDuration(this.platform, c, op, body);
+    checkTargetedText(this.platform, c, op, body);
     const budgetMs = computePerformBudgetMs(body);
     const raw = await this.requestText(c, opPath(op), body, budgetMs);
     if (op === "landing") {
@@ -899,6 +901,7 @@ export class AndroidProvider implements DeviceProvider<AndroidConnection> {
             if (parsed.tokenSet === true) {
               connection.supportsClickElementDuration =
                 parsed.supportsClickElementDuration === true;
+              connection.supportsTargetedText = parsed.supportsTargetedText === true;
               ready = true;
               if (
                 typeof parsed.sdk_int === "number" &&

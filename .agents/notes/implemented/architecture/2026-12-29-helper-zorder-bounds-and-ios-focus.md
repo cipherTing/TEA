@@ -2,6 +2,8 @@
 
 Status: implemented
 
+> 相关决策：Android 侧改为强制目标绑定的 `node.typeText` 并同步校验节点与窗口焦点，与本篇 iOS 非阻断焦点告警形成有意平台差异，详见 [2026-12-30-fail-fast-wait-and-android-targeted-text.md](2026-12-30-fail-fast-wait-and-android-targeted-text.md)。
+
 ## Problem
 
 在 iOS 26 模拟器端到端回放与定向探针验证中，集中暴露了三类无法靠提示词彻底兜底的 Helper 层结构缺陷：

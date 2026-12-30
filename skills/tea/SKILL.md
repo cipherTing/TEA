@@ -3,7 +3,7 @@ name: tea
 description: 基于 TEA 与用户协作开展移动应用测试、问题复现与界面探索，约定验收标准并交付实测报告。仅查询或维护已有 projects/ 档案而不操作设备时使用 tea-archive。
 ---
 
-> 设备接口、运行安全与重连重读约定由 `tea-mcp` 负责；`preflight` 前只需用 `check_archive.py` 离线查档，无需先调 `tea_get_api_reference`。
+> 设备接口、运行安全与重连重读约定由 `tea-mcp` 负责；`preflight` 前只需用 `check_archive.py` 离线查档，无需提前加载 `tea-archive` 或先调 `tea_get_api_reference`。
 
 ## 一、开场确认
 
@@ -19,7 +19,7 @@ description: 基于 TEA 与用户协作开展移动应用测试、问题复现�
    python3 ".agents/skills/tea-archive/scripts/check_archive.py" --route --project "示例应用-android" --from "主页" --to "设置"
    ```
 
-   再按需精读 `projects/<项目名>-<android|ios>/`（`index.md`、`domain/glossary.md`、`domain/rules.md` 及相关 `pages/`、`features/`）；若工作区存在 `credentials.yaml`，`--overview` 会直接列出无明文的可用凭据键路径（无需为读密码明文而打开该文件，仅在需要查看非敏感备注时按需读取）。`domain/` 尚不存在时直接跳过。不读 `runs/`，不扫描上级或主目录。既有 `projects/` 中的页面与功能档案仅作历史参考，不保证完全准确或仍是最新版，界面结构、文案与行为一律以本轮最新实测为准；尚未建档时按已知需求沟通。
+   正式操作设备前，先一次并行读齐本次目标沿途相关的既有档案（`projects/<项目名>-<android|ios>/` 下的 `index.md`、`domain/glossary.md`、`domain/rules.md` 及预期经过的 `pages/`、`features/`，重点看 `## Interaction Constraints`）；若工作区存在 `credentials.yaml`，`--overview` 会直接列出无明文的可用凭据键路径。`domain/` 尚不存在时直接跳过。不读 `runs/`，不扫描上级或主目录。既有 `projects/` 中的页面与功能档案仅作历史参考，不保证完全准确或仍是最新版，界面结构、文案与行为一律以本轮最新实测为准；尚未建档时按已知需求沟通。
 
 2. **用单次多题提问确认执行约定（收到回答后再调用 `preflight`）**：
    - 先简明交代本地查到的背景，再通过内置提问工具在单次调用中同时发出以下全部 5 道独立题（无内置提问工具时在对话中按 1～5 逐条列出并给出选项）。每题结合本次任务与本地档案给出具体选项，将推荐项放首位并标为推荐（第 1 题可额外附「直接按全部推荐默认开始」快捷项），收到回答后直接开始执行：
@@ -35,7 +35,8 @@ description: 基于 TEA 与用户协作开展移动应用测试、问题复现�
 ## 二、执行与收尾
 
 1. **观察、留证与事实判定**
-   - **凭据零明文输入**：使用工作区 `credentials.yaml` 中的测试账号登录时，直接将字段指针 `{ secretRef: "credentials.yaml#/<路径>" }` 传入 `tea.typeText` 或 `tea.setClipboard` 完成自动输入，不将密码明文写入对话或脚本。
+   - **测中查档与查证**：测试过程中若临时需要查阅补充页面信息或核对运行证据，交给只读 SubAgent 查询（如可行）。
+   - **凭据零明文输入**：使用工作区 `credentials.yaml` 中的测试账号登录时，直接将字段指针 `{ secretRef: "credentials.yaml#/<路径>" }` 传入文本输入（`typeText`）或 `tea.setClipboard` 完成自动输入，不将密码明文写入对话或脚本。
    - **提交前核对**：涉及消耗或不可逆操作时，提交前须核对当前选中项、单价、总价与数量，无法确认符合授权或预期时立即停手。
    - **选用可区分样本**：筛选、排序等验证选用能区分生效与否的混合样本。
    - **测中记录领域差异，绝不打断用户**：实测中见到未收录的新专有术语、疑似同义词或与 `domain/glossary.md`、`domain/rules.md` 冲突的界面表现时，**不要停下问用户，也不要擅自改写 `domain/` 去迁就疑似缺陷**——记下客观界面原文与事实证据，照常继续测试，留到收尾统一处理。
@@ -45,6 +46,5 @@ description: 基于 TEA 与用户协作开展移动应用测试、问题复现�
    - **硬阻塞与 Crash / ANR / Watchdog**：遇到反复尝试仍不可绕过的硬阻塞、崩溃或无响应时，如实记录现场与证据，**还有剩余独立可测项就继续执行剩下的；没有剩余可测项，则基于已有观察直接进入收尾交付**。
 3. **收尾闭环**
    - **结束会话**：所有可执行项完成或无剩余可测项后，调用 `landing` 结束设备会话。
-   - **复盘并更新档案**：每轮收尾基于本轮实测复盘真实经过的页面、跳转、交互约束与领域观察，加载 [tea-archive](../tea-archive/SKILL.md) 更新客观 UI 档案（`pages/`、`features/`）及零歧义纯事实补充（如已定稿术语新增实测 `_UI_` 映射）；确无任何变更时在结果中如实说明。
-   - **交付报告并校验**：动笔写 `runs/<run_id>/result.md` 前必读 [references/test-results.md](references/test-results.md)，报告术语与 `domain/glossary.md` 保持一致；完成后运行 `python3 <tea-archive_dir>/scripts/check_archive.py projects/<项目名>-<android|ios> --run runs/<run_id>`（无项目目录时仅传 `--run runs/<run_id>`）确认 0 Error，并处理新增的疑似错放文件/目录 Warning。
+   - **更新档案、交付报告并校验**：`landing` 后先按本轮实测更新档案（[tea-archive](../tea-archive/SKILL.md)，可交给 SubAgent 处理，如可行；无变更则在结果中说明），再按 [references/test-results.md](references/test-results.md) 撰写并定稿 `runs/<run_id>/result.md`（术语对齐 `domain/glossary.md`，确保 `## Archive Updates` 链接与实际改动一致）；全部完成后跑校验确认 0 Error，并处理新增的疑似错放文件/目录 Warning。
    - **测后批量确认领域术语与规则**：若本轮实测新发现待定专有术语、疑似同义词合并候选，或实测与现有 `domain/` 冲突需裁定（产品缺陷 vs 业务变更），在交付测试报告后，优先在单次调用中通过内置提问工具为每个待确认项各设 1 道独立选择题（无内置提问工具时直接文字分条提问），每题附推荐合并/修订方案及「暂不更新」选项，待用户确认后再批量落盘并复跑校验。

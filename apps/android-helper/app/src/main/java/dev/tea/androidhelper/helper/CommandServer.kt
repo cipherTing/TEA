@@ -39,6 +39,7 @@ import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
 import java.net.BindException
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
@@ -161,7 +162,7 @@ class CommandServer(
  *   POST /click_screen             -> explicit screen-coordinate tap or long-press
  *   POST /resolve_target           -> resolve ref to live clipped pixel bounds
  *   POST /swipe                    -> two-point swipe (hold_end=false) or zero-inertia scroll (hold_end=true) in pixels
- *   POST /text                     -> set or append text on the focused editable field
+ *   POST /text                     -> set or append text on the referenced focused editable field
  *   POST /clipboard                -> stage plain text onto the device clipboard
  *   POST /wait_transient           -> event-driven wait for toast/notification
  *   POST /key                      -> home|back|recents|notifications (optional count)
@@ -283,7 +284,7 @@ fun Application.helperApi(
         }
 
         post("/text") {
-            call.authed(onHostActivity) { call.respondResult(executor.execute(call.receive<HelperCommand.SetText>())) }
+            call.authed(onHostActivity) { call.respondResult(executor.execute(call.receiveSetTextCommand())) }
         }
 
         post("/key") {
@@ -365,6 +366,18 @@ private suspend fun ApplicationCall.receiveClickScreenCommand(): HelperCommand.C
 
 private suspend inline fun <reified T : HelperCommand> ApplicationCall.receiveRefCommand(): T =
     decodeRefCommand(receiveRefJsonObject())
+
+private suspend fun ApplicationCall.receiveSetTextCommand(): HelperCommand.SetText {
+    val body = receiveRefJsonObject()
+    val refEl = body["ref"]
+    if (refEl == null || refEl is JsonNull) {
+        throw HelperCommandException(
+            ErrorCode.INVALID_ARGUMENT,
+            "ref is required for POST /text.",
+        )
+    }
+    return decodeRefCommand(body)
+}
 
 private suspend fun ApplicationCall.authed(
     onActivity: (() -> Unit)?,

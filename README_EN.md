@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/cipherTing/TEA/releases"><img src="https://img.shields.io/badge/TEA-v0.2.0-2563EB?style=flat-square" alt="TEA v0.2.0" /></a>
+  <a href="https://github.com/cipherTing/TEA/releases"><img src="https://img.shields.io/badge/TEA-v0.2.1-2563EB?style=flat-square" alt="TEA v0.2.1" /></a>
   <img src="https://img.shields.io/badge/Node.js-%3E%3D22-2E2B27?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js >= 22" />
   <img src="https://img.shields.io/badge/MCP_SDK-v2-2E2B27?style=flat-square" alt="MCP SDK v2" />
   <img src="https://img.shields.io/badge/Android-Ready-24B463?style=flat-square&logo=android&logoColor=white" alt="Android Ready" />
@@ -59,12 +59,8 @@ if (!item) {
     s => s.find(n => n.visible && n.id === "detail_title" && n.text === "Blue mug"),
     { timeoutMs: 3000, includeSnapshot: true },
   );
-  if (!res.node || !res.snapshot) {
-    inspect("Detail page did not load", await tea.screenshot());
-  } else {
-    const price = res.snapshot.find(n => n.visible && n.id === "detail_price")?.text;
-    inspect({ title: res.node.text, price });
-  }
+  const price = res.snapshot.find(n => n.visible && n.id === "detail_price")?.text;
+  inspect({ title: res.node.text, price });
 }
 ```
 
@@ -100,7 +96,7 @@ Installing `tea-mcp` alone is enough to observe, drive, and test mobile apps.
 - **iOS** *(Simulator only for now)*: macOS + Xcode &amp; iOS Simulator runtime, with a simulator booted *(physical device support is in development)*
 
 > [!NOTE]
-> `tea-mcp` bundles the Android and iOS Simulator helpers. On first run or upgrade, if `preflight` returns `helper_setup_required`, run the built-in `setup` command — e.g. `npx -y tea-mcp@0.2.0 setup --platform android` (or `--platform ios-simulator`; add `--device <id>` when multiple devices are connected) — then retry `preflight`.
+> `tea-mcp` bundles the Android and iOS Simulator helpers. On first run or upgrade, if `preflight` returns `helper_setup_required`, run the built-in `setup` command — e.g. `npx -y tea-mcp@0.2.1 setup --platform android` (or `--platform ios-simulator`; add `--device <id>` when multiple devices are connected) — then retry `preflight`.
 
 ### Register the MCP Server
 
@@ -111,7 +107,7 @@ Cursor / Antigravity / standard MCP clients:
   "mcpServers": {
     "tea": {
       "command": "npx",
-      "args": ["-y", "tea-mcp@0.2.0"]
+      "args": ["-y", "tea-mcp@0.2.1"]
     }
   }
 }
@@ -138,19 +134,19 @@ When testing **Android**, if your client does not detect `adb` automatically (or
 
 - **Claude Code**:
   ```bash
-  claude mcp add tea -- npx -y tea-mcp@0.2.0
+  claude mcp add tea -- npx -y tea-mcp@0.2.1
   ```
-  *(Place `-e` flags before `--`: for explicit Android `adb`, run `claude mcp add tea -e TEA_ADB=/path/to/adb -- npx -y tea-mcp@0.2.0`; for optional visual locate, also pass `-e JEV_PROVIDER=typesafe -e JEV_API_KEY=your-api-key -e JEV_BASE_URL=https://api.typesafe.ai -e JEV_MODEL=jev-latest` before `--`)*
+  *(Place `-e` flags before `--`: for explicit Android `adb`, run `claude mcp add tea -e TEA_ADB=/path/to/adb -- npx -y tea-mcp@0.2.1`; for optional visual locate, also pass `-e JEV_PROVIDER=typesafe -e JEV_API_KEY=your-api-key -e JEV_BASE_URL=https://api.typesafe.ai -e JEV_MODEL=jev-latest` before `--`)*
 - **VS Code**:
   ```bash
-  code --add-mcp '{"name":"tea","command":"npx","args":["-y","tea-mcp@0.2.0"]}'
+  code --add-mcp '{"name":"tea","command":"npx","args":["-y","tea-mcp@0.2.1"]}'
   ```
   *(Android with explicit `adb`: add `"env":{"TEA_ADB":"/path/to/adb"}` to the JSON object)*
 - **Codex CLI** (`~/.codex/config.toml`):
   ```toml
   [mcp_servers.tea]
   command = "npx"
-  args = ["-y", "tea-mcp@0.2.0"]
+  args = ["-y", "tea-mcp@0.2.1"]
 
   # Optional environment variables:
   # [mcp_servers.tea.env]
@@ -166,7 +162,7 @@ When testing **Android**, if your client does not detect `adb` automatically (or
     "mcp": {
       "tea": {
         "type": "local",
-        "command": ["npx", "-y", "tea-mcp@0.2.0"]
+        "command": ["npx", "-y", "tea-mcp@0.2.1"]
       }
     }
   }
@@ -228,10 +224,10 @@ When testing **Android**, if your client does not detect `adb` automatically (or
 
 ### Install & Use
 
-Download the matching `tea-skills-v0.2.0.zip` from [GitHub Releases](https://github.com/cipherTing/TEA/releases) and extract it into your agent's skills directory (for example global `~/.claude/skills/` or workspace `.agents/skills/`):
+Download the matching `tea-skills-v0.2.1.zip` from [GitHub Releases](https://github.com/cipherTing/TEA/releases) and extract it into your agent's skills directory (for example global `~/.claude/skills/` or workspace `.agents/skills/`):
 
 ```bash
-unzip tea-skills-v0.2.0.zip -d ~/.claude/skills/
+unzip tea-skills-v0.2.1.zip -d ~/.claude/skills/
 ```
 
 Once installed, ask your agent to run tests or maintain archives directly:
@@ -299,8 +295,8 @@ Audit and organize the App Archive in this workspace: fix misplaced routes and r
 | **Session Info** | `tea.getCapabilities()` |
 | **Apps &amp; Links** | `tea.listApps()`, `tea.openApp()`, `tea.openUrl()`, `tea.closeApp()` |
 | **Observe &amp; Wait** | `tea.uiTree()`, `tea.screenshot()`, `tea.waitFor()`, `tea.waitForPage()` *(Android only)*, `tea.waitTransient()`, `tea.sleep()`, `tea.isAccessibilityReady()` *(iOS only)* |
-| **Nodes &amp; Positions** | Locate targets with `snap.find(...)` / `snap.filter(...)` and click with `await node.click()`; use `snap.filter(n => n.bounds?.contains([x, y]))` to list nodes covering a point |
-| **Interactions** | `tea.click(point)`, `tea.typeText()` *(text or credential reference)*, `tea.setClipboard()` *(text or credential reference)*, `tea.scroll()`, `tea.swipe()`, `tea.drag()`, `tea.pressKey()` |
+| **Nodes &amp; Positions** | Locate targets with `snap.find(...)` / `snap.filter(...)` and act via `await node.click()` or `await node.typeText()` *(Android only, text or credential reference)*; use `snap.filter(n => n.bounds?.contains([x, y]))` to list nodes covering a point |
+| **Interactions** | `tea.click(point)`, `tea.typeText()` *(iOS only, text or credential reference)*, `tea.setClipboard()` *(text or credential reference)*, `tea.scroll()`, `tea.swipe()`, `tea.drag()`, `tea.pressKey()` |
 | **Visual Locate** | `tea.fastFindByImage()` *(optional, requires `JEV_*`)* |
 | **Helpers** | `inspect(...values)`, `console.*`, `setTimeout` / `clearTimeout` |
 

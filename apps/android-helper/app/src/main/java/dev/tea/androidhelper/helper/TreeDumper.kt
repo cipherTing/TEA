@@ -469,6 +469,7 @@ object TreeDumper {
         if (!node.resourceId.isNullOrBlank()) return false
         if (!node.hint.isNullOrBlank()) return false
         if (node.inputType != 0) return false
+        if (node.editable) return false
         if (node.checkable || node.checked) return false
         if (!node.enabled || node.focused || node.password || node.selected) return false
         val cls = node.fullClass.lowercase()

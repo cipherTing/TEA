@@ -462,8 +462,8 @@ describe("4-tool surface contract, platform neutrality, API reference, and live 
       expect(ref).not.toContain("relies on 500ms");
       expect(ref).toContain("matchLabel");
       expect(ref).toContain("matchType");
-      expect(ref).toContain("tea.typeText(");
-      expect(ref).toContain("focused input");
+      expect(ref).toContain("typeText(");
+      expect(ref).toContain("focused");
       expect(ref).toContain("from: DragTarget,");
       expect(ref).toContain("to: DragTarget,");
       expect(ref).not.toMatch(/selector|anchorText|matchIndex/i);
@@ -545,7 +545,8 @@ describe("4-tool surface contract, platform neutrality, API reference, and live 
       expect(ref).toContain("package name");
       expect(ref).toContain("pkg/FullActivity");
       expect(ref).toContain("ACTION_SET_TEXT");
-      expect(ref).toContain("tea.typeText(text: TextInput, opts?: { append?: boolean }): Promise<ActionResult>");
+      expect(ref).toContain("node.typeText(text: TextInput, opts?: { append?: boolean }): Promise<ActionResult>");
+      expect(ref).not.toContain("tea.typeText(");
       expect(ref).not.toContain("hardwareKeyboardConnected");
       expect(ref).toContain("tea.setClipboard(");
       expect(ref).toContain('tea.pressKey("paste")');
